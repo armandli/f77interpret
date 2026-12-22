@@ -67,6 +67,14 @@ s::ostream& ASTPrinter::print_node(s::ostream& out, const ASTNode* node, int dep
     indent(out, depth) << "<null>\n";
     return out;
   }
+  if (const auto* n = dynamic_cast<const TransUnit*>(node))
+    return print_transunit(out, *n, depth);
+  if (const auto* n = dynamic_cast<const BlockData*>(node))
+    return print_blockdata(out, *n, depth);
+  if (const auto* n = dynamic_cast<const Substring*>(node))
+    return print_substring(out, *n, depth);
+  if (const auto* n = dynamic_cast<const StmtFunc*>(node))
+    return print_stmtfunc(out, *n, depth);
   if (const auto* n = dynamic_cast<const Prog*>(node))
     return print_prog(out, *n, depth);
   if (const auto* n = dynamic_cast<const Sub*>(node))
@@ -187,7 +195,8 @@ s::ostream& ASTPrinter::print_function(s::ostream& out, const Function& node, in
     }
     out << "]";
   }
-  out << ", return_type=" << ty_name(node.return_type.type);
+  out << ", return_type=";
+  print_type(out, node.return_type);
   if (node.label != kInvalidLabel)
     out << ", label=" << node.label;
   out << " }\n";
@@ -243,7 +252,8 @@ s::ostream& ASTPrinter::print_assign(s::ostream& out, const Assign& node, int de
 
 s::ostream& ASTPrinter::print_binaryop(s::ostream& out, const BinaryOp& node, int depth) const {
   indent(out, depth) << "BinaryOp { op=" << bop_name(node.op)
-                     << ", rtype=" << ty_name(node.rtype.type);
+                     << ", rtype=";
+  print_type(out, node.rtype);
   if (node.label != kInvalidLabel)
     out << ", label=" << node.label;
   out << " }\n";
@@ -256,7 +266,8 @@ s::ostream& ASTPrinter::print_binaryop(s::ostream& out, const BinaryOp& node, in
 
 s::ostream& ASTPrinter::print_unaryop(s::ostream& out, const UnaryOp& node, int depth) const {
   indent(out, depth) << "UnaryOp { op=" << uop_name(node.op)
-                     << ", rtype=" << ty_name(node.rtype.type);
+                     << ", rtype=";
+  print_type(out, node.rtype);
   if (node.label != kInvalidLabel)
     out << ", label=" << node.label;
   out << " }\n";
@@ -267,7 +278,8 @@ s::ostream& ASTPrinter::print_unaryop(s::ostream& out, const UnaryOp& node, int 
 
 s::ostream& ASTPrinter::print_var(s::ostream& out, const Var& node, int depth) const {
   indent(out, depth) << "Var { name=\"" << node.name
-                     << "\", type=" << ty_name(node.rtype.type);
+                     << "\", type=";
+  print_type(out, node.rtype);
   if (node.label != kInvalidLabel)
     out << ", label=" << node.label;
   out << " }\n";
@@ -599,7 +611,8 @@ s::ostream& ASTPrinter::print_return(s::ostream& out, const Return& node, int de
 
 s::ostream& ASTPrinter::print_call(s::ostream& out, const Call& node, int depth) const {
   indent(out, depth) << "Call { name=\"" << node.name
-                     << "\", rtype=" << ty_name(node.rtype.type);
+                     << "\", rtype=";
+  print_type(out, node.rtype);
   if (node.label != kInvalidLabel)
     out << ", label=" << node.label;
   out << " }\n";
@@ -612,8 +625,8 @@ s::ostream& ASTPrinter::print_call(s::ostream& out, const Call& node, int depth)
 }
 
 s::ostream& ASTPrinter::print_lit(s::ostream& out, const Lit& node, int depth) const {
-  indent(out, depth) << "Lit { type=" << ty_name(node.type.type)
-                     << ", value=\"" << node.value << "\"";
+  indent(out, depth) << "Lit { type=";
+  print_type(out, node.type) << ", value=\"" << node.value << "\"";
   if (node.label != kInvalidLabel)
     out << ", label=" << node.label;
   out << " }\n";
@@ -621,7 +634,8 @@ s::ostream& ASTPrinter::print_lit(s::ostream& out, const Lit& node, int depth) c
 }
 
 s::ostream& ASTPrinter::print_indexing(s::ostream& out, const Indexing& node, int depth) const {
-  indent(out, depth) << "Indexing { rtype=" << ty_name(node.rtype.type);
+  indent(out, depth) << "Indexing { rtype=";
+  print_type(out, node.rtype);
   if (node.label != kInvalidLabel)
     out << ", label=" << node.label;
   out << " }\n";
@@ -635,8 +649,8 @@ s::ostream& ASTPrinter::print_indexing(s::ostream& out, const Indexing& node, in
 }
 
 s::ostream& ASTPrinter::print_decl(s::ostream& out, const Decl& node, int depth) const {
-  indent(out, depth) << "Decl { type=" << ty_name(node.type.type)
-                     << ", name=\"" << node.name << "\"";
+  indent(out, depth) << "Decl { type=";
+  print_type(out, node.type) << ", name=\"" << node.name << "\"";
   if (node.label != kInvalidLabel)
     out << ", label=" << node.label;
   out << " }\n";
@@ -654,6 +668,86 @@ s::ostream& ASTPrinter::print_indexlist(s::ostream& out, const IndexList& node, 
   out << "\n";
   for (const ASTNode* idx : node.indexes)
     print_node(out, idx, depth + 1);
+  return out;
+}
+
+// TYPE, TYPE*n or CHARACTER*(*); the default kind's size is not shown.
+s::ostream& ASTPrinter::print_type(s::ostream& out, FunType type) const {
+  out << ty_name(type.type);
+  if (type.varlen) return out << "*(*)";
+  if (type.size != default_size(type.type)) out << "*" << type.size;
+  return out;
+}
+
+s::ostream& ASTPrinter::print_params(
+    s::ostream& out,
+    const s::vector<s::string_view>& params) const
+{
+  out << ", params=[";
+  for (size_t i = 0; i < params.size(); ++i) {
+    if (i > 0) out << ", ";
+    out << params[i];
+  }
+  return out << "]";
+}
+
+s::ostream& ASTPrinter::print_transunit(
+    s::ostream& out,
+    const TransUnit& node,
+    int depth) const
+{
+  indent(out, depth) << "TransUnit\n";
+  for (const ASTNode* unit : node.units)
+    print_node(out, unit, depth + 1);
+  return out;
+}
+
+s::ostream& ASTPrinter::print_blockdata(
+    s::ostream& out,
+    const BlockData& node,
+    int depth) const
+{
+  indent(out, depth) << "BlockData { name=\"" << node.name << "\"";
+  if (node.label != kInvalidLabel)
+    out << ", label=" << node.label;
+  out << " }\n";
+  print_cmpstmt(out, node.body, depth + 1);
+  return out;
+}
+
+s::ostream& ASTPrinter::print_substring(
+    s::ostream& out,
+    const Substring& node,
+    int depth) const
+{
+  indent(out, depth) << "Substring { rtype=";
+  print_type(out, node.rtype);
+  if (node.label != kInvalidLabel)
+    out << ", label=" << node.label;
+  out << " }\n";
+  indent(out, depth + 1) << "target:\n";
+  print_node(out, node.target, depth + 2);
+  indent(out, depth + 1) << "first:\n";
+  print_node(out, node.first, depth + 2);
+  indent(out, depth + 1) << "last:\n";
+  print_node(out, node.last, depth + 2);
+  return out;
+}
+
+s::ostream& ASTPrinter::print_stmtfunc(
+    s::ostream& out,
+    const StmtFunc& node,
+    int depth) const
+{
+  indent(out, depth) << "StmtFunc { name=\"" << node.name << "\"";
+  print_params(out, node.parameters);
+  out << ", rtype=";
+  print_type(out, node.rtype);
+  if (node.label != kInvalidLabel)
+    out << ", label=" << node.label;
+  out << " }\n";
+  indent(out, depth + 1) << "expr:\n";
+  print_node(out, node.expr, depth + 2);
   return out;
 }
 

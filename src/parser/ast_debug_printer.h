@@ -51,6 +51,12 @@ protected:
   s::ostream& print_indexing(s::ostream& out, const Indexing& node, int depth) const;
   s::ostream& print_decl(s::ostream& out, const Decl& node, int depth) const;
   s::ostream& print_indexlist(s::ostream& out, const IndexList& node, int depth) const;
+  s::ostream& print_transunit(s::ostream& out, const TransUnit& node, int depth) const;
+  s::ostream& print_blockdata(s::ostream& out, const BlockData& node, int depth) const;
+  s::ostream& print_substring(s::ostream& out, const Substring& node, int depth) const;
+  s::ostream& print_stmtfunc(s::ostream& out, const StmtFunc& node, int depth) const;
+  s::ostream& print_type(s::ostream& out, FunType type) const;
+  s::ostream& print_params(s::ostream& out, const s::vector<s::string_view>& params) const;
 
   const char* ty_name(TY ty) const;
   const char* bop_name(BOP op) const;

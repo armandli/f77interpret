@@ -15,5 +15,30 @@ target_link_libraries(f77interpret_test PRIVATE
     f77i_warnings
 )
 
+add_executable(parser_test parser_test.cpp)
+target_link_libraries(parser_test PRIVATE
+    GTest::gtest_main
+    f77interpret_lib
+    f77i_warnings
+)
+target_compile_definitions(parser_test PRIVATE
+    F77I_RESOURCE_DIR="${CMAKE_SOURCE_DIR}/resource"
+)
+
 include(GoogleTest)
 gtest_discover_tests(f77interpret_test)
+gtest_discover_tests(parser_test)
+
+# --debug-parser CLI: AST on stdout for a valid file; exit code 1 and
+# "<file>: error: line N: ..." for an invalid one.
+add_test(NAME cli_debug_parser_prints_ast
+    COMMAND f77interpret --debug-parser ${CMAKE_SOURCE_DIR}/resource/subroutine_2.f)
+set_tests_properties(cli_debug_parser_prints_ast PROPERTIES
+    PASS_REGULAR_EXPRESSION "TransUnit\n  Sub \\{ name=\"")
+add_test(NAME cli_debug_parser_error_exit_code
+    COMMAND f77interpret --debug-parser ${CMAKE_SOURCE_DIR}/resource/invalid_6.f)
+set_tests_properties(cli_debug_parser_error_exit_code PROPERTIES WILL_FAIL TRUE)
+add_test(NAME cli_debug_parser_error_message
+    COMMAND f77interpret --debug-parser ${CMAKE_SOURCE_DIR}/resource/invalid_6.f)
+set_tests_properties(cli_debug_parser_error_message PROPERTIES
+    PASS_REGULAR_EXPRESSION "invalid_6\\.f: error: line 4: unexpected '\\)'")

@@ -2,21 +2,17 @@
 #define F77INTERPRET_PARSER_AST_H
 
 #include <cassert>
+
 #include <string_view>
 #include <vector>
+
 #include <alias.h>
+#include <fun_type.h>
+#include <symbol_table.h>
 
 #define DELETE_IF(ptr) do { if ((ptr) != nullptr) delete (ptr); } while (false)
 
 namespace f77i {
-
-enum class TY : int {
-  INTEGER = 0, REAL, DOUBLE, COMPLEX, CHARACTER, LOGICAL, VOID, UNKNOWN
-};
-
-enum class VT : int {
-  VARLEN, UNKNOWN
-};
 
 enum class BOP : int {
   ADD, SUB, MUL, DIV, POW, EQ, NE, GT, GE, LT, LE, AND, OR, NOT, EQV, NEQV, CAT, UNKNOWN
@@ -24,17 +20,6 @@ enum class BOP : int {
 
 enum class UOP : int {
   NEG, POS, NOT, UNKNOWN
-};
-
-struct FunType {
-  TY type;
-  size_t size;
-  bool varlen;
-
-  explicit FunType(TY type, VT vt = VT::UNKNOWN)
-    : type(type), size(vt == VT::VARLEN ? 0 : 1), varlen(vt == VT::VARLEN) {}
-  FunType(TY type, size_t size)
-    : type(type), size(size), varlen(false) {}
 };
 
 static constexpr int kInvalidLabel = -1;
@@ -63,6 +48,7 @@ struct Sub : ASTNode {
   s::string_view name;
   s::vector<s::string_view> parameters;
   CmpStmt body;
+  SymbolTable symbols;
 
   Sub(s::string_view name, s::vector<s::string_view> parameters, CmpStmt&& body, int label = kInvalidLabel)
     : ASTNode(label), name(name), parameters(s::move(parameters)), body(s::move(body)) {}
@@ -72,6 +58,7 @@ struct Sub : ASTNode {
 struct Prog : ASTNode {
   s::string_view name;
   CmpStmt body;
+  SymbolTable symbols;
 
   Prog(s::string_view name, CmpStmt&& body, int label = kInvalidLabel)
     : ASTNode(label), name(name), body(s::move(body)) {}
@@ -115,6 +102,7 @@ struct Function : ASTNode {
   s::vector<s::string_view> parameters;
   FunType return_type;
   CmpStmt body;
+  SymbolTable symbols;
 
   Function(s::string_view name, s::vector<s::string_view> parameters, FunType return_type, CmpStmt&& body, int label = kInvalidLabel)
     : ASTNode(label), name(name), parameters(s::move(parameters)), return_type(return_type), body(s::move(body)) {}
@@ -473,6 +461,70 @@ struct Decl : ASTNode {
     : ASTNode(label), type(type), name(name), sizes(sizes) {}
   ~Decl() override {
     DELETE_IF(sizes);
+  }
+};
+
+// Root of a parsed source file. Token string_views in the tree point into
+// the source buffer, which must outlive the tree.
+struct TransUnit : ASTNode {
+  s::vector<ASTNode*> units;
+
+  TransUnit() = default;
+  ~TransUnit() override {
+    for (ASTNode* node : units) {
+      DELETE_IF(node);
+    }
+  }
+};
+
+struct BlockData : ASTNode {
+  s::string_view name;
+  CmpStmt body;
+  SymbolTable symbols;
+
+  BlockData(s::string_view name, CmpStmt&& body, int label = kInvalidLabel)
+    : ASTNode(label), name(name), body(s::move(body)) {}
+  ~BlockData() override = default;
+};
+
+// variable(first:last); target is a Var or an Indexing, first and last are
+// nullptr when omitted.
+struct Substring : ASTNode {
+  ASTNode* target;
+  ASTNode* first;
+  ASTNode* last;
+  FunType rtype;
+
+  Substring(
+      ASTNode* target,
+      ASTNode* first,
+      ASTNode* last,
+      FunType rtype,
+      int label = kInvalidLabel)
+    : ASTNode(label), target(target), first(first), last(last), rtype(rtype) {}
+  ~Substring() override {
+    DELETE_IF(target);
+    DELETE_IF(first);
+    DELETE_IF(last);
+  }
+};
+
+struct StmtFunc : ASTNode {
+  s::string_view name;
+  s::vector<s::string_view> parameters;
+  ASTNode* expr;
+  FunType rtype;
+
+  StmtFunc(
+      s::string_view name,
+      s::vector<s::string_view> parameters,
+      ASTNode* expr,
+      FunType rtype,
+      int label = kInvalidLabel)
+    : ASTNode(label), name(name), parameters(s::move(parameters)),
+      expr(expr), rtype(rtype) {}
+  ~StmtFunc() override {
+    DELETE_IF(expr);
   }
 };
 

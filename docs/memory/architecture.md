@@ -13,6 +13,8 @@ classDiagram
             +Codepoint codepoint
             +int SCSrcCol
             +int SCMaxCol
+            +bool debug_tokenizer
+            +bool debug_parser
         }
         class TT {
             <<enumeration>>
@@ -108,12 +110,14 @@ classDiagram
             +string_view name
             +vector~string_view~ parameters
             +CmpStmt body
+            +SymbolTable symbols
             +Sub(name string_view, parameters vector, body CmpStmt&&)
             +~Sub() override
         }
         class Prog {
             +string_view name
             +CmpStmt body
+            +SymbolTable symbols
             +Prog(name string_view, body CmpStmt&&)
             +~Prog() override
         }
@@ -135,9 +139,13 @@ classDiagram
             +Do(init ASTNode*, fin ASTNode*, step ASTNode*, body CmpStmt&&, label int)
             +~Do() override
         }
+        class fun_type_h {
+            <<free functions>>
+            +default_size(type TY) size_t
+        }
         class FunType {
-            +TY type
             +size_t size
+            +TY type
             +bool varlen
             +FunType(type TY, vt VT)
             +FunType(type TY, size size_t)
@@ -147,6 +155,7 @@ classDiagram
             +vector~string_view~ parameters
             +FunType return_type
             +CmpStmt body
+            +SymbolTable symbols
             +Function(name string_view, parameters vector, return_type FunType, body CmpStmt&&, label int)
             +~Function() override
         }
@@ -335,6 +344,137 @@ classDiagram
             +IndexList(indexes vector~ASTNode*~, label int)
             +~IndexList() override
         }
+        class TransUnit {
+            +vector~ASTNode*~ units
+            +TransUnit()
+            +~TransUnit() override
+        }
+        class BlockData {
+            +string_view name
+            +CmpStmt body
+            +SymbolTable symbols
+            +BlockData(name string_view, body CmpStmt&&, label int)
+            +~BlockData() override
+        }
+        class Substring {
+            +ASTNode* target
+            +ASTNode* first
+            +ASTNode* last
+            +FunType rtype
+            +Substring(target ASTNode*, first ASTNode*, last ASTNode*, rtype FunType, label int)
+            +~Substring() override
+        }
+        class StmtFunc {
+            +string_view name
+            +vector~string_view~ parameters
+            +ASTNode* expr
+            +FunType rtype
+            +StmtFunc(name string_view, parameters vector~string_view~, expr ASTNode*, rtype FunType, label int)
+            +~StmtFunc() override
+        }
+        class Symbol {
+            +is_array() bool
+            +const vector~ASTNode*~* dims
+            +FunType type
+            +bool typed
+            +bool stmt_func
+        }
+        class SymbolTable {
+            -umap~Symbol~ mSymbols
+            -optional~FunType~[26] mImplicit
+            +SymbolTable()
+            +find(name string_view) optional~reference_wrapper~const Symbol~~
+            +declare(name string_view) Symbol&
+            +type_of(name string_view) FunType
+            +type_of(name string_view, sym optional~reference_wrapper~const Symbol~~) FunType
+            +is_array(name string_view) bool
+            +implicit_type(name string_view) FunType
+            +set_implicit(first char, last char, type optional~FunType~) void
+            +size() size_t
+            +key(name string_view)$ string
+        }
+        class Expr {
+            +unique_ptr~ASTNode~ node
+            +FunType type
+        }
+        class NameInfo {
+            +FunType type
+            +bool is_array
+            +bool typed
+            +bool stmt_func
+        }
+        class Parser {
+            -vector~Token~& mTokens
+            -SymbolTable* mSymbols
+            -size_t mPos
+            -size_t mEnd
+            -Token mEof
+            -int mLabel
+            -bool mExecutable
+            +Parser(tokens const vector~Token~&)
+            +Parser(tokens vector~Token~&&) deleted
+            +parse() unique_ptr~TransUnit~
+            #tok(i size_t) Token
+            #peek() Token
+            #at(type TT) bool
+            #accept(type TT) bool
+            #expect(type TT, what string_view) Token
+            #expect_name(what string_view) string_view
+            #matching_paren(lparen size_t) size_t
+            #group_has_colon(lparen size_t) bool
+            #has_top_level(type TT, from size_t) bool
+            #error(t Token, msg string_view) void
+            #unexpected(t Token) void
+            #unsupported(t Token) void
+            #parse_label(t Token) int
+            #classify() StmtKind
+            #next_statement() bool
+            #begin_statement() void
+            #end_statement() void
+            #parse_unit() unique_ptr~ASTNode~
+            #parse_program() unique_ptr~ASTNode~
+            #parse_subroutine() unique_ptr~ASTNode~
+            #parse_function() unique_ptr~ASTNode~
+            #parse_block_data() unique_ptr~ASTNode~
+            #parse_implicit_main() unique_ptr~ASTNode~
+            #parse_body(body CmpStmt, header bool) void
+            #parse_dummy_args() vector~string_view~
+            #is_function_header() bool
+            #resolve(name string_view) NameInfo
+            #parse_statement(body CmpStmt) void
+            #parse_keyword_statement() unique_ptr~ASTNode~
+            #parse_assignment() unique_ptr~ASTNode~
+            #parse_stmt_func(name string_view, type FunType) unique_ptr~ASTNode~
+            #parse_type_decl(body CmpStmt) void
+            #parse_type_spec() FunType
+            #parse_length(type TY) FunType
+            #parse_dim_list() unique_ptr~IndexList~
+            #parse_call() unique_ptr~ASTNode~
+            #parse_return() unique_ptr~ASTNode~
+            #parse_stop() unique_ptr~ASTNode~
+            #parse_continue() unique_ptr~ASTNode~
+            #parse_expr() Expr
+            #parse_or() Expr
+            #parse_and() Expr
+            #parse_not() Expr
+            #parse_relational() Expr
+            #parse_concat() Expr
+            #parse_additive() Expr
+            #parse_signed_term() Expr
+            #parse_term() Expr
+            #parse_operand_after_op() Expr
+            #parse_factor() Expr
+            #parse_primary() Expr
+            #parse_literal() Expr
+            #parse_name_ref() Expr
+            #parse_array_element(name string_view, type FunType) Expr
+            #parse_substring(target Expr) Expr
+            #parse_arg_list() vector~unique_ptr~ASTNode~~
+        }
+        class ASTPrinter {
+            +print(out ostream, root ASTNode*) ostream
+            +print(out ostream, stmt CmpStmt) ostream
+        }
         class TokenDebugPrinter {
             +print(token Token) void
         }
@@ -352,6 +492,30 @@ classDiagram
         +main(argc int, argv string[]) int
     }
     main --> Config : creates
+    main --> Parser : uses (--debug-parser)
+    main --> ASTPrinter : uses (--debug-parser)
+    Parser --> Token : consumes
+    Parser --> TransUnit : produces
+    Parser --> SymbolTable : fills
+    Parser --> Expr : builds
+    Parser --> NameInfo : resolves
+    ASTPrinter --> ASTNode : inspects
+    TransUnit --|> ASTNode : extends
+    TransUnit --> ASTNode : owns units
+    BlockData --|> ASTNode : extends
+    BlockData --> CmpStmt : owns
+    BlockData --> SymbolTable : owns
+    Prog --> SymbolTable : owns
+    Sub --> SymbolTable : owns
+    Function --> SymbolTable : owns
+    SymbolTable --> Symbol : owns
+    Symbol --> FunType : type
+    Symbol ..> IndexList : dims (non-owning)
+    Substring --|> ASTNode : extends
+    Substring --> FunType : rtype
+    StmtFunc --|> ASTNode : extends
+    StmtFunc --> FunType : rtype
+    Expr --> ASTNode : owns
     TokenDebugPrinter --> Token : inspects
     Token --> TT : uses
     Lexer --> Config : owns
@@ -424,5 +588,6 @@ classDiagram
     Decl --> FunType : type
     Decl --> IndexList : sizes
     FunType --> TY : uses
+    FunType --> fun_type_h : size from default_size
     FunType --> VT : uses
 ```
