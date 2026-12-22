@@ -46,6 +46,7 @@ classDiagram
             +tokenize(source_code string, start_lno int) vector~Token~
             +count_lines(source_code string) int
             +count_logical_lines(source_code string) int
+            +append_eof(tokens vector~Token~) void
             #isCommentLine(line string) bool
             #isContinuationLine(line string) bool
         }

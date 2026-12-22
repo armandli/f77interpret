@@ -535,8 +535,7 @@ s::vector<Token> Lexer::tokenize(s::string_view source_code, int start_lno) {
   Codepoint cp = mConf.codepoint;
   int src_col = mConf.SCSrcCol;
   int max_col = mConf.SCMaxCol;
-  int cont_col = src_col - 1;  // continuation column index (0-indexed)
-  int label_end = src_col - 1; // label field is [0, cont_col)
+  int label_end = src_col - 1; // label field is [0, src_col - 1)
 
   // Split source into lines as string_views into source_code
   s::vector<s::string_view> lines;

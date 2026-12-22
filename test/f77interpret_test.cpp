@@ -699,6 +699,7 @@ TEST_F(LexerTest, TokenNEWLINE) {
   // Any statement ends with a NEWLINE before EOF
   std::string src = fmtLine("X");
   auto toks = lex.tokenize(src);
+  lex.append_eof(toks);
   // IDENTIFIER NEWLINE EOF
   ASSERT_GE(toks.size(), 3u);
   EXPECT_EQ(toks[1].type, TT::NEWLINE);
@@ -708,6 +709,7 @@ TEST_F(LexerTest, TokenEND_OF_FILE) {
   Lexer lex(cfg);
   std::string src = fmtLine("X");
   auto toks = lex.tokenize(src);
+  lex.append_eof(toks);
   ASSERT_GE(toks.size(), 1u);
   EXPECT_EQ(toks.back().type, TT::END_OF_FILE);
 }
@@ -756,6 +758,7 @@ TEST_F(LexerTest, CommentLineCSkipped) {
   // Comment line (starts with 'C') produces no tokens except from other lines
   std::string src = "C THIS IS A COMMENT\n      X\n";
   auto toks = lex.tokenize(src);
+  lex.append_eof(toks);
   // Only X line tokens: IDENTIFIER NEWLINE EOF
   ASSERT_GE(toks.size(), 3u);
   EXPECT_EQ(toks[0].type, TT::IDENTIFIER);
@@ -948,6 +951,7 @@ TEST_F(LexerTest, EmptySourceEOF) {
   Lexer lex(cfg);
   std::string src;
   auto toks = lex.tokenize(src);
+  lex.append_eof(toks);
   ASSERT_EQ(toks.size(), 1u);
   EXPECT_EQ(toks[0].type, TT::END_OF_FILE);
 }

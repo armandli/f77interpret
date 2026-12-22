@@ -12,5 +12,6 @@ target_include_directories(f77interpret_lib PUBLIC
     ${CMAKE_SOURCE_DIR}/src/lexer
     ${CMAKE_SOURCE_DIR}/src/parser
 )
+target_link_libraries(f77interpret_lib PRIVATE f77i_warnings)
 
 add_subdirectory(app)
