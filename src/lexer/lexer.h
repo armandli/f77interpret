@@ -21,9 +21,17 @@ struct Lexer {
 protected:
   bool isCommentLine(s::string_view line) const;
   bool isContinuationLine(s::string_view line) const;
-  void tokenizeCode(
+  s::size_t label_tab_pos(s::string_view line) const;
+  s::size_t tokenizeCode(
       s::vector<Token>& tokens,
       s::string_view code,
+      int lno,
+      int llno) const;
+  int tokenize_format_spec(
+      s::vector<Token>& tokens,
+      s::string_view code,
+      s::size_t i,
+      int depth,
       int lno,
       int llno) const;
   s::size_t tryParseComplexLiteral(

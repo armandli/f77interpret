@@ -29,7 +29,7 @@ enum class TT : int {
   PROGRAM,
   SUBROUTINE,
   FUNCTION,
-  BLOCK,
+  BLOCKDATA,
   DATA,
   READ,
   WRITE,
@@ -55,6 +55,12 @@ enum class TT : int {
   CALL,
   RETURN,
   INTERFACE,
+  DBLPREC,
+  ASSIGN,
+  TO,
+  INQUIRE,
+  WHILE,
+  PRECISION,
 
   // operators
   PLUS,
@@ -65,7 +71,7 @@ enum class TT : int {
   DSLASH,
 
   // assignment
-  ASSIGN,
+  EQUALS,
 
   // relational operators
   EQ,
@@ -101,6 +107,8 @@ enum class TT : int {
   RL_LITERAL,
   CMPX_LITERAL,
   CHR_LITERAL,
+  HOLLERITH,
+  FORMAT_SPEC,
 
   // structural
   LABEL,

@@ -27,7 +27,7 @@ const char* tt_name(TT type) {
     case TT::PROGRAM:    return "PROGRAM";
     case TT::SUBROUTINE: return "SUBROUTINE";
     case TT::FUNCTION:   return "FUNCTION";
-    case TT::BLOCK:      return "BLOCK";
+    case TT::BLOCKDATA:  return "BLOCKDATA";
     case TT::DATA:       return "DATA";
     case TT::READ:       return "READ";
     case TT::WRITE:      return "WRITE";
@@ -53,13 +53,19 @@ const char* tt_name(TT type) {
     case TT::CALL:       return "CALL";
     case TT::RETURN:     return "RETURN";
     case TT::INTERFACE:  return "INTERFACE";
+    case TT::DBLPREC:    return "DBLPREC";
+    case TT::ASSIGN:     return "ASSIGN";
+    case TT::TO:         return "TO";
+    case TT::INQUIRE:    return "INQUIRE";
+    case TT::WHILE:      return "WHILE";
+    case TT::PRECISION:  return "PRECISION";
     case TT::PLUS:       return "PLUS";
     case TT::MINUS:      return "MINUS";
     case TT::STAR:       return "STAR";
     case TT::SLASH:      return "SLASH";
     case TT::DSTAR:      return "DSTAR";
     case TT::DSLASH:     return "DSLASH";
-    case TT::ASSIGN:     return "ASSIGN";
+    case TT::EQUALS:     return "EQUALS";
     case TT::EQ:         return "EQ";
     case TT::NE:         return "NE";
     case TT::LT:         return "LT";
@@ -85,6 +91,8 @@ const char* tt_name(TT type) {
     case TT::RL_LITERAL:   return "RL_LITERAL";
     case TT::CMPX_LITERAL: return "CMPX_LITERAL";
     case TT::CHR_LITERAL:  return "CHR_LITERAL";
+    case TT::HOLLERITH:    return "HOLLERITH";
+    case TT::FORMAT_SPEC:  return "FORMAT_SPEC";
     case TT::LABEL:        return "LABEL";
     case TT::IDENTIFIER:   return "IDENTIFIER";
     case TT::NEWLINE:      return "NEWLINE";

@@ -19,19 +19,21 @@ classDiagram
             INTEGER REAL DOUBLE COMPLEX LOGICAL CHARACTER
             IF THEN ELSE ELSEIF ENDIF
             DO ENDDO CONTINUE GOTO STOP PAUSE END
-            PROGRAM SUBROUTINE FUNCTION BLOCK DATA
+            PROGRAM SUBROUTINE FUNCTION BLOCKDATA DATA
             READ WRITE PRINT TYPE
             OPEN CLOSE REWIND BACKSPACE ENDFILE
             FORMAT COMMON EQUIVALENCE EXTERNAL INTRINSIC
             SAVE PARAMETER IMPLICIT DIMENSION NONE
-            ENTRY INCLUDE CALL RETURN
+            ENTRY INCLUDE CALL RETURN INTERFACE
+            DBLPREC ASSIGN TO INQUIRE WHILE PRECISION
             PLUS MINUS STAR SLASH DSTAR DSLASH
-            ASSIGN
+            EQUALS
             EQ NE LT LE GT GE
             AND OR NOT EQV NEQV
             TRUE FALSE
             LPAREN RPAREN COMMA COLON SEMICOLON SQUOTE DQUOTE
             INT_LITERAL DBL_LITERAL RL_LITERAL CMPX_LITERAL CHR_LITERAL
+            HOLLERITH FORMAT_SPEC
             LABEL IDENTIFIER NEWLINE END_OF_FILE UNKNOWN
         }
         class Token {
@@ -49,6 +51,12 @@ classDiagram
             +append_eof(tokens vector~Token~) void
             #isCommentLine(line string) bool
             #isContinuationLine(line string) bool
+            #label_tab_pos(line string) size_t
+            #tokenizeCode(tokens vector~Token~, code string, lno int, llno int) size_t
+            #tokenize_format_spec(tokens vector~Token~, code string, i size_t, depth int, lno int, llno int) int
+            #tryParseComplexLiteral(code string, i size_t) size_t
+            #tryParseSignedNumber(code string, i size_t) size_t
+            #parseDotToken(out_end size_t, code string, i size_t) TT
         }
         class SourceBase {
             <<abstract>>
