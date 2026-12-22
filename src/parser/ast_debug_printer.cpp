@@ -139,16 +139,8 @@ s::ostream& ASTPrinter::print_node(s::ostream& out, const ASTNode* node, int dep
     return print_param(out, *n, depth);
   if (const auto* n = dynamic_cast<const Save*>(node))
     return print_save(out, *n, depth);
-  if (const auto* n = dynamic_cast<const Close*>(node))
-    return print_close(out, *n, depth);
-  if (const auto* n = dynamic_cast<const Open*>(node))
-    return print_open(out, *n, depth);
-  if (const auto* n = dynamic_cast<const Read*>(node))
-    return print_read(out, *n, depth);
-  if (const auto* n = dynamic_cast<const Write*>(node))
-    return print_write(out, *n, depth);
-  if (const auto* n = dynamic_cast<const Print*>(node))
-    return print_print(out, *n, depth);
+  if (const auto* n = dynamic_cast<const IoStmt*>(node))
+    return print_io(out, *n, depth);
   if (const auto* n = dynamic_cast<const Continue*>(node))
     return print_continue(out, *n, depth);
   if (const auto* n = dynamic_cast<const Return*>(node))
@@ -436,12 +428,8 @@ s::ostream& ASTPrinter::print_goto(s::ostream& out, const Goto& node, int depth)
 }
 
 s::ostream& ASTPrinter::print_format(s::ostream& out, const Format& node, int depth) const {
-  indent(out, depth) << "Format { specification=[";
-  for (size_t i = 0; i < node.specification.size(); ++i) {
-    if (i > 0) out << ", ";
-    out << "\"" << node.specification[i] << "\"";
-  }
-  out << "]";
+  indent(out, depth) << "Format { text=\"" << node.text << "\", items=["
+                     << format_items_text(node.text, node.items) << "]";
   if (node.label != kInvalidLabel)
     out << ", label=" << node.label;
   out << " }\n";
@@ -599,113 +587,74 @@ s::ostream& ASTPrinter::print_save(s::ostream& out, const Save& node, int depth)
   return out;
 }
 
-s::ostream& ASTPrinter::print_close(s::ostream& out, const Close& node, int depth) const {
-  indent(out, depth) << "Close";
-  if (node.label != kInvalidLabel)
-    out << " { label=" << node.label << " }";
-  out << "\n";
-  if (node.unit != nullptr) {
-    indent(out, depth + 1) << "unit:\n";
-    print_node(out, node.unit, depth + 2);
-  }
-  if (node.status != nullptr) {
-    indent(out, depth + 1) << "status:\n";
-    print_node(out, node.status, depth + 2);
-  }
-  return out;
+const char* ASTPrinter::io_name(const IoStmt& node) const {
+  if (dynamic_cast<const Read*>(&node) != nullptr) return "Read";
+  if (dynamic_cast<const Write*>(&node) != nullptr) return "Write";
+  if (dynamic_cast<const Print*>(&node) != nullptr) return "Print";
+  if (dynamic_cast<const Open*>(&node) != nullptr) return "Open";
+  if (dynamic_cast<const Close*>(&node) != nullptr) return "Close";
+  if (dynamic_cast<const Inquire*>(&node) != nullptr) return "Inquire";
+  if (dynamic_cast<const Rewind*>(&node) != nullptr) return "Rewind";
+  if (dynamic_cast<const Backspace*>(&node) != nullptr) return "Backspace";
+  return "Endfile";
 }
 
-s::ostream& ASTPrinter::print_open(s::ostream& out, const Open& node, int depth) const {
-  indent(out, depth) << "Open";
-  if (node.label != kInvalidLabel)
-    out << " { label=" << node.label << " }";
-  out << "\n";
-  if (node.unit != nullptr) {
-    indent(out, depth + 1) << "unit:\n";
-    print_node(out, node.unit, depth + 2);
+const char* ASTPrinter::ios_name(IOS kind) const {
+  switch (kind) {
+    case IOS::UNIT:        return "UNIT";
+    case IOS::FMT:         return "FMT";
+    case IOS::REC:         return "REC";
+    case IOS::IOSTAT:      return "IOSTAT";
+    case IOS::ERR:         return "ERR";
+    case IOS::END:         return "END";
+    case IOS::FILE:        return "FILE";
+    case IOS::STATUS:      return "STATUS";
+    case IOS::ACCESS:      return "ACCESS";
+    case IOS::FORM:        return "FORM";
+    case IOS::RECL:        return "RECL";
+    case IOS::BLANK:       return "BLANK";
+    case IOS::EXIST:       return "EXIST";
+    case IOS::OPENED:      return "OPENED";
+    case IOS::NUMBER:      return "NUMBER";
+    case IOS::NAMED:       return "NAMED";
+    case IOS::NAME:        return "NAME";
+    case IOS::SEQUENTIAL:  return "SEQUENTIAL";
+    case IOS::DIRECT:      return "DIRECT";
+    case IOS::FORMATTED:   return "FORMATTED";
+    case IOS::UNFORMATTED: return "UNFORMATTED";
+    case IOS::NEXTREC:     return "NEXTREC";
+    default:               return "UNKNOWN";
   }
-  if (node.file != nullptr) {
-    indent(out, depth + 1) << "file:\n";
-    print_node(out, node.file, depth + 2);
-  }
-  if (node.status != nullptr) {
-    indent(out, depth + 1) << "status:\n";
-    print_node(out, node.status, depth + 2);
-  }
-  if (node.access != nullptr) {
-    indent(out, depth + 1) << "access:\n";
-    print_node(out, node.access, depth + 2);
-  }
-  if (node.form != nullptr) {
-    indent(out, depth + 1) << "form:\n";
-    print_node(out, node.form, depth + 2);
-  }
-  if (node.recl != nullptr) {
-    indent(out, depth + 1) << "recl:\n";
-    print_node(out, node.recl, depth + 2);
-  }
-  if (node.blank != nullptr) {
-    indent(out, depth + 1) << "blank:\n";
-    print_node(out, node.blank, depth + 2);
-  }
-  return out;
 }
 
-s::ostream& ASTPrinter::print_read(s::ostream& out, const Read& node, int depth) const {
-  indent(out, depth) << "Read";
+// A label-valued specifier prints as NAME=label on one line; others print
+// their value below "NAME:".
+s::ostream& ASTPrinter::print_io(
+    s::ostream& out,
+    const IoStmt& node,
+    int depth) const
+{
+  indent(out, depth) << io_name(node);
   if (node.label != kInvalidLabel)
     out << " { label=" << node.label << " }";
   out << "\n";
-  if (node.unit != nullptr) {
-    indent(out, depth + 1) << "unit:\n";
-    print_node(out, node.unit, depth + 2);
+  for (const IoSpec& spec : node.specs) {
+    if (spec.value == nullptr) {
+      indent(out, depth + 1) << ios_name(spec.kind) << "=" << spec.target
+                             << "\n";
+      continue;
+    }
+    indent(out, depth + 1) << ios_name(spec.kind) << ":\n";
+    print_node(out, spec.value, depth + 2);
   }
   if (node.format != nullptr) {
     indent(out, depth + 1) << "format:\n";
-    print_node(out, node.format, depth + 2);
+    print_format(out, *node.format, depth + 2);
   }
-  if (!node.variables.empty()) {
-    indent(out, depth + 1) << "variables:\n";
-    for (const ASTNode* var : node.variables)
-      print_node(out, var, depth + 2);
-  }
-  return out;
-}
-
-s::ostream& ASTPrinter::print_write(s::ostream& out, const Write& node, int depth) const {
-  indent(out, depth) << "Write";
-  if (node.label != kInvalidLabel)
-    out << " { label=" << node.label << " }";
-  out << "\n";
-  if (node.unit != nullptr) {
-    indent(out, depth + 1) << "unit:\n";
-    print_node(out, node.unit, depth + 2);
-  }
-  if (node.format != nullptr) {
-    indent(out, depth + 1) << "format:\n";
-    print_node(out, node.format, depth + 2);
-  }
-  if (!node.variables.empty()) {
-    indent(out, depth + 1) << "variables:\n";
-    for (const ASTNode* var : node.variables)
-      print_node(out, var, depth + 2);
-  }
-  return out;
-}
-
-s::ostream& ASTPrinter::print_print(s::ostream& out, const Print& node, int depth) const {
-  indent(out, depth) << "Print";
-  if (node.label != kInvalidLabel)
-    out << " { label=" << node.label << " }";
-  out << "\n";
-  if (node.format != nullptr) {
-    indent(out, depth + 1) << "format:\n";
-    print_node(out, node.format, depth + 2);
-  }
-  if (!node.variables.empty()) {
-    indent(out, depth + 1) << "variables:\n";
-    for (const ASTNode* var : node.variables)
-      print_node(out, var, depth + 2);
+  if (not node.items.empty()) {
+    indent(out, depth + 1) << "items:\n";
+    for (const ASTNode* item : node.items)
+      print_node(out, item, depth + 2);
   }
   return out;
 }

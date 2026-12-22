@@ -237,9 +237,46 @@ classDiagram
             +~AltReturn() override
         }
         class Format {
-            +vector~string_view~ specification
-            +Format(specification vector~string_view~, label int)
+            +string text
+            +vector~FormatItem~ items
+            +Format(text string, items vector~FormatItem~, label int)
             +~Format() override
+        }
+        class FD {
+            <<enumeration>>
+            GROUP I B O Z F E EN ES D G L A X T TL TR
+            SLASH COLON S SP SS P BN BZ DOLLAR TEXT HOLLERITH
+        }
+        class FormatItem {
+            +int32_t repeat
+            +int32_t width
+            +int32_t digits
+            +int32_t exponent
+            +uint32_t offset
+            +uint32_t length
+            +FD kind
+        }
+        class format_h {
+            <<free functions>>
+            +parse_format(text string_view, trailing bool) expected~vector~FormatItem~, string~
+            +format_items_text(spec string_view, items span~const FormatItem~) string
+        }
+        class FormatParser {
+            <<format.cpp internal>>
+            -vector~FormatItem~ mItems
+            -vector~size_t~ mGroups
+            -string_view mText
+            -size_t mPos
+            +FormatParser(text string_view)
+            +parse(trailing bool) vector~FormatItem~
+            #next() char
+            #number() optional~int32_t~
+            #parse_item(prev Prev) Prev
+            #parse_letters(item FormatItem) void
+            #parse_width_digits(item FormatItem) void
+            #parse_exponent(item FormatItem) void
+            #parse_text(item FormatItem) void
+            #parse_hollerith(item FormatItem, count int32_t) void
         }
         class Data {
             +vector~ASTNode*~ variables
@@ -333,42 +370,51 @@ classDiagram
             +Save(variables vector~string_view~, blocks vector~string_view~, label int)
             +~Save() override
         }
-        class Close {
-            +ASTNode* unit
-            +ASTNode* status
-            +Close(unit ASTNode*, status ASTNode*, label int)
-            +~Close() override
+        class IOS {
+            <<enumeration>>
+            UNIT FMT REC IOSTAT ERR END FILE STATUS ACCESS FORM RECL BLANK
+            EXIST OPENED NUMBER NAMED NAME SEQUENTIAL DIRECT FORMATTED
+            UNFORMATTED NEXTREC
         }
-        class Open {
-            +ASTNode* unit
-            +ASTNode* file
-            +ASTNode* status
-            +ASTNode* access
-            +ASTNode* form
-            +ASTNode* recl
-            +ASTNode* blank
-            +Open(unit ASTNode*, file ASTNode*, status ASTNode*, access ASTNode*, form ASTNode*, recl ASTNode*, blank ASTNode*, label int)
-            +~Open() override
+        class IoSpec {
+            +ASTNode* value
+            +int target
+            +IOS kind
+        }
+        class IoStmt {
+            +vector~IoSpec~ specs
+            +vector~ASTNode*~ items
+            +Format* format
+            +IoStmt(label int)
+            +~IoStmt() override
+            +spec(kind IOS) const IoSpec*
         }
         class Read {
-            +ASTNode* unit
-            +ASTNode* format
-            +vector~ASTNode*~ variables
-            +Read(unit ASTNode*, format ASTNode*, variables vector~ASTNode*~, label int)
-            +~Read() override
+            +Read(label int)
         }
         class Write {
-            +ASTNode* unit
-            +ASTNode* format
-            +vector~ASTNode*~ variables
-            +Write(unit ASTNode*, format ASTNode*, variables vector~ASTNode*~, label int)
-            +~Write() override
+            +Write(label int)
         }
         class Print {
-            +ASTNode* format
-            +vector~ASTNode*~ variables
-            +Print(format ASTNode*, variables vector~ASTNode*~, label int)
-            +~Print() override
+            +Print(label int)
+        }
+        class Open {
+            +Open(label int)
+        }
+        class Close {
+            +Close(label int)
+        }
+        class Inquire {
+            +Inquire(label int)
+        }
+        class Rewind {
+            +Rewind(label int)
+        }
+        class Backspace {
+            +Backspace(label int)
+        }
+        class Endfile {
+            +Endfile(label int)
         }
         class Continue {
             +Continue(label int)
@@ -487,7 +533,7 @@ classDiagram
         }
         class DK {
             <<enumeration>>
-            BOUND_VAR ASSUMED_LENGTH SAVED_BLOCK ASSIGNED_GOTO
+            BOUND_VAR ASSUMED_LENGTH SAVED_BLOCK ASSIGNED_GOTO ASSIGNED_FORMAT
         }
         class UK {
             <<enumeration>>
@@ -496,6 +542,10 @@ classDiagram
         class CK {
             <<enumeration>>
             IF DO DO_WHILE
+        }
+        class IOK {
+            <<enumeration>>
+            READ WRITE PRINT OPEN CLOSE INQUIRE REWIND BACKSPACE ENDFILE
         }
         class Construct {
             +CmpStmt* body
@@ -573,13 +623,19 @@ classDiagram
             +same_name(a string_view, b string_view) bool
             +quoted(name string_view) string
             +subscripts(item ASTNode*) vector~const ASTNode*~
+            +real_or_integer(type TY) bool
+            +is_hollerith(node ASTNode*) bool
+            +node_type(node ASTNode*) FunType
         }
         class Parser {
             -vector~Token~& mTokens
             -SymbolTable* mSymbols
             -UnitState mUnit
             -vector~string_view~ mStmtArgs
+            -vector~size_t~ mMatch
+            -umap~const Param*, optional~string~~ mParamChars
             -string_view mStmtName
+            -size_t mMatchBase
             -size_t mPos
             -size_t mEnd
             -Token mEof
@@ -647,7 +703,7 @@ classDiagram
             #parse_data_values(variables vector~unique_ptr~ASTNode~~, start Token, label int) unique_ptr~ASTNode~
             #parse_data_object() unique_ptr~ASTNode~
             #parse_data_constant() unique_ptr~ASTNode~
-            #parse_implied_do(item member-fn) unique_ptr~ASTNode~
+            #parse_implied_do(item member-fn, io bool) unique_ptr~ASTNode~
             #parse_designator(data bool) Expr
             #parse_implicit() unique_ptr~ASTNode~
             #parse_external() unique_ptr~ASTNode~
@@ -691,6 +747,24 @@ classDiagram
             #parse_return() unique_ptr~ASTNode~
             #parse_stop() unique_ptr~ASTNode~
             #parse_continue() unique_ptr~ASTNode~
+            #parse_io_statement() unique_ptr~ASTNode~
+            #parse_format_stmt() unique_ptr~ASTNode~
+            #parse_control_list(node IoStmt, stmt IOK) void
+            #parse_spec(node IoStmt, stmt IOK, kind IOS, at Token) void
+            #parse_unit(stmt IOK) unique_ptr~ASTNode~
+            #parse_format_id(node IoStmt) void
+            #check_control_list(node IoStmt, stmt IOK, at Token) void
+            #check_open_close(node IoStmt, stmt IOK, at Token) void
+            #spec_text(node IoStmt, kind IOS) optional~string~
+            #const_chars(node ASTNode*) optional~string~
+            #parse_io_list(node IoStmt, input bool) void
+            #implied_do_ahead() bool
+            #parse_input_item() unique_ptr~ASTNode~
+            #parse_output_item() unique_ptr~ASTNode~
+            #check_variable(node ASTNode*, at Token, what string_view, scalar bool) void
+            #assumed_size(name string_view) bool
+            #check_not_do_var(name string_view, at Token, what string_view) void
+            #param_chars(param Param) optional~string~
             #parse_expr() Expr
             #parse_or() Expr
             #parse_and() Expr
@@ -746,6 +820,7 @@ classDiagram
     UnitState --> PendingEntry : ENTRY checks at END
     UnitState --> UK : kind
     Construct --> CK : kind
+    Parser --> IOK : I/O statement kind
     Construct --> CmpStmt : appends to (non-owning)
     PendingEntry ..> Entry : non-owning
     Parser --> ConstEnv : implied-DO scope
@@ -832,6 +907,11 @@ classDiagram
     Dimension --> Bound : dimensions
     Param --> FunType : type
     Format --|> ASTNode : extends
+    Format --> FormatItem : items (flat preorder)
+    FormatItem --> FD : kind
+    format_h --> FormatParser : uses
+    format_h --> FormatItem : produces
+    Parser --> format_h : parses FORMAT and constant formats
     Data --|> ASTNode : extends
     Common --|> ASTNode : extends
     External --|> ASTNode : extends
@@ -844,11 +924,21 @@ classDiagram
     Intrinsic --|> ASTNode : extends
     Param --|> ASTNode : extends
     Save --|> ASTNode : extends
-    Close --|> ASTNode : extends
-    Open --|> ASTNode : extends
-    Read --|> ASTNode : extends
-    Write --|> ASTNode : extends
-    Print --|> ASTNode : extends
+    IoStmt --|> ASTNode : extends
+    IoStmt --> IoSpec : specs
+    IoStmt --> ASTNode : items
+    IoStmt --> Format : format (constant)
+    IoSpec --> IOS : kind
+    IoSpec --> ASTNode : value
+    Read --|> IoStmt : extends
+    Write --|> IoStmt : extends
+    Print --|> IoStmt : extends
+    Open --|> IoStmt : extends
+    Close --|> IoStmt : extends
+    Inquire --|> IoStmt : extends
+    Rewind --|> IoStmt : extends
+    Backspace --|> IoStmt : extends
+    Endfile --|> IoStmt : extends
     Goto --|> ASTNode : extends
     Continue --|> ASTNode : extends
     Return --|> ASTNode : extends

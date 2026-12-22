@@ -82,7 +82,10 @@ Parser::Parser(const s::vector<Token>& tokens)
     mSymbols(nullptr),
     mUnit(),
     mStmtArgs(),
+    mMatch(),
+    mParamChars(),
     mStmtName(),
+    mMatchBase(0),
     mPos(0),
     mEnd(0),
     mDataBudget(0),
@@ -96,6 +99,7 @@ Parser::Parser(const s::vector<Token>& tokens)
 s::unique_ptr<TransUnit> Parser::parse() {
   mPos = 0;
   mStmtArgs.clear();
+  mParamChars.clear();
   mStmtName = {};
   mDirectArg = false;
   auto root = s::make_unique<TransUnit>();
@@ -261,6 +265,11 @@ void Parser::finish_unit() {
       if (not mUnit.assigned.contains(SymbolTable::key(d.name)))
         error(*d.at, "variable " + quoted(d.name) + " of an assigned GO TO "
               "is never given a label by ASSIGN");
+
+    break; case DK::ASSIGNED_FORMAT:
+      if (not mUnit.assigned.contains(SymbolTable::key(d.name)))
+        error(*d.at, "variable " + quoted(d.name) + " used as a format is "
+              "never given a FORMAT label by ASSIGN");
 
     break; default:
       assert(false); // should never get here
@@ -527,8 +536,7 @@ void Parser::parse_statement() {
   if (executable) mUnit.executable = true;
 }
 
-// Dispatch on the leading keyword of a statement that yields one node;
-// later slices add their statements here.
+// Dispatch on the leading keyword of a statement that yields one node.
 s::unique_ptr<ASTNode> Parser::parse_keyword_statement() {
   const Token& first = peek();
   switch (first.type) {
@@ -557,6 +565,18 @@ s::unique_ptr<ASTNode> Parser::parse_keyword_statement() {
 
   case TT::ENTRY:
     return parse_entry();
+
+  case TT::READ: case TT::WRITE: case TT::PRINT: case TT::OPEN:
+  case TT::CLOSE: case TT::INQUIRE: case TT::REWIND: case TT::BACKSPACE:
+  case TT::ENDFILE:
+    return parse_io_statement();
+
+  case TT::FORMAT:
+    return parse_format_stmt();
+
+  case TT::TYPE:
+    error(first, "TYPE statement (a DEC extension of PRINT) is not "
+          "supported; use PRINT");
 
   case TT::IDENTIFIER:
     error(first, "unrecognized statement starting with '" +

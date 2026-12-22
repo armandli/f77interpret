@@ -450,17 +450,14 @@ TEST_F(ParserTest, BlankInsensitiveDoThrowsClearly) {
 }
 
 TEST_F(ParserTest, UnsupportedStatementsThrow) {
-  // I/O and FORMAT are slice D
-  const char* stmts[] = {
-    "PRINT *, X", "WRITE (6, *) X", "READ *, X", "  100 FORMAT (I5)",
-    "OPEN (1, FILE='F')", "CLOSE (1)", "INQUIRE (1, EXIST=L)", "REWIND 1",
-    "BACKSPACE 1", "ENDFILE 1",
-  };
-  for (const char* stmt : stmts) {
-    std::string err = error_of(source({stmt, "END"}));
-    EXPECT_EQ(err.rfind("line 1: unsupported statement '", 0), 0u)
-        << stmt << " -> " << err;
-  }
+  // every F77 statement is parsed; keyword statements outside F77 are not
+  EXPECT_EQ(error_of(source({"INTERFACE", "END"})),
+            "line 1: unsupported statement 'INTERFACE'");
+  EXPECT_EQ(error_of(source({"INCLUDE 'x.f'", "END"})),
+            "line 1: unsupported statement 'INCLUDE'");
+  EXPECT_EQ(error_of(source({"TYPE *, X", "END"})),
+            "line 1: TYPE statement (a DEC extension of PRINT) is not "
+            "supported; use PRINT");
 }
 
 TEST_F(ParserTest, UnrecognizedStatementThrows) {

@@ -55,12 +55,16 @@ protected:
   // known: a COMMON statement may follow the array bound that uses its
   // variable; an ASSIGN may follow the assigned GO TO using its variable.
   enum class DK : int {
-    BOUND_VAR, ASSUMED_LENGTH, SAVED_BLOCK, ASSIGNED_GOTO
+    BOUND_VAR, ASSUMED_LENGTH, SAVED_BLOCK, ASSIGNED_GOTO, ASSIGNED_FORMAT
   };
   // kind of program unit
   enum class UK : int { MAIN, SUBROUTINE, FUNCTION, BLOCK_DATA };
   // kind of open construct
   enum class CK : int { IF, DO, DO_WHILE };
+  // kind of I/O statement
+  enum class IOK : int {
+    READ, WRITE, PRINT, OPEN, CLOSE, INQUIRE, REWIND, BACKSPACE, ENDFILE
+  };
 
   // What one symbol table lookup tells about a name.
   struct NameInfo {
@@ -265,8 +269,11 @@ protected:
       int label);
   s::unique_ptr<ASTNode> parse_data_object();
   s::unique_ptr<ASTNode> parse_data_constant();
+  // io: an I/O list implied DO, whose variable may be REAL or DOUBLE
+  // PRECISION and whose limits need not be constant
   s::unique_ptr<ASTNode> parse_implied_do(
-      s::unique_ptr<ASTNode> (Parser::*item)());
+      s::unique_ptr<ASTNode> (Parser::*item)(),
+      bool io);
   Expr parse_designator(bool data);
   s::unique_ptr<ASTNode> parse_implicit();
   s::unique_ptr<ASTNode> parse_external();
@@ -375,6 +382,39 @@ protected:
     return s::make_unique<Continue>(mLabel);
   }
 
+  // I/O statements and FORMAT (parser_io.cpp)
+  s::unique_ptr<ASTNode> parse_io_statement();
+  s::unique_ptr<ASTNode> parse_format_stmt();
+  void parse_control_list(IoStmt& node, IOK stmt);
+  void parse_spec(IoStmt& node, IOK stmt, IOS kind, const Token& at);
+  s::unique_ptr<ASTNode> parse_unit(IOK stmt);
+  void parse_format_id(IoStmt& node);
+  void check_control_list(const IoStmt& node, IOK stmt, const Token& at);
+  void check_open_close(const IoStmt& node, IOK stmt, const Token& at);
+  s::optional<s::string> spec_text(const IoStmt& node, IOS kind) const;
+  s::optional<s::string> const_chars(const ASTNode* node) const;
+  const s::optional<s::string>& param_chars(const Param& param) const;
+  void parse_io_list(IoStmt& node, bool input);
+  bool implied_do_ahead() const;
+  s::unique_ptr<ASTNode> parse_input_item();
+  s::unique_ptr<ASTNode> parse_output_item();
+  void check_variable(
+      const ASTNode* node,
+      const Token& at,
+      s::string_view what,
+      bool scalar) const;
+  bool assumed_size(s::string_view name) const;
+  void check_not_do_var(
+      s::string_view name,
+      const Token& at,
+      s::string_view what) const
+  {
+    if (not mUnit.do_vars.empty() and
+        mUnit.do_vars.contains(SymbolTable::key(name)))
+      error(at, "DO variable '" + s::string(name) + "' cannot be redefined "
+            "by " + s::string(what) + " inside its loop");
+  }
+
   Expr parse_expr();
   Expr parse_or();
   Expr parse_and();
@@ -405,7 +445,13 @@ private:
   // dummy arguments of the statement function whose body is being parsed;
   // they shadow the unit's names there
   s::vector<s::string_view> mStmtArgs;
+  // index of the matching RPAREN of each LPAREN in the I/O list being
+  // parsed, by token index minus mMatchBase (implied DO detection)
+  s::vector<s::size_t> mMatch;
+  // folded values of CHARACTER PARAMETERs (const_chars)
+  mutable umap<const Param*, s::optional<s::string>> mParamChars;
   s::string_view mStmtName;
+  s::size_t mMatchBase;
   s::size_t mPos;
   s::size_t mEnd;         // index of the NEWLINE / EOF ending the statement
   // data_runs / check_data_bounds steps left for the current DATA list;

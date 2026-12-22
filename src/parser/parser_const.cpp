@@ -27,25 +27,6 @@ constexpr long long CORNER_BUDGET = 1LL << 16;
 // type runs kept per DATA list; a longer alternation is not type checked
 constexpr s::size_t MAX_DATA_RUNS = 65536;
 
-FunType node_type(const ASTNode* node) {
-  if (auto* n = dynamic_cast<const Lit*>(node)) return n->type;
-  if (auto* n = dynamic_cast<const Var*>(node)) return n->rtype;
-  if (auto* n = dynamic_cast<const UnaryOp*>(node)) return n->rtype;
-  if (auto* n = dynamic_cast<const BinaryOp*>(node)) return n->rtype;
-  if (auto* n = dynamic_cast<const Call*>(node)) return n->rtype;
-  if (auto* n = dynamic_cast<const Indexing*>(node)) return n->rtype;
-  if (auto* n = dynamic_cast<const Substring*>(node)) return n->rtype;
-  return FunType(TY::UNKNOWN);
-}
-
-// nH... rather than a quoted constant
-bool is_hollerith(const ASTNode* node) {
-  auto* lit = dynamic_cast<const Lit*>(node);
-  return lit != nullptr and lit->type.type == TY::CHARACTER and
-         not lit->value.empty() and
-         s::isdigit(static_cast<unsigned char>(lit->value.front()));
-}
-
 // Kind whose range an INTEGER result must fit: its own, default for
 // anything else.
 s::size_t integer_kind(FunType type) {

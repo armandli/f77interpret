@@ -16,7 +16,7 @@ target_link_libraries(f77interpret_test PRIVATE
 )
 
 add_executable(parser_test parser_test.cpp parser_spec_test.cpp
-    parser_control_test.cpp)
+    parser_control_test.cpp parser_io_test.cpp format_test.cpp)
 target_include_directories(parser_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(parser_test PRIVATE
     GTest::gtest_main

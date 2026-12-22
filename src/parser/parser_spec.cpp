@@ -683,14 +683,18 @@ void Parser::parse_data(CmpStmt& body) {
 }
 
 s::unique_ptr<ASTNode> Parser::parse_data_object() {
-  if (at(TT::LPAREN)) return parse_implied_do(&Parser::parse_data_object);
+  if (at(TT::LPAREN))
+    return parse_implied_do(&Parser::parse_data_object, false);
   return parse_designator(true).node;
 }
 
 // ( item {, item}, name = first, last [, step] ); item parses one list item
-// (DATA here, I/O lists later).
+// (DATA or I/O). An I/O implied DO variable may be INTEGER, REAL or DOUBLE
+// PRECISION (gfortran -std=legacy), not an active DO variable, and its
+// limits are any such expressions with a step that is not a constant zero.
 s::unique_ptr<ASTNode> Parser::parse_implied_do(
-    s::unique_ptr<ASTNode> (Parser::*item)())
+    s::unique_ptr<ASTNode> (Parser::*item)(),
+    bool io)
 {
   const Token& open = peek();
   expect(TT::LPAREN, "'('");
@@ -702,16 +706,42 @@ s::unique_ptr<ASTNode> Parser::parse_implied_do(
   if (items.empty()) error(open, "implied DO list without items");
   const Token& var_tok = peek();
   mPos += 2;
-  FunType type = resolve(var_tok.value).type;
-  if (type.type != TY::INTEGER)
+  NameInfo info = resolve(var_tok.value);
+  FunType type = info.type;
+  if (not io and type.type != TY::INTEGER)
     error(var_tok, "implied DO variable " + quoted(var_tok.value) +
           " must be INTEGER");
+  if (io) {
+    if (info.param or info.procedure or info.stmt_func or info.is_array)
+      error(var_tok, "implied DO variable " + quoted(var_tok.value) +
+            " must be a scalar variable");
+    if (not real_or_integer(type.type) or type.type == TY::UNKNOWN)
+      error(var_tok, "implied DO variable " + quoted(var_tok.value) +
+            " must be INTEGER, REAL or DOUBLE PRECISION");
+    check_not_do_var(var_tok.value, var_tok, "an implied DO");
+  }
+  auto limit = [&]() {
+    const Token& start = peek();
+    Expr e = parse_expr();
+    if (io and not real_or_integer(e.type.type))
+      error(start, "implied DO limits must be INTEGER, REAL or DOUBLE "
+            "PRECISION, not " + type_text(e.type));
+    return e;
+  };
   s::unique_ptr<ASTNode> variable = make_var(var_tok.value, type).node;
-  s::unique_ptr<ASTNode> first = parse_expr().node;
+  s::unique_ptr<ASTNode> first = limit().node;
   expect(TT::COMMA, "','");
-  s::unique_ptr<ASTNode> last = parse_expr().node;
+  s::unique_ptr<ASTNode> last = limit().node;
   s::unique_ptr<ASTNode> step;
-  if (accept(TT::COMMA)) step = parse_expr().node;
+  if (accept(TT::COMMA)) {
+    const Token& start = peek();
+    Expr e = limit();
+    bool zero = io and (e.type.type == TY::INTEGER
+                            ? const_int(e.node.get(), start) == 0LL
+                            : const_real(e.node.get(), start) == 0.0);
+    if (zero) error(start, "step of an implied DO cannot be zero");
+    step = s::move(e.node);
+  }
   expect(TT::RPAREN, "')'");
   auto node = s::make_unique<ImpliedDo>(
       release_all(s::move(items)), variable.get(), first.get(), last.get(),

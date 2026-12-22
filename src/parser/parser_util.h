@@ -20,12 +20,38 @@
 
 namespace f77i {
 
-// Helpers shared by parser.cpp and parser_spec.cpp; include only there.
+// Helpers shared by the parser_*.cpp files; include only there.
 
 // F77 has no reserved words: every keyword token can also be a name.
 inline bool is_name(TT type) {
   return type == TT::IDENTIFIER or
          (type >= TT::INTEGER and type <= TT::PRECISION);
+}
+
+// INTEGER, REAL, DOUBLE PRECISION (any kind), or not known statically.
+inline bool real_or_integer(TY type) {
+  return type == TY::INTEGER or type == TY::REAL or type == TY::DOUBLE or
+         type == TY::UNKNOWN;
+}
+
+// Static type of an expression node; UNKNOWN for other nodes.
+inline FunType node_type(const ASTNode* node) {
+  if (auto* n = dynamic_cast<const Lit*>(node)) return n->type;
+  if (auto* n = dynamic_cast<const Var*>(node)) return n->rtype;
+  if (auto* n = dynamic_cast<const UnaryOp*>(node)) return n->rtype;
+  if (auto* n = dynamic_cast<const BinaryOp*>(node)) return n->rtype;
+  if (auto* n = dynamic_cast<const Call*>(node)) return n->rtype;
+  if (auto* n = dynamic_cast<const Indexing*>(node)) return n->rtype;
+  if (auto* n = dynamic_cast<const Substring*>(node)) return n->rtype;
+  return FunType(TY::UNKNOWN);
+}
+
+// nH... rather than a quoted constant
+inline bool is_hollerith(const ASTNode* node) {
+  auto* lit = dynamic_cast<const Lit*>(node);
+  return lit != nullptr and lit->type.type == TY::CHARACTER and
+         not lit->value.empty() and
+         s::isdigit(static_cast<unsigned char>(lit->value.front()));
 }
 
 // Value of the leading digit run: a length, or the n of an nH constant;

@@ -39,11 +39,7 @@ protected:
   s::ostream& print_intrinsic(s::ostream& out, const Intrinsic& node, int depth) const;
   s::ostream& print_param(s::ostream& out, const Param& node, int depth) const;
   s::ostream& print_save(s::ostream& out, const Save& node, int depth) const;
-  s::ostream& print_close(s::ostream& out, const Close& node, int depth) const;
-  s::ostream& print_open(s::ostream& out, const Open& node, int depth) const;
-  s::ostream& print_read(s::ostream& out, const Read& node, int depth) const;
-  s::ostream& print_write(s::ostream& out, const Write& node, int depth) const;
-  s::ostream& print_print(s::ostream& out, const Print& node, int depth) const;
+  s::ostream& print_io(s::ostream& out, const IoStmt& node, int depth) const;
   s::ostream& print_continue(s::ostream& out, const Continue& node, int depth) const;
   s::ostream& print_return(s::ostream& out, const Return& node, int depth) const;
   s::ostream& print_call(s::ostream& out, const Call& node, int depth) const;
@@ -96,6 +92,8 @@ protected:
   s::ostream& print_params(s::ostream& out, const s::vector<s::string_view>& params) const;
 
   const char* ty_name(TY ty) const;
+  const char* io_name(const IoStmt& node) const;
+  const char* ios_name(IOS kind) const;
   const char* bop_name(BOP op) const;
   const char* uop_name(UOP op) const;
 };

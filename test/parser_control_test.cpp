@@ -201,8 +201,8 @@ TEST_F(ParserControlTest, LogicalIfForbiddenConsequents) {
     {{"LOGICAL L", "IF (L)"},
      "line 2: logical IF without a statement after its condition"},
     {{"IF (I) X = 1"}, "line 1: IF condition must be LOGICAL, not INTEGER"},
-    {{"LOGICAL L", "IF (L) READ *, X"},
-     "line 2: unsupported statement 'READ'"},
+    {{"LOGICAL L", "IF (L) FORMAT (I5)"},
+     "line 2: 'FORMAT' statement not allowed in a logical IF"},
   });
 }
 
@@ -304,8 +304,7 @@ TEST_F(ParserControlTest, GotoErrors) {
 
 TEST_F(ParserControlTest, AssignTargetMustBeDefaultInteger) {
   EXPECT_EQ(error_of(source({"SUBROUTINE S(I)", "ASSIGN 10 TO I",
-                             "   10 FORMAT (I5)", "END"})),
-            "line 3: unsupported statement 'FORMAT'");
+                             "   10 FORMAT (I5)", "END"})), "");
   EXPECT_EQ(error_of(source({"FUNCTION IF1(X)", "ASSIGN 10 TO IF1",
                              "   10 CONTINUE", "END"})), "");
   expect_errors({

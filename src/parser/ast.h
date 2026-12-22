@@ -5,10 +5,12 @@
 
 #include <array>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
 #include <alias.h>
+#include <format.h>
 #include <fun_type.h>
 #include <symbol_table.h>
 
@@ -278,11 +280,19 @@ struct AltReturn : ASTNode {
   ~AltReturn() override = default;
 };
 
+// label FORMAT (specification), or the parsed form of a constant
+// character format in an I/O statement (label kInvalidLabel). text is the
+// specification ( ... ) (a FORMAT statement's continuation lines joined, a
+// constant's doubled quotes undone); items index into it.
 struct Format : ASTNode {
-  s::vector<s::string_view> specification;
+  s::string text;
+  s::vector<FormatItem> items;
 
-  Format(s::vector<s::string_view> specification, int label = kInvalidLabel)
-    : ASTNode(label), specification(s::move(specification)) {}
+  Format(
+      s::string text,
+      s::vector<FormatItem> items,
+      int label = kInvalidLabel)
+    : ASTNode(label), text(s::move(text)), items(s::move(items)) {}
   ~Format() override = default;
 };
 
@@ -506,87 +516,85 @@ struct Save : ASTNode {
   ~Save() override = default;
 };
 
-struct Close : ASTNode {
-  ASTNode* unit;
-  ASTNode* status;
-
-  Close(ASTNode* unit = nullptr, ASTNode* status = nullptr, int label = kInvalidLabel)
-    : ASTNode(label), unit(unit), status(status) {}
-  ~Close() override {
-    DELETE_IF(unit);
-    DELETE_IF(status);
-  }
+// I/O specifier names (F77 12.8, 12.10).
+enum class IOS : int {
+  UNIT, FMT, REC, IOSTAT, ERR, END, FILE, STATUS, ACCESS, FORM, RECL, BLANK,
+  EXIST, OPENED, NUMBER, NAMED, NAME, SEQUENTIAL, DIRECT, FORMATTED,
+  UNFORMATTED, NEXTREC,
 };
 
-struct Open : ASTNode {
-  ASTNode* unit;
-  ASTNode* file;
-  ASTNode* status;
-  ASTNode* access;
-  ASTNode* form;
-  ASTNode* recl;
-  ASTNode* blank;
-
-  Open(ASTNode* unit = nullptr, ASTNode* file = nullptr, ASTNode* status = nullptr,
-       ASTNode* access = nullptr, ASTNode* form = nullptr, ASTNode* recl = nullptr,
-       ASTNode* blank = nullptr, int label = kInvalidLabel)
-    : ASTNode(label), unit(unit), file(file), status(status),
-      access(access), form(form), recl(recl), blank(blank) {}
-  ~Open() override {
-    DELETE_IF(unit);
-    DELETE_IF(file);
-    DELETE_IF(status);
-    DELETE_IF(access);
-    DELETE_IF(form);
-    DELETE_IF(recl);
-    DELETE_IF(blank);
-  }
+// One specifier of an I/O statement. value is an expression, a variable the
+// statement defines, or a Star (UNIT=*, FMT=*); it is nullptr when the
+// value is the statement label target (ERR=, END=, FMT=label).
+struct IoSpec {
+  ASTNode* value;
+  int target;
+  IOS kind;
 };
 
-struct Read : ASTNode {
-  ASTNode* unit;
-  ASTNode* format;
-  s::vector<ASTNode*> variables;
+// Shared shape of the I/O statements. A positional unit or format is stored
+// as its UNIT or FMT specifier; READ f and PRINT f have a FMT and no UNIT.
+// items is the I/O list (expressions, variables, ImpliedDo nodes); format
+// is the parsed constant character format, nullptr otherwise.
+struct IoStmt : ASTNode {
+  s::vector<IoSpec> specs;
+  s::vector<ASTNode*> items;
+  Format* format;
 
-  Read(ASTNode* unit = nullptr, ASTNode* format = nullptr, s::vector<ASTNode*> variables = {}, int label = kInvalidLabel)
-    : ASTNode(label), unit(unit), format(format), variables(s::move(variables)) {}
-  ~Read() override {
-    DELETE_IF(unit);
-    DELETE_IF(format);
-    for (ASTNode* node : variables) {
+  explicit IoStmt(int label = kInvalidLabel)
+    : ASTNode(label), specs(), items(), format(nullptr) {}
+  ~IoStmt() override {
+    for (IoSpec& spec : specs) {
+      DELETE_IF(spec.value);
+    }
+    for (ASTNode* node : items) {
       DELETE_IF(node);
     }
+    DELETE_IF(format);
+  }
+
+  // the specifier of kind, nullptr when absent
+  const IoSpec* spec(IOS kind) const {
+    for (const IoSpec& sp : specs)
+      if (sp.kind == kind) return &sp;
+    return nullptr;
   }
 };
 
-struct Write : ASTNode {
-  ASTNode* unit;
-  ASTNode* format;
-  s::vector<ASTNode*> variables;
-
-  Write(ASTNode* unit = nullptr, ASTNode* format = nullptr, s::vector<ASTNode*> variables = {}, int label = kInvalidLabel)
-    : ASTNode(label), unit(unit), format(format), variables(s::move(variables)) {}
-  ~Write() override {
-    DELETE_IF(unit);
-    DELETE_IF(format);
-    for (ASTNode* node : variables) {
-      DELETE_IF(node);
-    }
-  }
+struct Read : IoStmt {
+  explicit Read(int label = kInvalidLabel) : IoStmt(label) {}
 };
 
-struct Print : ASTNode {
-  ASTNode* format;
-  s::vector<ASTNode*> variables;
+struct Write : IoStmt {
+  explicit Write(int label = kInvalidLabel) : IoStmt(label) {}
+};
 
-  Print(ASTNode* format = nullptr, s::vector<ASTNode*> variables = {}, int label = kInvalidLabel)
-    : ASTNode(label), format(format), variables(s::move(variables)) {}
-  ~Print() override {
-    DELETE_IF(format);
-    for (ASTNode* node : variables) {
-      DELETE_IF(node);
-    }
-  }
+struct Print : IoStmt {
+  explicit Print(int label = kInvalidLabel) : IoStmt(label) {}
+};
+
+struct Open : IoStmt {
+  explicit Open(int label = kInvalidLabel) : IoStmt(label) {}
+};
+
+struct Close : IoStmt {
+  explicit Close(int label = kInvalidLabel) : IoStmt(label) {}
+};
+
+struct Inquire : IoStmt {
+  explicit Inquire(int label = kInvalidLabel) : IoStmt(label) {}
+};
+
+struct Rewind : IoStmt {
+  explicit Rewind(int label = kInvalidLabel) : IoStmt(label) {}
+};
+
+struct Backspace : IoStmt {
+  explicit Backspace(int label = kInvalidLabel) : IoStmt(label) {}
+};
+
+struct Endfile : IoStmt {
+  explicit Endfile(int label = kInvalidLabel) : IoStmt(label) {}
 };
 
 struct Continue : ASTNode {

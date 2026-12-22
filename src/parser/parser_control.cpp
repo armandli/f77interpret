@@ -12,12 +12,6 @@ namespace f77i {
 
 namespace {
 
-// INTEGER, REAL, DOUBLE PRECISION (any kind), or not known statically.
-bool real_or_integer(TY type) {
-  return type == TY::INTEGER or type == TY::REAL or type == TY::DOUBLE or
-         type == TY::UNKNOWN;
-}
-
 // Result types gfortran lets a FUNCTION and its ENTRY names have: the same
 // type, two CHARACTER types, or two of default INTEGER, REAL, DOUBLE
 // PRECISION, COMPLEX and LOGICAL (they share storage).

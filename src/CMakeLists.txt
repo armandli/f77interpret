@@ -5,9 +5,11 @@ add_library(f77interpret_lib STATIC
     lexer/interactive_source_file.cpp
     lexer/token_debug_printer.cpp
     parser/ast_debug_printer.cpp
+    parser/format.cpp
     parser/parser.cpp
     parser/parser_control.cpp
     parser/parser_const.cpp
+    parser/parser_io.cpp
     parser/parser_spec.cpp
     parser/symbol_table.cpp
     parser/typing.cpp
