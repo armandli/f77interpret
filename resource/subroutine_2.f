@@ -1,0 +1,3 @@
+      SUBROUTINE FUU
+C THIS IS COMMENT
+      END

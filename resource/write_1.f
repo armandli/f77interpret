@@ -1,0 +1,13 @@
+      INTEGER*4 FUNCTION GET_PNUM()
+      GET_PNUM=567
+      RETURN
+      END
+      INTEGER*4 FUNCTION GET_UUID()
+      GET_UUID=123
+      RETURN
+      END
+      SUBROUTINE SUB1
+      INTEGER*4 UUID, PNUM
+      WRITE (8,*) 'TARIFF ', GET_PNUM(), ' ', GET_UUID()
+      RETURN
+      END

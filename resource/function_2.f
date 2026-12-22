@@ -1,0 +1,7 @@
+      INTEGER FUNCTION SQUARE(X)
+      IMPLICIT NONE
+      INTEGER X
+      INTEGER SQUARE
+      X = 10
+      SQUARE = X * X
+      END
