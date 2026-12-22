@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <cctype>
+#include <cstdint>
 
 #include <algorithm>
 #include <functional>
@@ -10,111 +11,12 @@
 #include <utility>
 
 #include <exception.h>
+#include <parser_util.h>
+#include <typing.h>
 
 namespace f77i {
 
 namespace {
-
-// F77 has no reserved words: every keyword token can also be a name.
-bool is_name(TT type) {
-  return type == TT::IDENTIFIER or
-         (type >= TT::INTEGER and type <= TT::PRECISION);
-}
-
-bool is_type_keyword(TT type) {
-  switch (type) {
-  case TT::INTEGER: case TT::REAL: case TT::DBLPREC: case TT::COMPLEX:
-  case TT::LOGICAL: case TT::CHARACTER:
-    return true;
-
-  default:
-    return false;
-  }
-}
-
-bool is_numeric(TY type) {
-  return type == TY::INTEGER or type == TY::REAL or type == TY::DOUBLE or
-         type == TY::COMPLEX;
-}
-
-bool is_real(TY type) { return type == TY::REAL or type == TY::DOUBLE; }
-
-// INTEGER < REAL < DOUBLE < COMPLEX, keeping kinds as gfortran does: the same
-// type takes the larger kind, INTEGER*n yields to the floating operand,
-// REAL/DOUBLE compare by byte size (REAL*16 + DOUBLE is REAL*16), and COMPLEX
-// is at least twice the real operand's size (COMPLEX + DOUBLE is COMPLEX*16).
-// Type checking of non-numeric operands is left to the interpreter, the
-// result is then UNKNOWN.
-FunType arith_type(FunType left, FunType right) {
-  if (not is_numeric(left.type) or not is_numeric(right.type))
-    return FunType(TY::UNKNOWN);
-  if (left.type == right.type)
-    return FunType(left.type, s::max(left.size, right.size));
-  if (left.type == TY::COMPLEX or right.type == TY::COMPLEX) {
-    FunType cplx = left.type == TY::COMPLEX ? left : right;
-    FunType other = left.type == TY::COMPLEX ? right : left;
-    s::size_t size = cplx.size;
-    if (is_real(other.type)) size = s::max(size, 2 * other.size);
-    return FunType(TY::COMPLEX, size);
-  }
-  if (left.type == TY::INTEGER) return right;
-  if (right.type == TY::INTEGER) return left;
-  s::size_t size = s::max(left.size, right.size);
-  return size == default_size(TY::DOUBLE)
-      ? FunType(TY::DOUBLE) : FunType(TY::REAL, size);
-}
-
-// .AND. etc. on two INTEGERs is the common bitwise extension (g77).
-FunType logical_type(FunType left, FunType right) {
-  if (left.type == TY::INTEGER and right.type == TY::INTEGER)
-    return FunType(TY::INTEGER, s::max(left.size, right.size));
-  return FunType(TY::LOGICAL);
-}
-
-FunType concat_type(FunType left, FunType right) {
-  if (left.type != TY::CHARACTER or right.type != TY::CHARACTER)
-    return FunType(TY::UNKNOWN);
-  if (left.varlen or right.varlen)
-    return FunType(TY::CHARACTER, VT::VARLEN);
-  return FunType(TY::CHARACTER, left.size + right.size);
-}
-
-FunType sign_type(FunType operand) {
-  return is_numeric(operand.type) ? operand : FunType(TY::UNKNOWN);
-}
-
-// numeric or LOGICAL type*len for the kinds gfortran supports, else nullopt.
-// REAL*8 is DOUBLE PRECISION; COMPLEX*16 stays COMPLEX of size 16, there is
-// no DOUBLE COMPLEX type yet.
-s::optional<FunType> sized_type(TY type, s::size_t len) {
-  bool valid = false;
-  switch (type) {
-  case TY::INTEGER: case TY::LOGICAL:
-    valid = len == 1 or len == 2 or len == 4 or len == 8;
-
-  break; case TY::REAL:
-    valid = len == 4 or len == 8 or len == 16;
-
-  break; case TY::COMPLEX:
-    valid = len == 8 or len == 16 or len == 32;
-
-  break; default:
-    valid = false;
-  }
-  if (not valid) return s::nullopt;
-  if (type == TY::REAL and len == 8) return FunType(TY::DOUBLE);
-  return FunType(type, len);
-}
-
-const char* type_keyword(TY type) {
-  switch (type) {
-  case TY::INTEGER: return "INTEGER";
-  case TY::REAL:    return "REAL";
-  case TY::COMPLEX: return "COMPLEX";
-  case TY::LOGICAL: return "LOGICAL";
-  default:          return "type";
-  }
-}
 
 // Executable statements end the statement-function part of a unit; the set
 // includes keywords later slices implement so the rule stays in one place.
@@ -131,40 +33,6 @@ bool is_executable_keyword(TT type) {
   default:
     return false;
   }
-}
-
-// Intrinsics whose result type does not depend on the argument types (F77
-// table 5). Generic ones (ABS, SQRT, MAX, MOD, ...) are kanban item
-// parser-intrinsic-types.
-s::optional<FunType> intrinsic_type(s::string_view name) {
-  static const umap<s::string, TY> types = {
-    {"INT", TY::INTEGER}, {"IFIX", TY::INTEGER}, {"IDINT", TY::INTEGER},
-    {"NINT", TY::INTEGER}, {"IDNINT", TY::INTEGER}, {"ICHAR", TY::INTEGER},
-    {"LEN", TY::INTEGER}, {"INDEX", TY::INTEGER}, {"IABS", TY::INTEGER},
-    {"ISIGN", TY::INTEGER}, {"IDIM", TY::INTEGER}, {"MAX0", TY::INTEGER},
-    {"MIN0", TY::INTEGER}, {"MAX1", TY::INTEGER}, {"MIN1", TY::INTEGER},
-    {"REAL", TY::REAL}, {"FLOAT", TY::REAL}, {"SNGL", TY::REAL},
-    {"AMAX0", TY::REAL}, {"AMIN0", TY::REAL}, {"AMAX1", TY::REAL},
-    {"AMIN1", TY::REAL}, {"ALOG", TY::REAL}, {"ALOG10", TY::REAL},
-    {"AMOD", TY::REAL}, {"CABS", TY::REAL}, {"AIMAG", TY::REAL},
-    {"DBLE", TY::DOUBLE}, {"DPROD", TY::DOUBLE}, {"DABS", TY::DOUBLE},
-    {"DSQRT", TY::DOUBLE}, {"DEXP", TY::DOUBLE}, {"DLOG", TY::DOUBLE},
-    {"DLOG10", TY::DOUBLE}, {"DSIN", TY::DOUBLE}, {"DCOS", TY::DOUBLE},
-    {"DTAN", TY::DOUBLE}, {"DASIN", TY::DOUBLE}, {"DACOS", TY::DOUBLE},
-    {"DATAN", TY::DOUBLE}, {"DATAN2", TY::DOUBLE}, {"DSINH", TY::DOUBLE},
-    {"DCOSH", TY::DOUBLE}, {"DTANH", TY::DOUBLE}, {"DMOD", TY::DOUBLE},
-    {"DSIGN", TY::DOUBLE}, {"DDIM", TY::DOUBLE}, {"DINT", TY::DOUBLE},
-    {"DNINT", TY::DOUBLE}, {"DMAX1", TY::DOUBLE}, {"DMIN1", TY::DOUBLE},
-    {"CMPLX", TY::COMPLEX}, {"CONJG", TY::COMPLEX}, {"CSQRT", TY::COMPLEX},
-    {"CEXP", TY::COMPLEX}, {"CLOG", TY::COMPLEX}, {"CSIN", TY::COMPLEX},
-    {"CCOS", TY::COMPLEX},
-    {"CHAR", TY::CHARACTER},
-    {"LGE", TY::LOGICAL}, {"LGT", TY::LOGICAL}, {"LLE", TY::LOGICAL},
-    {"LLT", TY::LOGICAL},
-  };
-  auto it = types.find(SymbolTable::key(name));
-  if (it == types.end()) return s::nullopt;
-  return FunType(it->second);
 }
 
 s::optional<BOP> relational_op(TT type) {
@@ -192,34 +60,11 @@ s::size_t char_literal_length(s::string_view text) {
   return len;
 }
 
-// Value of the leading digit run: a length, or the n of an nH constant.
-s::size_t leading_number(s::string_view text) {
-  s::size_t n = 0;
-  for (char c : text) {
-    if (not s::isdigit(static_cast<unsigned char>(c))) break;
-    n = n * 10 + static_cast<s::size_t>(c - '0');
-  }
-  return n;
-}
-
 bool starts_with_do_label(s::string_view name) {
   return name.size() > 2 and
          s::toupper(static_cast<unsigned char>(name[0])) == 'D' and
          s::toupper(static_cast<unsigned char>(name[1])) == 'O' and
          s::isdigit(static_cast<unsigned char>(name[2]));
-}
-
-void append(s::vector<ASTNode*>& list, s::unique_ptr<ASTNode> node) {
-  list.push_back(node.get());
-  node.release();
-}
-
-s::vector<ASTNode*> release_all(s::vector<s::unique_ptr<ASTNode>> nodes) {
-  s::vector<ASTNode*> raw;
-  raw.reserve(nodes.size());
-  for (s::unique_ptr<ASTNode>& node : nodes)
-    raw.push_back(node.release());
-  return raw;
 }
 
 Expr make_binary(BOP op, Expr left, Expr right, FunType type) {
@@ -230,32 +75,29 @@ Expr make_binary(BOP op, Expr left, Expr right, FunType type) {
   return Expr{s::move(node), type};
 }
 
-Expr make_unary(UOP op, Expr operand, FunType type) {
-  auto node = s::make_unique<UnaryOp>(op, operand.node.get(), type);
-  operand.node.release();
-  return Expr{s::move(node), type};
-}
-
-Expr make_var(s::string_view name, FunType type) {
-  return Expr{s::make_unique<Var>(name, type), type};
-}
-
 } // namespace
 
 Parser::Parser(const s::vector<Token>& tokens)
   : mTokens(tokens),
     mSymbols(nullptr),
+    mUnit(),
+    mStmtArgs(),
+    mStmtName(),
     mPos(0),
     mEnd(0),
+    mDataBudget(0),
     mEof(TT::END_OF_FILE,
          tokens.empty() ? 0 : tokens.back().lno,
          tokens.empty() ? 0 : tokens.back().llno,
          s::string_view{}),
     mLabel(kInvalidLabel),
-    mExecutable(false) {}
+    mDirectArg(false) {}
 
 s::unique_ptr<TransUnit> Parser::parse() {
   mPos = 0;
+  mStmtArgs.clear();
+  mStmtName = {};
+  mDirectArg = false;
   auto root = s::make_unique<TransUnit>();
   bool main_seen = false;
   while (next_statement()) {
@@ -349,8 +191,54 @@ Parser::StmtKind Parser::classify() const {
 // program units
 // ------------------------------------------------------------------
 
+void Parser::begin_unit(
+    SymbolTable& table,
+    const s::vector<s::string_view>& dummies,
+    s::string_view function,
+    bool subprogram)
+{
+  mSymbols = &table;
+  mUnit = UnitState{};
+  mUnit.function = function;
+  mUnit.subprogram = subprogram;
+  for (s::string_view name : dummies)
+    table.declare(name).dummy = true;
+}
+
+void Parser::finish_unit() {
+  for (const Deferred& d : mUnit.deferred) {
+    auto sym = mSymbols->find(d.name);
+    bool dummy = sym and sym->get().dummy;
+    bool param = sym and sym->get().is_param();
+    switch (d.kind) {
+    case DK::BOUND_VAR: {
+      if (not dummy and not param and not (sym and sym->get().in_common))
+        error(*d.at, "'" + s::string(d.name) + "' in an array bound must be "
+              "a constant, dummy argument or COMMON variable");
+      if (mSymbols->type_of(d.name, sym).type != TY::INTEGER)
+        error(*d.at, "'" + s::string(d.name) + "' in an array bound must "
+              "be INTEGER");
+    }
+
+    break; case DK::ASSUMED_LENGTH:
+      if (not dummy and not param and
+          SymbolTable::key(d.name) != SymbolTable::key(mUnit.function))
+        error(*d.at, "'" + s::string(d.name) + "' of length (*) must be a "
+              "dummy argument, PARAMETER or the function result");
+
+    break; case DK::SAVED_BLOCK:
+      if (not mUnit.common_blocks.contains(SymbolTable::key(d.name)))
+        error(*d.at, "SAVE of COMMON block /" + s::string(d.name) +
+              "/ which the unit does not declare");
+
+    break; default:
+      assert(false); // should never get here
+    }
+  }
+  mSymbols = nullptr;
+}
+
 s::unique_ptr<ASTNode> Parser::parse_unit() {
-  mExecutable = false;
   if (classify() == StmtKind::KEYWORD) {
     switch (peek().type) {
     case TT::PROGRAM:
@@ -378,23 +266,23 @@ s::unique_ptr<ASTNode> Parser::parse_program() {
   s::string_view name = expect_name("program name");
   end_statement();
   SymbolTable table;
-  mSymbols = &table;
+  begin_unit(table, {}, {}, false);
   CmpStmt body;
   parse_body(body, true);
+  finish_unit();
   auto node = s::make_unique<Prog>(name, s::move(body), label);
   node->symbols = s::move(table);
-  mSymbols = nullptr;
   return node;
 }
 
 s::unique_ptr<ASTNode> Parser::parse_implicit_main() {
   SymbolTable table;
-  mSymbols = &table;
+  begin_unit(table, {}, {}, false);
   CmpStmt body;
   parse_body(body, false);
+  finish_unit();
   auto node = s::make_unique<Prog>(s::string_view{}, s::move(body));
   node->symbols = s::move(table);
-  mSymbols = nullptr;
   return node;
 }
 
@@ -406,19 +294,23 @@ s::unique_ptr<ASTNode> Parser::parse_subroutine() {
   if (at(TT::LPAREN)) params = parse_dummy_args();
   end_statement();
   SymbolTable table;
-  mSymbols = &table;
+  begin_unit(table, params, {}, true);
   CmpStmt body;
   parse_body(body, true);
+  finish_unit();
   auto node = s::make_unique<Sub>(name, s::move(params), s::move(body), label);
   node->symbols = s::move(table);
-  mSymbols = nullptr;
   return node;
 }
 
+// The table exists before the header is parsed: a CHARACTER*(len) prefix may
+// not use names, but parsing its length expression resolves them.
 s::unique_ptr<ASTNode> Parser::parse_function() {
   int label = mLabel;
+  SymbolTable table;
+  begin_unit(table, {}, {}, true);
   s::optional<FunType> prefix;
-  if (is_type_keyword(peek().type)) prefix = parse_type_spec();
+  if (type_keyword_end(mPos) != mPos) prefix = parse_type_spec();
   expect(TT::FUNCTION, "FUNCTION");
   s::string_view name = expect_name("function name");
   if (not at(TT::LPAREN))
@@ -426,8 +318,7 @@ s::unique_ptr<ASTNode> Parser::parse_function() {
           "' requires an argument list");
   s::vector<s::string_view> params = parse_dummy_args();
   end_statement();
-  SymbolTable table;
-  mSymbols = &table;
+  begin_unit(table, params, name, true);
   if (prefix) {
     Symbol& sym = table.declare(name);
     sym.type = *prefix;
@@ -437,10 +328,10 @@ s::unique_ptr<ASTNode> Parser::parse_function() {
   parse_body(body, true);
   // the result type may also come from a type statement in the body
   FunType rtype = table.type_of(name);
+  finish_unit();
   auto node = s::make_unique<Function>(
       name, s::move(params), rtype, s::move(body), label);
   node->symbols = s::move(table);
-  mSymbols = nullptr;
   return node;
 }
 
@@ -451,12 +342,12 @@ s::unique_ptr<ASTNode> Parser::parse_block_data() {
   if (mPos < mEnd) name = expect_name("block data name");
   end_statement();
   SymbolTable table;
-  mSymbols = &table;
+  begin_unit(table, {}, {}, false);
   CmpStmt body;
   parse_body(body, true);
+  finish_unit();
   auto node = s::make_unique<BlockData>(name, s::move(body), label);
   node->symbols = s::move(table);
-  mSymbols = nullptr;
   return node;
 }
 
@@ -479,6 +370,7 @@ void Parser::parse_body(CmpStmt& body, bool header) {
   }
 }
 
+// ( [name {, name}] ); the names must be distinct.
 s::vector<s::string_view> Parser::parse_dummy_args() {
   s::vector<s::string_view> params;
   expect(TT::LPAREN, "'('");
@@ -486,7 +378,12 @@ s::vector<s::string_view> Parser::parse_dummy_args() {
   do {
     if (at(TT::STAR))
       error(peek(), "unsupported alternate return dummy argument '*'");
-    params.push_back(expect_name("dummy argument name"));
+    const Token& t = peek();
+    s::string_view name = expect_name("dummy argument name");
+    for (s::string_view seen : params)
+      if (same_name(seen, name))
+        error(t, "duplicate dummy argument '" + s::string(name) + "'");
+    params.push_back(name);
   } while (accept(TT::COMMA));
   expect(TT::RPAREN, "')'");
   return params;
@@ -494,8 +391,8 @@ s::vector<s::string_view> Parser::parse_dummy_args() {
 
 // type [*len] FUNCTION name
 bool Parser::is_function_header() const {
-  if (not is_type_keyword(peek().type)) return false;
-  s::size_t i = mPos + 1;
+  s::size_t i = type_keyword_end(mPos);
+  if (i == mPos) return false;
   if (tok(i).type == TT::STAR) {
     ++i;
     if (tok(i).type == TT::LPAREN) i = matching_paren(i);
@@ -505,13 +402,31 @@ bool Parser::is_function_header() const {
          is_name(tok(i + 1).type);
 }
 
+// Index after the type keyword starting at token i, or i when there is
+// none; DOUBLE COMPLEX is two tokens.
+s::size_t Parser::type_keyword_end(s::size_t i) const {
+  if (i >= mEnd) return i;
+  switch (tok(i).type) {
+  case TT::INTEGER: case TT::REAL: case TT::DBLPREC: case TT::COMPLEX:
+  case TT::LOGICAL: case TT::CHARACTER:
+    return i + 1;
+
+  case TT::DOUBLE:
+    return i + 1 < mEnd and tok(i + 1).type == TT::COMPLEX ? i + 2 : i;
+
+  default:
+    return i;
+  }
+}
+
 // ------------------------------------------------------------------
 // statements
 // ------------------------------------------------------------------
 
-// A type statement may declare several entities and appends its own Decl
-// nodes; every other statement yields one node.
+// Specification statements may declare several entities and append their
+// own nodes; every other statement yields one node.
 void Parser::parse_statement(CmpStmt& body) {
+  TT first = peek().type;
   s::unique_ptr<ASTNode> node;
   bool executable = false;
   switch (classify()) {
@@ -523,18 +438,22 @@ void Parser::parse_statement(CmpStmt& body) {
     unsupported(peek());
 
   break; case StmtKind::KEYWORD:
-    if (is_type_keyword(peek().type)) {
-      parse_type_decl(body);
-      return;
+    if (parse_specification(body)) {
+      node = nullptr;
+    } else {
+      executable = is_executable_keyword(first);
+      node = parse_keyword_statement();
     }
-    executable = is_executable_keyword(peek().type);
-    node = parse_keyword_statement();
 
   break; default:
     assert(false); // should never get here
   }
-  append(body.stmts, s::move(node));
-  if (executable) mExecutable = true;
+  // F77 3.5: IMPLICIT may follow only PARAMETER, FORMAT and ENTRY
+  if (first != TT::IMPLICIT and first != TT::PARAMETER and
+      first != TT::FORMAT and first != TT::ENTRY)
+    mUnit.implicit_open = false;
+  if (node) append(body.stmts, s::move(node));
+  if (executable) mUnit.executable = true;
 }
 
 // Dispatch on the leading keyword; later slices add their statements here.
@@ -575,12 +494,40 @@ s::unique_ptr<ASTNode> Parser::parse_keyword_statement() {
   }
 }
 
+// A statement function dummy shadows the unit's name inside the body: a
+// scalar of the name's type, never an intrinsic or array.
 Parser::NameInfo Parser::resolve(s::string_view name) const {
+  if (is_stmt_arg(name))
+    return NameInfo{mSymbols->type_of(name), false, false, false, false,
+                    false};
   auto sym = mSymbols->find(name);
-  bool typed = sym and sym->get().typed;
-  bool array = sym and sym->get().is_array();
-  bool stmt_func = sym and sym->get().stmt_func;
-  return NameInfo{mSymbols->type_of(name, sym), array, typed, stmt_func};
+  if (not sym)
+    return NameInfo{mSymbols->implicit_type(name), false, false, false,
+                    false, true};
+  const Symbol& entry = sym->get();
+  // gfortran ignores a type statement for an intrinsic name (INTEGER ABS)
+  bool may_be_intrinsic = not entry.external and not entry.dummy and
+                          not entry.stmt_func and not entry.in_common and
+                          not entry.is_param() and not entry.is_array();
+  return NameInfo{mSymbols->type_of(name, sym), entry.is_array(),
+                  entry.stmt_func, entry.is_param(),
+                  entry.external or entry.intrinsic, may_be_intrinsic};
+}
+
+// The intrinsic a reference NAME(...) calls; looked up only for references
+// with an argument list.
+s::optional<s::reference_wrapper<const IntrinsicInfo>> Parser::intrinsic_of(
+    s::string_view name,
+    const NameInfo& info) const
+{
+  if (not info.may_be_intrinsic) return s::nullopt;
+  return find_intrinsic(name);
+}
+
+bool Parser::is_stmt_arg(s::string_view name) const {
+  for (s::string_view arg : mStmtArgs)
+    if (same_name(arg, name)) return true;
+  return false;
 }
 
 // Assignment or, for NAME(...) = with NAME not an array before the first
@@ -590,6 +537,10 @@ s::unique_ptr<ASTNode> Parser::parse_assignment() {
   s::string_view name = start.value;
   ++mPos;
   NameInfo info = resolve(name);
+  if (info.param)
+    error(start, "PARAMETER '" + s::string(name) + "' cannot be assigned");
+  if (info.procedure)
+    error(start, "'" + s::string(name) + "' is a procedure, not a variable");
   Expr target = make_var(name, info.type);
   if (at(TT::LPAREN)) {
     if (info.is_array) {
@@ -597,7 +548,7 @@ s::unique_ptr<ASTNode> Parser::parse_assignment() {
       if (at(TT::LPAREN)) target = parse_substring(s::move(target));
     } else if (group_has_colon(mPos)) {
       target = parse_substring(s::move(target));
-    } else if (not mExecutable) {
+    } else if (not mUnit.executable) {
       return parse_stmt_func(name, info.type);
     } else {
       error(start, "'" + s::string(name) + "' is not an array (statement "
@@ -616,14 +567,28 @@ s::unique_ptr<ASTNode> Parser::parse_assignment() {
   return node;
 }
 
-// name ( [dummy {, dummy}] ) = expr, at the '('.
+// name ( [dummy {, dummy}] ) = expr, at the '('. The dummies are scalars
+// local to the body; it may reference earlier statement functions but not
+// itself.
 s::unique_ptr<ASTNode> Parser::parse_stmt_func(
     s::string_view name,
     FunType type)
 {
+  const Token& open = peek();
   s::vector<s::string_view> params = parse_dummy_args();
+  for (s::string_view p : params) {
+    auto sym = mSymbols->find(p);
+    if (sym and (sym->get().is_array() or sym->get().stmt_func))
+      error(open, "statement function dummy argument '" + s::string(p) +
+            "' must not be an array or statement function name");
+  }
   expect(TT::EQUALS, "'='");
+  mStmtArgs = s::move(params);
+  mStmtName = name;
   Expr value = parse_expr();
+  params = s::move(mStmtArgs);
+  mStmtArgs.clear();
+  mStmtName = {};
   auto node = s::make_unique<StmtFunc>(
       name, s::move(params), value.node.get(), type, mLabel);
   value.node.release();
@@ -632,122 +597,10 @@ s::unique_ptr<ASTNode> Parser::parse_stmt_func(
   return node;
 }
 
-// Minimal slice-A form: type[*len[,]] name[(dims)][*len] {, ...}.
-void Parser::parse_type_decl(CmpStmt& body) {
-  const Token& first = peek();
-  if (is_function_header())
-    error(first, "FUNCTION statement inside a program unit (missing END?)");
-  FunType base = parse_type_spec();
-  // only CHARACTER*len may be followed by a comma (F77 8.4.2)
-  if (base.type == TY::CHARACTER and tok(mPos - 1).type != TT::CHARACTER)
-    accept(TT::COMMA);
-  int label = mLabel;
-  do {
-    const Token& name_tok = peek();
-    s::string_view name = expect_name("variable name");
-    s::unique_ptr<IndexList> dims;
-    if (at(TT::LPAREN)) dims = parse_dim_list();
-    FunType type = base;
-    if (accept(TT::STAR)) type = parse_length(base.type);
-    Symbol& sym = mSymbols->declare(name);
-    if (sym.typed)
-      error(name_tok, "'" + s::string(name) + "' already has a type");
-    if (dims and sym.is_array())
-      error(name_tok, "'" + s::string(name) + "' is already dimensioned");
-    sym.type = type;
-    sym.typed = true;
-    if (dims) sym.dims = &dims->indexes;
-    auto decl = s::make_unique<Decl>(type, name, dims.get(), label);
-    dims.release();
-    append(body.stmts, s::move(decl));
-    label = kInvalidLabel;
-  } while (accept(TT::COMMA));
-}
-
-FunType Parser::parse_type_spec() {
-  const Token& t = peek();
-  TY type = TY::UNKNOWN;
-  switch (t.type) {
-  case TT::INTEGER:
-    type = TY::INTEGER;
-
-  break; case TT::REAL:
-    type = TY::REAL;
-
-  break; case TT::DBLPREC:
-    type = TY::DOUBLE;
-
-  break; case TT::COMPLEX:
-    type = TY::COMPLEX;
-
-  break; case TT::LOGICAL:
-    type = TY::LOGICAL;
-
-  break; case TT::CHARACTER:
-    type = TY::CHARACTER;
-
-  break; default:
-    error(t, "expected a type, found '" + s::string(t.value) + "'");
-  }
-  ++mPos;
-  if (t.type == TT::DBLPREC and at(TT::STAR))
-    error(peek(), "length not allowed for DOUBLE PRECISION");
-  if (accept(TT::STAR)) return parse_length(type);
-  return FunType(type);
-}
-
-// After '*': n, (n), or (*) for CHARACTER.
-FunType Parser::parse_length(TY type) {
-  const Token& t = peek();
-  s::size_t len = 0;
-  if (at(TT::INT_LITERAL)) {
-    len = leading_number(t.value);
-    ++mPos;
-  } else if (at(TT::LPAREN)) {
-    ++mPos;
-    if (type == TY::CHARACTER and accept(TT::STAR)) {
-      expect(TT::RPAREN, "')'");
-      return FunType(TY::CHARACTER, VT::VARLEN);
-    }
-    if (not at(TT::INT_LITERAL) or tok(mPos + 1).type != TT::RPAREN)
-      error(t, "unsupported length specification");
-    len = leading_number(peek().value);
-    mPos += 2;
-  } else {
-    error(t, "expected a length after '*'");
-  }
-  if (len == 0) error(t, "length must be positive");
-  if (type == TY::CHARACTER) return FunType(TY::CHARACTER, len);
-  s::optional<FunType> sized = sized_type(type, len);
-  if (not sized)
-    error(t, "unsupported kind " + s::string(type_keyword(type)) + "*" +
-          s::to_string(len));
-  return *sized;
-}
-
-// ( dim {, dim} ) with dim an expression or '*'; lower:upper is slice B.
-s::unique_ptr<IndexList> Parser::parse_dim_list() {
-  expect(TT::LPAREN, "'('");
-  s::vector<s::unique_ptr<ASTNode>> dims;
-  do {
-    if (at(TT::STAR) and (tok(mPos + 1).type == TT::RPAREN or
-                          tok(mPos + 1).type == TT::COMMA)) {
-      dims.push_back(s::make_unique<Star>());
-      ++mPos;
-    } else {
-      dims.push_back(parse_expr().node);
-    }
-    if (at(TT::COLON))
-      error(peek(), "unsupported array bounds 'lower:upper'");
-  } while (accept(TT::COMMA));
-  expect(TT::RPAREN, "')'");
-  return s::make_unique<IndexList>(release_all(s::move(dims)));
-}
-
 s::unique_ptr<ASTNode> Parser::parse_call() {
   ++mPos;
   s::string_view name = expect_name("subroutine name");
-  s::vector<s::unique_ptr<ASTNode>> args;
+  s::vector<Expr> args;
   if (at(TT::LPAREN)) args = parse_arg_list();
   return s::make_unique<Call>(
       name, release_all(s::move(args)), FunType(TY::VOID), mLabel);
@@ -812,7 +665,8 @@ Expr Parser::parse_and() {
   return left;
 }
 
-// .NOT. does not repeat (F77 l-factor; gfortran rejects .NOT. .NOT. A).
+// .NOT. does not repeat (F77 l-factor; gfortran rejects .NOT. .NOT. A); it
+// keeps its operand's kind.
 Expr Parser::parse_not() {
   if (not accept(TT::NOT)) return parse_relational();
   Expr operand = parse_relational();
@@ -927,6 +781,9 @@ Expr Parser::parse_literal() {
   switch (t.type) {
   case TT::INT_LITERAL:
     type = FunType(TY::INTEGER);
+    if (leading_number(t.value) > INT32_MAX)
+      error(t, "integer constant " + s::string(t.value) +
+            " is too big for INTEGER*4");
 
   break; case TT::RL_LITERAL:
     type = FunType(TY::REAL);
@@ -956,11 +813,24 @@ Expr Parser::parse_literal() {
 // NAME is an array element if NAME is a declared array, a substring if its
 // parenthesized group holds a top-level ':', otherwise a function reference.
 Expr Parser::parse_name_ref() {
-  s::string_view name = peek().value;
+  const Token& name_tok = peek();
+  s::string_view name = name_tok.value;
   ++mPos;
+  bool direct_arg = mDirectArg;
+  mDirectArg = false;
   NameInfo info = resolve(name);
   FunType type = info.type;
-  if (not at(TT::LPAREN)) return make_var(name, type);
+  if (not at(TT::LPAREN)) {
+    // gfortran: "Statement function 'sf' is not allowed as an actual
+    // argument", "Function 'f' requires an argument list"
+    if (info.stmt_func and direct_arg)
+      error(name_tok, "statement function '" + s::string(name) +
+            "' is not allowed as an actual argument");
+    if ((info.procedure or info.stmt_func) and not direct_arg)
+      error(name_tok, "procedure '" + s::string(name) +
+            "' requires an argument list");
+    return make_var(name, type);
+  }
   if (info.is_array) {
     Expr element = parse_array_element(name, type);
     if (at(TT::LPAREN) and group_has_colon(mPos))
@@ -968,11 +838,36 @@ Expr Parser::parse_name_ref() {
     return element;
   }
   if (group_has_colon(mPos)) return parse_substring(make_var(name, type));
-  // an undeclared name may be a type-fixed intrinsic (DBLE, CHAR, ...)
-  if (not info.typed and not info.stmt_func)
-    type = intrinsic_type(name).value_or(type);
-  s::vector<ASTNode*> args = release_all(parse_arg_list());
-  return Expr{s::make_unique<Call>(name, s::move(args), type), type};
+  if (not mStmtName.empty() and
+      same_name(name, mStmtName) and
+      not is_stmt_arg(name))
+    error(name_tok, "statement function '" + s::string(name) +
+          "' references itself");
+  s::vector<Expr> args = parse_arg_list();
+  type = call_type(name_tok, info, intrinsic_of(name, info), args);
+  return Expr{
+    s::make_unique<Call>(name, release_all(s::move(args)), type),
+    type,
+  };
+}
+
+// An intrinsic's result type follows from its arguments (ABS(I2) is
+// INTEGER*2); any other function has the type of its name.
+FunType Parser::call_type(
+    const Token& name,
+    const NameInfo& info,
+    s::optional<s::reference_wrapper<const IntrinsicInfo>> intrinsic,
+    const s::vector<Expr>& args) const
+{
+  if (not intrinsic) return info.type;
+  s::vector<FunType> types;
+  types.reserve(args.size());
+  for (const Expr& arg : args)
+    types.push_back(arg.type);
+  if (not same_type_args(*intrinsic, types))
+    error(name, "arguments of " + s::string(name.value) +
+          " must have the same type");
+  return intrinsic_result(*intrinsic, types);
 }
 
 Expr Parser::parse_array_element(s::string_view name, FunType type) {
@@ -1012,14 +907,17 @@ Expr Parser::parse_substring(Expr target) {
 }
 
 // ( [expr {, expr}] )
-s::vector<s::unique_ptr<ASTNode>> Parser::parse_arg_list() {
-  s::vector<s::unique_ptr<ASTNode>> args;
+s::vector<Expr> Parser::parse_arg_list() {
+  s::vector<Expr> args;
   expect(TT::LPAREN, "'('");
   if (accept(TT::RPAREN)) return args;
   do {
     if (at(TT::STAR))
       error(peek(), "unsupported alternate return argument '*'");
-    args.push_back(parse_expr().node);
+    TT next = tok(mPos + 1).type;
+    mDirectArg = mPos < mEnd and is_name(peek().type) and
+                 (next == TT::COMMA or next == TT::RPAREN);
+    args.push_back(parse_expr());
   } while (accept(TT::COMMA));
   expect(TT::RPAREN, "')'");
   return args;

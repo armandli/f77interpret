@@ -1,0 +1,149 @@
+#ifndef F77INTERPRET_TEST_PARSER_FIXTURE_H
+#define F77INTERPRET_TEST_PARSER_FIXTURE_H
+
+#include <initializer_list>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <ast.h>
+#include <exception.h>
+#include <lexer.h>
+#include <parser.h>
+
+namespace f77i {
+
+namespace parser_test {
+
+// Joins code lines into fixed-form source: each line gets the 6-column
+// prefix unless it already starts with a label field (5 chars + blank).
+inline std::string source(std::initializer_list<std::string> lines) {
+  std::string out;
+  for (const std::string& line : lines) {
+    if (line.size() >= 6 and line[5] == ' ' and
+        line.find_first_not_of(" 0123456789") >= 5)
+      out += line + "\n";
+    else
+      out += "      " + line + "\n";
+  }
+  return out;
+}
+
+// Compact prefix notation of an expression tree for table-driven checks.
+inline std::string sexpr(const ASTNode* node) {
+  if (node == nullptr) return "_";
+  if (auto* n = dynamic_cast<const Lit*>(node)) return std::string(n->value);
+  if (auto* n = dynamic_cast<const Var*>(node)) return std::string(n->name);
+  if (auto* n = dynamic_cast<const UnaryOp*>(node)) {
+    const char* op = n->op == UOP::NEG ? "neg" : n->op == UOP::POS ? "pos"
+                                                                   : "not";
+    return std::string("(") + op + " " + sexpr(n->expr) + ")";
+  }
+  if (auto* n = dynamic_cast<const BinaryOp*>(node)) {
+    static const char* names[] = {
+      "+", "-", "*", "/", "**", "eq", "ne", "gt", "ge", "lt", "le", "and",
+      "or", "not", "eqv", "neqv", "//", "?",
+    };
+    return std::string("(") + names[static_cast<int>(n->op)] + " " +
+           sexpr(n->left) + " " + sexpr(n->right) + ")";
+  }
+  if (auto* n = dynamic_cast<const Call*>(node)) {
+    std::string out = std::string(n->name) + "(";
+    for (std::size_t i = 0; i < n->arguments.size(); ++i)
+      out += (i ? "," : "") + sexpr(n->arguments[i]);
+    return out + ")";
+  }
+  if (auto* n = dynamic_cast<const Indexing*>(node)) {
+    std::string out = sexpr(n->variable) + "[";
+    for (std::size_t i = 0; i < n->indexes->indexes.size(); ++i)
+      out += (i ? "," : "") + sexpr(n->indexes->indexes[i]);
+    return out + "]";
+  }
+  if (auto* n = dynamic_cast<const Substring*>(node))
+    return sexpr(n->target) + "{" + sexpr(n->first) + ":" + sexpr(n->last) +
+           "}";
+  if (dynamic_cast<const Star*>(node) != nullptr) return "*";
+  if (auto* n = dynamic_cast<const Bound*>(node))
+    return n->lower == nullptr ? sexpr(n->upper)
+                               : sexpr(n->lower) + ":" + sexpr(n->upper);
+  if (auto* n = dynamic_cast<const Repeat*>(node))
+    return sexpr(n->count) + "*" + sexpr(n->value);
+  if (auto* n = dynamic_cast<const ImpliedDo*>(node)) {
+    std::string out = "(";
+    for (const ASTNode* item : n->items)
+      out += sexpr(item) + ",";
+    out += sexpr(n->variable) + "=" + sexpr(n->first) + "," + sexpr(n->last);
+    if (n->step != nullptr) out += "," + sexpr(n->step);
+    return out + ")";
+  }
+  return "<?>";
+}
+
+inline FunType expr_type(const ASTNode* node) {
+  if (auto* n = dynamic_cast<const Lit*>(node)) return n->type;
+  if (auto* n = dynamic_cast<const Var*>(node)) return n->rtype;
+  if (auto* n = dynamic_cast<const UnaryOp*>(node)) return n->rtype;
+  if (auto* n = dynamic_cast<const BinaryOp*>(node)) return n->rtype;
+  if (auto* n = dynamic_cast<const Call*>(node)) return n->rtype;
+  if (auto* n = dynamic_cast<const Indexing*>(node)) return n->rtype;
+  if (auto* n = dynamic_cast<const Substring*>(node)) return n->rtype;
+  return FunType(TY::VOID);
+}
+
+} // namespace parser_test
+
+struct ParserTest : ::testing::Test {
+protected:
+  // The source text must outlive the tree: token values view into it.
+  std::unique_ptr<TransUnit> parse(std::string text) {
+    mSource = std::move(text);
+    Lexer lexer(mConfig);
+    mTokens = lexer.tokenize(mSource);
+    lexer.append_eof(mTokens);
+    Parser parser(mTokens);
+    return parser.parse();
+  }
+
+  // Parses "decls; X = expr; END" and returns the assigned expression.
+  const ASTNode* parse_expr(const std::string& expr,
+                            std::initializer_list<std::string> decls = {}) {
+    std::vector<std::string> lines(decls);
+    std::string text;
+    for (const std::string& d : lines) text += "      " + d + "\n";
+    text += "      X = " + expr + "\n      END\n";
+    mTree = parse(text);
+    const auto* prog = dynamic_cast<const Prog*>(mTree->units.at(0));
+    const auto* assign =
+        dynamic_cast<const Assign*>(prog->body.stmts.back());
+    return assign->expr;
+  }
+
+  // syntax_error message of parsing text, or "" when it parses.
+  std::string error_of(std::string text) {
+    try {
+      parse(std::move(text));
+    } catch (const syntax_error& e) {
+      return e.what();
+    }
+    return "";
+  }
+
+  const CmpStmt& body(const TransUnit& tu, std::size_t unit = 0) {
+    const ASTNode* u = tu.units.at(unit);
+    if (auto* p = dynamic_cast<const Prog*>(u)) return p->body;
+    if (auto* p = dynamic_cast<const Sub*>(u)) return p->body;
+    if (auto* p = dynamic_cast<const Function*>(u)) return p->body;
+    return dynamic_cast<const BlockData*>(u)->body;
+  }
+
+  Config mConfig;
+  std::string mSource;
+  std::vector<Token> mTokens;
+  std::unique_ptr<TransUnit> mTree;
+};
+
+} // namespace f77i
+
+#endif // F77INTERPRET_TEST_PARSER_FIXTURE_H

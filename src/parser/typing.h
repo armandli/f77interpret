@@ -1,0 +1,61 @@
+#ifndef F77INTERPRET_PARSER_TYPING_H
+#define F77INTERPRET_PARSER_TYPING_H
+
+#include <cstddef>
+#include <cstdint>
+
+#include <functional>
+#include <optional>
+#include <span>
+#include <string_view>
+
+#include <alias.h>
+#include <fun_type.h>
+
+namespace f77i {
+
+// Static F77 typing rules as gfortran -std=legacy applies them (ADR-016,
+// ADR-024). A result is TY::UNKNOWN when an operand's type does not fit:
+// type errors are left to the interpreter.
+
+bool is_numeric(TY type);
+// INTEGER < REAL < DOUBLE < COMPLEX keeping kinds.
+FunType arith_type(FunType left, FunType right);
+// .AND. .OR. .EQV. .NEQV. .NOT.
+FunType logical_type(FunType left, FunType right);
+FunType concat_type(FunType left, FunType right);
+// unary + and -
+FunType sign_type(FunType operand);
+// numeric or LOGICAL type*len for the kinds gfortran supports, else nullopt
+s::optional<FunType> sized_type(TY type, s::size_t len);
+// REAL of byte size size: REAL*8 is DOUBLE PRECISION
+FunType real_of_size(s::size_t size);
+
+// How an intrinsic's result type follows from its arguments.
+enum class IR : int {
+  FIXED,  // FunType fixed, whatever the arguments
+  SAME,   // the arguments' common type, keeping the largest kind
+  ABS,    // as SAME, but COMPLEX*n gives REAL*(n/2)
+  PART,   // REAL, AIMAG: COMPLEX*n gives REAL*(n/2), others default REAL
+};
+
+struct IntrinsicInfo {
+  FunType fixed;
+  IR rule;
+  s::uint8_t domain;  // bit per TY the arguments may have, for non-FIXED
+};
+
+// The F77 intrinsic functions (table 5) and the double complex extensions
+// DCMPLX, DCONJG, DIMAG and DREAL, looked up case-insensitively.
+s::optional<s::reference_wrapper<const IntrinsicInfo>> find_intrinsic(
+    s::string_view name);
+// false when two known numeric arguments of a SAME/ABS intrinsic differ in
+// type (INTEGER, REAL/DOUBLE, COMPLEX): gfortran rejects MAX(1, 2.0)
+bool same_type_args(const IntrinsicInfo& info, s::span<const FunType> args);
+FunType intrinsic_result(
+    const IntrinsicInfo& info,
+    s::span<const FunType> args);
+
+} // namespace f77i
+
+#endif // F77INTERPRET_PARSER_TYPING_H

@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include <alias.h>
@@ -14,17 +15,28 @@
 namespace f77i {
 
 struct ASTNode;
+struct Param;
 
+// 40 bytes: the attribute flags share the 8 bytes after type.
 struct Symbol {
   bool is_array() const { return dims != nullptr; }
+  bool is_param() const { return param != nullptr; }
 
-  // Non-owning: the dimension declarators belong to the Decl (or, from slice
-  // B on, Dimension) node in the same program unit body, which outlives the
-  // table entry. nullptr for a scalar.
+  // Non-owning: the Bound nodes belong to the Decl or Dimension node in the
+  // same program unit body, which outlives the table entry. nullptr for a
+  // scalar.
   const s::vector<ASTNode*>* dims = nullptr;
+  // Non-owning: the Param node defining a PARAMETER, in the unit body.
+  const Param* param = nullptr;
   FunType type = FunType(TY::UNKNOWN);
   bool typed = false;
   bool stmt_func = false;  // defined by a statement function statement
+  bool external = false;
+  bool intrinsic = false;  // named in an INTRINSIC statement
+  bool dummy = false;      // dummy argument of the unit
+  bool in_common = false;
+  bool saved = false;      // named in a SAVE statement
+  bool initialized = false;  // in a DATA list or type statement /values/
 };
 
 // Names declared in one program unit plus its IMPLICIT typing rules. Lookup
@@ -35,7 +47,8 @@ struct SymbolTable {
   s::optional<s::reference_wrapper<const Symbol>> find(
       s::string_view name) const
   {
-    auto it = mSymbols.find(key(name));
+    // most F77 sources are upper case: look those up without allocating
+    auto it = is_key(name) ? mSymbols.find(name) : mSymbols.find(key(name));
     if (it == mSymbols.end()) return s::nullopt;
     return s::cref(it->second);
   }
@@ -61,9 +74,19 @@ struct SymbolTable {
 
   // Normalized name: uppercase, blanks and tabs removed.
   static s::string key(s::string_view name);
+  // name is already normalized (no lower case letters, no blanks)
+  static bool is_key(s::string_view name);
 
 private:
-  umap<s::string, Symbol> mSymbols;
+  // string_view lookup without building a key (C++20 heterogeneous find)
+  struct KeyHash {
+    using is_transparent = void;
+    s::size_t operator()(s::string_view k) const {
+      return s::hash<s::string_view>{}(k);
+    }
+  };
+
+  s::unordered_map<s::string, Symbol, KeyHash, s::equal_to<>> mSymbols;
   // indexed by letter A..Z; nullopt means no implicit type (IMPLICIT NONE)
   s::array<s::optional<FunType>, 26> mImplicit;
 };

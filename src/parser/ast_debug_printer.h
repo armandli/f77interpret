@@ -55,6 +55,15 @@ protected:
   s::ostream& print_blockdata(s::ostream& out, const BlockData& node, int depth) const;
   s::ostream& print_substring(s::ostream& out, const Substring& node, int depth) const;
   s::ostream& print_stmtfunc(s::ostream& out, const StmtFunc& node, int depth) const;
+  s::ostream& print_bound(s::ostream& out, const Bound& node, int depth) const;
+  s::ostream& print_implied_do(
+      s::ostream& out,
+      const ImpliedDo& node,
+      int depth) const;
+  s::ostream& print_repeat(
+      s::ostream& out,
+      const Repeat& node,
+      int depth) const;
   s::ostream& print_type(s::ostream& out, FunType type) const;
   s::ostream& print_params(s::ostream& out, const s::vector<s::string_view>& params) const;
 

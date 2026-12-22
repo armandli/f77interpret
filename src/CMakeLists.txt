@@ -6,7 +6,10 @@ add_library(f77interpret_lib STATIC
     lexer/token_debug_printer.cpp
     parser/ast_debug_printer.cpp
     parser/parser.cpp
+    parser/parser_const.cpp
+    parser/parser_spec.cpp
     parser/symbol_table.cpp
+    parser/typing.cpp
 )
 target_include_directories(f77interpret_lib PUBLIC
     ${CMAKE_SOURCE_DIR}/src

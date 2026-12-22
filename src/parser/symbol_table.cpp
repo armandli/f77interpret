@@ -30,6 +30,13 @@ s::string SymbolTable::key(s::string_view name) {
   return k;
 }
 
+bool SymbolTable::is_key(s::string_view name) {
+  for (char c : name)
+    if (c == ' ' or c == '\t' or s::islower(static_cast<unsigned char>(c)))
+      return false;
+  return true;
+}
+
 FunType SymbolTable::implicit_type(s::string_view name) const {
   if (name.empty()) return FunType(TY::UNKNOWN);
   s::optional<s::size_t> idx = letter_index(name.front());

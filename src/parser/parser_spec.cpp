@@ -1,0 +1,796 @@
+#include <parser.h>
+
+#include <cassert>
+#include <cctype>
+#include <cstdint>
+
+#include <algorithm>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <parser_util.h>
+#include <typing.h>
+
+namespace f77i {
+
+namespace {
+
+// gfortran's limit (F77 allows 7)
+constexpr s::size_t MAX_RANK = 15;
+
+TY keyword_type(TT type) {
+  switch (type) {
+  case TT::INTEGER:   return TY::INTEGER;
+  case TT::REAL:      return TY::REAL;
+  case TT::DBLPREC:   return TY::DOUBLE;
+  case TT::COMPLEX:   return TY::COMPLEX;
+  case TT::DOUBLE:    return TY::COMPLEX;  // DOUBLE COMPLEX
+  case TT::LOGICAL:   return TY::LOGICAL;
+  case TT::CHARACTER: return TY::CHARACTER;
+  default:            return TY::UNKNOWN;
+  }
+}
+
+bool same_type(FunType a, FunType b) {
+  return a.type == b.type and a.size == b.size and a.varlen == b.varlen;
+}
+
+// gfortran converts a PARAMETER value between numeric types and between
+// INTEGER and LOGICAL; CHARACTER only matches CHARACTER.
+bool constant_convertible(TY from, TY to) {
+  if (from == TY::UNKNOWN or from == to) return true;
+  if (from == TY::CHARACTER or to == TY::CHARACTER) return false;
+  if (from == TY::LOGICAL or to == TY::LOGICAL)
+    return from == TY::INTEGER or to == TY::INTEGER;
+  return true;
+}
+
+// Names of the variables an array bound uses.
+s::vector<s::string_view> bound_vars(const ASTNode* node) {
+  s::vector<s::string_view> names;
+  if (auto* v = dynamic_cast<const Var*>(node)) {
+    names.push_back(v->name);
+  } else if (auto* u = dynamic_cast<const UnaryOp*>(node)) {
+    names = bound_vars(u->expr);
+  } else if (auto* b = dynamic_cast<const BinaryOp*>(node)) {
+    names = bound_vars(b->left);
+    s::vector<s::string_view> right = bound_vars(b->right);
+    names.insert(names.end(), right.begin(), right.end());
+  } else if (auto* c = dynamic_cast<const Call*>(node)) {
+    for (const ASTNode* arg : c->arguments) {
+      s::vector<s::string_view> more = bound_vars(arg);
+      names.insert(names.end(), more.begin(), more.end());
+    }
+  } else if (auto* i = dynamic_cast<const Indexing*>(node)) {
+    names.push_back(i->variable->name);
+    for (const ASTNode* index : i->indexes->indexes) {
+      s::vector<s::string_view> more = bound_vars(index);
+      names.insert(names.end(), more.begin(), more.end());
+    }
+  }
+  return names;
+}
+
+} // namespace
+
+// Statements that declare several entities append their own nodes; true
+// when the statement was a specification statement.
+bool Parser::parse_specification(CmpStmt& body) {
+  if (type_keyword_end(mPos) != mPos) {
+    parse_type_decl(body);
+    return true;
+  }
+  switch (peek().type) {
+  case TT::IMPLICIT:
+    append(body.stmts, parse_implicit());
+
+  break; case TT::DIMENSION:
+    parse_dimension(body);
+
+  break; case TT::COMMON:
+    parse_common(body);
+
+  break; case TT::PARAMETER:
+    parse_parameter(body);
+
+  break; case TT::EQUIVALENCE:
+    parse_equivalence(body);
+
+  break; case TT::DATA:
+    parse_data(body);
+
+  break; case TT::EXTERNAL:
+    append(body.stmts, parse_external());
+
+  break; case TT::INTRINSIC:
+    append(body.stmts, parse_intrinsic());
+
+  break; case TT::SAVE:
+    append(body.stmts, parse_save());
+
+  break; default:
+    return false;
+  }
+  return true;
+}
+
+// ------------------------------------------------------------------
+// type statements and array declarators
+// ------------------------------------------------------------------
+
+// type [*len[,]] entity {, entity} with entity name [(bounds)] [*len]
+// [/values/]. gfortran takes the entity's *len only for CHARACTER, and the
+// /values/ initializer as DATA.
+void Parser::parse_type_decl(CmpStmt& body) {
+  const Token& first = peek();
+  if (is_function_header())
+    error(first, "FUNCTION statement inside a program unit (missing END?)");
+  FunType base = parse_type_spec();
+  // only CHARACTER*len may be followed by a comma (F77 8.4.2)
+  if (base.type == TY::CHARACTER and tok(mPos - 1).type != TT::CHARACTER)
+    accept(TT::COMMA);
+  int label = mLabel;
+  do {
+    const Token& name_tok = peek();
+    s::string_view name = expect_name("variable name");
+    s::vector<s::unique_ptr<ASTNode>> bounds;
+    if (at(TT::LPAREN)) bounds = parse_bounds(name_tok, false);
+    FunType type = base;
+    if (at(TT::STAR)) {
+      if (base.type != TY::CHARACTER)
+        error(peek(), "length not allowed for " +
+              s::string(first.type == TT::DOUBLE
+                            ? "DOUBLE COMPLEX"
+                            : type_keyword(keyword_type(first.type))) +
+              " entity " + quoted(name));
+      ++mPos;
+      type = parse_length(TY::CHARACTER);
+    }
+    Symbol& sym = mSymbols->declare(name);
+    if (sym.is_param() and not same_type(sym.type, type))
+      error(name_tok, "PARAMETER " + quoted(name) + " already has type " +
+            type_keyword(sym.type.type));
+    if (sym.typed and not sym.is_param())
+      error(name_tok, quoted(name) + " already has a type");
+    sym.type = type;
+    sym.typed = true;
+    if (type.varlen)
+      mUnit.deferred.push_back(Deferred{&name_tok, name, DK::ASSUMED_LENGTH});
+    s::unique_ptr<IndexList> sizes;
+    if (not bounds.empty()) {
+      sizes = s::make_unique<IndexList>(release_all(s::move(bounds)));
+      set_dims(name_tok, sizes->indexes);
+    }
+    auto decl = s::make_unique<Decl>(type, name, sizes.get(), label);
+    sizes.release();
+    append(body.stmts, s::move(decl));
+    label = kInvalidLabel;
+    if (accept(TT::SLASH)) {
+      check_storage_name(name_tok, "DATA");
+      sym.initialized = true;
+      s::vector<s::unique_ptr<ASTNode>> variables;
+      variables.push_back(make_var(name, type).node);
+      append(body.stmts,
+             parse_data_values(s::move(variables), name_tok, kInvalidLabel));
+    }
+  } while (accept(TT::COMMA));
+}
+
+// INTEGER, REAL, DOUBLE PRECISION, DOUBLE COMPLEX, COMPLEX, LOGICAL or
+// CHARACTER, with an optional *len except for the DOUBLE types.
+FunType Parser::parse_type_spec() {
+  const Token& t = peek();
+  s::size_t end = type_keyword_end(mPos);
+  if (end == mPos)
+    error(t, "expected a type, found '" + s::string(t.value) + "'");
+  mPos = end;
+  if (t.type == TT::DBLPREC and at(TT::STAR))
+    error(peek(), "length not allowed for DOUBLE PRECISION");
+  if (t.type == TT::DOUBLE and at(TT::STAR))
+    error(peek(), "length not allowed for DOUBLE COMPLEX");
+  // DOUBLE COMPLEX is COMPLEX*16 (ADR-019)
+  if (t.type == TT::DOUBLE) return FunType(TY::COMPLEX, 16);
+  TY type = keyword_type(t.type);
+  if (accept(TT::STAR)) return parse_length(type);
+  return FunType(type);
+}
+
+// After '*': an unsigned n, or for CHARACTER also (*) or a parenthesized
+// constant INTEGER expression; a negative CHARACTER length is 0 (gfortran).
+FunType Parser::parse_length(TY type) {
+  const Token& t = peek();
+  if (type == TY::CHARACTER and accept(TT::LPAREN)) {
+    if (accept(TT::STAR)) {
+      expect(TT::RPAREN, "')'");
+      return FunType(TY::CHARACTER, VT::VARLEN);
+    }
+    Expr len = parse_expr();
+    expect(TT::RPAREN, "')'");
+    s::optional<long long> n = const_int(len.node.get(), t);
+    if (not n)
+      error(t, "CHARACTER length must be a constant INTEGER expression");
+    return FunType(TY::CHARACTER, static_cast<s::size_t>(s::max(*n, 0LL)));
+  }
+  if (not at(TT::INT_LITERAL))
+    error(t, at(TT::LPAREN) ? "unsupported length specification"
+                            : "expected a length after '*'");
+  s::size_t len = leading_number(t.value);
+  if (len > INT32_MAX)
+    error(t, "integer constant " + s::string(t.value) +
+          " is too big for INTEGER*4");
+  ++mPos;
+  if (type == TY::CHARACTER) return FunType(TY::CHARACTER, len);
+  s::optional<FunType> sized = sized_type(type, len);
+  if (not sized)
+    error(t, "unsupported kind " + s::string(type_keyword(type)) + "*" +
+          s::to_string(len));
+  return *sized;
+}
+
+// ( [lower:]upper {, [lower:]upper} ) of the array named by name, as Bound
+// nodes. '*' may only be the last upper bound, of a dummy argument.
+s::vector<s::unique_ptr<ASTNode>> Parser::parse_bounds(
+    const Token& name,
+    bool common)
+{
+  expect(TT::LPAREN, "'('");
+  s::vector<s::unique_ptr<ASTNode>> dims;
+  bool assumed = false;
+  auto bound = [&]() -> s::unique_ptr<ASTNode> {
+    s::size_t next = mPos + 1;
+    if (at(TT::STAR) and (tok(next).type == TT::RPAREN or
+                          tok(next).type == TT::COMMA or
+                          tok(next).type == TT::COLON)) {
+      ++mPos;
+      return s::make_unique<Star>();
+    }
+    const Token& start = peek();
+    Expr e = parse_expr();
+    if (e.type.type != TY::INTEGER and e.type.type != TY::UNKNOWN)
+      error(start, "bounds of array " + quoted(name.value) +
+            " must be INTEGER");
+    check_bound(e.node.get(), name, common);
+    return s::move(e.node);
+  };
+  do {
+    if (assumed)
+      error(peek(), "'*' may only be the upper bound of the last dimension");
+    const Token& start = peek();
+    s::unique_ptr<ASTNode> lower;
+    s::unique_ptr<ASTNode> upper = bound();
+    if (accept(TT::COLON)) {
+      if (dynamic_cast<Star*>(upper.get()) != nullptr)
+        error(start, "'*' may only be the upper bound of the last dimension");
+      lower = s::move(upper);
+      upper = bound();
+    }
+    assumed = dynamic_cast<Star*>(upper.get()) != nullptr;
+    auto dim = s::make_unique<Bound>(lower.get(), upper.get());
+    lower.release();
+    upper.release();
+    dims.push_back(s::move(dim));
+  } while (accept(TT::COMMA));
+  expect(TT::RPAREN, "')'");
+  if (dims.size() > MAX_RANK)
+    error(name, "array " + quoted(name.value) + " has more than " +
+          s::to_string(MAX_RANK) + " dimensions");
+  auto sym = mSymbols->find(name.value);
+  if (assumed and not (sym and sym->get().dummy))
+    error(name, "assumed-size array " + quoted(name.value) +
+          " must be a dummy argument");
+  return dims;
+}
+
+// A non-constant bound makes an adjustable (dummy) or automatic (local)
+// array, which gfortran accepts in subprograms when the bound's variables
+// are dummy arguments or COMMON variables, checked at END.
+void Parser::check_bound(
+    const ASTNode* bound,
+    const Token& name,
+    bool common)
+{
+  if (non_constant(bound) == nullptr) {
+    // folding reports division by zero (gfortran: "Division by zero")
+    check_const_division(bound, name);
+    const_int(bound, name);
+    return;
+  }
+  if (common)
+    error(name, "array " + quoted(name.value) +
+          " in COMMON must have constant bounds");
+  if (not mUnit.subprogram)
+    error(name, "array " + quoted(name.value) +
+          " has non-constant bounds outside a subprogram");
+  for (s::string_view var : bound_vars(bound)) {
+    auto sym = mSymbols->find(var);
+    if (not (sym and sym->get().is_param()))
+      mUnit.deferred.push_back(Deferred{&name, var, DK::BOUND_VAR});
+  }
+}
+
+// A name gets its bounds from one statement only.
+void Parser::set_dims(const Token& name, const s::vector<ASTNode*>& dims) {
+  Symbol& sym = mSymbols->declare(name.value);
+  if (sym.is_array())
+    error(name, quoted(name.value) + " is already dimensioned");
+  if (sym.is_param())
+    error(name, "PARAMETER " + quoted(name.value) + " cannot be an array");
+  if (sym.external or sym.intrinsic)
+    error(name, "procedure " + quoted(name.value) + " cannot be an array");
+  sym.dims = &dims;
+}
+
+// DIMENSION name(bounds) {, name(bounds)}
+void Parser::parse_dimension(CmpStmt& body) {
+  ++mPos;
+  int label = mLabel;
+  do {
+    const Token& name_tok = peek();
+    s::string_view name = expect_name("array name");
+    if (not at(TT::LPAREN))
+      error(name_tok, "DIMENSION needs bounds for " + quoted(name));
+    s::vector<s::unique_ptr<ASTNode>> bounds = parse_bounds(name_tok, false);
+    auto node = s::make_unique<Dimension>(
+        name, release_all(s::move(bounds)), label);
+    set_dims(name_tok, node->dimensions);
+    append(body.stmts, s::move(node));
+    label = kInvalidLabel;
+  } while (accept(TT::COMMA));
+}
+
+// ------------------------------------------------------------------
+// COMMON, PARAMETER, EQUIVALENCE, EXTERNAL, INTRINSIC, SAVE
+// ------------------------------------------------------------------
+
+// PARAMETERs, dummy arguments and procedures have no storage of their own:
+// they cannot be in DATA, EQUIVALENCE or COMMON.
+void Parser::check_storage_name(const Token& name, s::string_view stmt) const {
+  auto sym = mSymbols->find(name.value);
+  if (not sym) return;
+  const Symbol& entry = sym->get();
+  if (entry.is_param())
+    error(name, "PARAMETER " + quoted(name.value) + " cannot appear in " +
+          s::string(stmt));
+  if (entry.dummy)
+    error(name, "dummy argument " + quoted(name.value) +
+          " cannot appear in " + s::string(stmt));
+  if (entry.external or entry.intrinsic)
+    error(name, "procedure " + quoted(name.value) + " cannot appear in " +
+          s::string(stmt));
+}
+
+// COMMON [/[block]/] list {[,] /[block]/ list}; // and // name blank
+// common. A list entity is name [(bounds)]; its bounds become a Dimension
+// node before the block's Common node.
+void Parser::parse_common(CmpStmt& body) {
+  const Token& start = peek();
+  ++mPos;
+  if (mPos == mEnd) error(start, "expected a COMMON list");
+  int label = mLabel;
+  bool first = true;
+  while (mPos < mEnd) {
+    s::string_view block;
+    if (accept(TT::SLASH)) {
+      if (not at(TT::SLASH)) block = expect_name("COMMON block name");
+      expect(TT::SLASH, "'/'");
+    } else if (not accept(TT::DSLASH) and not first) {
+      unexpected(peek());
+    }
+    first = false;
+    mUnit.common_blocks.insert(SymbolTable::key(block));
+    s::vector<s::string_view> names;
+    do {
+      const Token& name_tok = peek();
+      s::string_view name = expect_name("variable name");
+      check_storage_name(name_tok, "COMMON");
+      if (at(TT::LPAREN)) {
+        s::vector<s::unique_ptr<ASTNode>> bounds =
+            parse_bounds(name_tok, true);
+        auto dim = s::make_unique<Dimension>(
+            name, release_all(s::move(bounds)), label);
+        set_dims(name_tok, dim->dimensions);
+        append(body.stmts, s::move(dim));
+        label = kInvalidLabel;
+      }
+      Symbol& sym = mSymbols->declare(name);
+      if (sym.in_common)
+        error(name_tok, quoted(name) + " is already in a COMMON block");
+      if (sym.saved)
+        error(name_tok, "saved variable " + quoted(name) +
+              " cannot be in COMMON");
+      sym.in_common = true;
+      names.push_back(name);
+    } while (accept(TT::COMMA) and not at(TT::SLASH) and not at(TT::DSLASH));
+    append(body.stmts, s::make_unique<Common>(block, s::move(names), label));
+    label = kInvalidLabel;
+  }
+}
+
+// PARAMETER (name = constant-expr {, name = constant-expr}). The constant
+// takes the name's declared or current implicit type; the value may use
+// earlier constants and intrinsic functions of constants (gfortran).
+void Parser::parse_parameter(CmpStmt& body) {
+  ++mPos;
+  int label = mLabel;
+  expect(TT::LPAREN, "'('");
+  do {
+    const Token& name_tok = peek();
+    s::string_view name = expect_name("constant name");
+    expect(TT::EQUALS, "'='");
+    Expr value = parse_expr();
+    Symbol& sym = mSymbols->declare(name);
+    if (sym.is_param())
+      error(name_tok, quoted(name) + " is already a PARAMETER");
+    if (sym.dummy or sym.in_common or sym.is_array() or sym.initialized or
+        sym.external or sym.intrinsic)
+      error(name_tok, "PARAMETER " + quoted(name) + " must not be " +
+            (sym.dummy ? "a dummy argument" : sym.in_common
+             ? "a COMMON variable" : sym.is_array() ? "an array"
+             : sym.initialized ? "a variable in DATA" : "a procedure"));
+    if (const ASTNode* bad = non_constant(value.node.get()))
+      error(name_tok, "PARAMETER " + quoted(name) + ": " +
+            non_constant_reason(bad));
+    FunType type = sym.typed ? sym.type : mSymbols->implicit_type(name);
+    if (type.type == TY::UNKNOWN)
+      error(name_tok, "PARAMETER " + quoted(name) + " has no type");
+    if (not constant_convertible(value.type.type, type.type))
+      error(name_tok, "PARAMETER " + quoted(name) + " of type " +
+            type_keyword(type.type) + " cannot have a " +
+            type_keyword(value.type.type) + " value");
+    if (type.varlen and value.type.type == TY::CHARACTER and
+        not value.type.varlen)
+      type = value.type;
+    // fold the value once, converted to the constant's type; references
+    // use the cached value
+    s::optional<long long> int_value;
+    s::optional<double> real_value;
+    if (type.type == TY::INTEGER) {
+      s::string range = " exceeds the range of INTEGER*" +
+                        s::to_string(type.size);
+      int_value = const_int(value.node.get(), name_tok);
+      if (int_value and not fits_integer_kind(*int_value, type.size))
+        error(name_tok, "PARAMETER " + quoted(name) + " value " +
+              s::to_string(*int_value) + range);
+      // a REAL value is truncated (gfortran: "Arithmetic overflow
+      // converting REAL(4) to INTEGER(2)")
+      s::optional<double> r =
+          int_value ? s::nullopt : const_real(value.node.get(), name_tok);
+      if (r) {
+        int_value = truncated(*r, type.size);
+        if (not int_value)
+          error(name_tok, "PARAMETER " + quoted(name) + " value" + range);
+      }
+    } else if (type.type == TY::REAL or type.type == TY::DOUBLE) {
+      real_value = const_real(value.node.get(), name_tok);
+      if (real_value and type.type == TY::REAL and type.size == 4)
+        real_value = to_float(*real_value);
+    }
+    check_const_division(value.node.get(), name_tok);
+    if (not sym.typed) mUnit.implicit_params.push_back(name);
+    auto node = s::make_unique<Param>(name, value.node.get(), type, label);
+    value.node.release();
+    node->int_value = int_value;
+    node->real_value = real_value;
+    sym.param = node.get();
+    sym.type = type;
+    sym.typed = true;
+    append(body.stmts, s::move(node));
+    label = kInvalidLabel;
+  } while (accept(TT::COMMA));
+  expect(TT::RPAREN, "')'");
+}
+
+// EQUIVALENCE (item, item {, item}) {, (...)}; subscripts and substring
+// bounds must be constant.
+void Parser::parse_equivalence(CmpStmt& body) {
+  ++mPos;
+  int label = mLabel;
+  do {
+    const Token& open = peek();
+    expect(TT::LPAREN, "'('");
+    s::vector<s::unique_ptr<ASTNode>> items;
+    do {
+      const Token& item_tok = peek();
+      Expr item = parse_designator(false);
+      for (const ASTNode* sub : subscripts(item.node.get()))
+        if (const ASTNode* bad = non_constant(sub))
+          error(item_tok, "EQUIVALENCE subscript: " +
+                non_constant_reason(bad));
+      items.push_back(s::move(item.node));
+    } while (accept(TT::COMMA));
+    expect(TT::RPAREN, "')'");
+    if (items.size() < 2)
+      error(open, "an EQUIVALENCE group needs at least two items");
+    append(body.stmts,
+           s::make_unique<Equivalence>(release_all(s::move(items)), label));
+    label = kInvalidLabel;
+  } while (accept(TT::COMMA));
+}
+
+// name [(subscripts)] [(substring)] of a DATA or EQUIVALENCE list. In
+// EQUIVALENCE (data false) a later statement may dimension the name.
+Expr Parser::parse_designator(bool data) {
+  const Token& name_tok = peek();
+  s::string_view name = expect_name("variable name");
+  check_storage_name(name_tok, data ? "DATA" : "EQUIVALENCE");
+  NameInfo info = resolve(name);
+  Expr target = make_var(name, info.type);
+  if (at(TT::LPAREN) and not group_has_colon(mPos)) {
+    if (data and not info.is_array)
+      error(name_tok, quoted(name) + " is not an array");
+    target = parse_array_element(name, info.type);
+  }
+  if (at(TT::LPAREN)) target = parse_substring(s::move(target));
+  if (data) mSymbols->declare(name).initialized = true;
+  return target;
+}
+
+// IMPLICIT NONE, or IMPLICIT type (range {, range}) {, type (...)} with
+// range letter[-letter]. Each letter is typed once per unit, and IMPLICIT
+// must come before every specification statement except PARAMETER, whose
+// implicitly typed constants it must not retype.
+s::unique_ptr<ASTNode> Parser::parse_implicit() {
+  const Token& start = peek();
+  ++mPos;
+  if (not mUnit.implicit_open)
+    error(start, "IMPLICIT must precede all other specification statements "
+          "except PARAMETER");
+  if (mUnit.implicit_none) error(start, "IMPLICIT after IMPLICIT NONE");
+  if (at(TT::NONE) and mPos + 1 == mEnd) {
+    if (mUnit.implicit_letters != 0)
+      error(start, "IMPLICIT NONE after an IMPLICIT type");
+    ++mPos;
+    mSymbols->set_implicit('A', 'Z', s::nullopt);
+    mUnit.implicit_none = true;
+    return s::make_unique<Implicit>(s::vector<ImplicitSpec>{}, true, mLabel);
+  }
+  auto letter = [&]() {
+    const Token& t = peek();
+    if (not at(TT::IDENTIFIER) or t.value.size() != 1 or
+        not s::isalpha(static_cast<unsigned char>(t.value[0])))
+      error(t, "expected a letter, found " +
+            (mPos < mEnd ? quoted(t.value) : s::string("end of statement")));
+    ++mPos;
+    return static_cast<char>(s::toupper(static_cast<unsigned char>(
+        t.value[0])));
+  };
+  s::vector<ImplicitSpec> specs;
+  do {
+    FunType type = parse_type_spec();
+    expect(TT::LPAREN, "'('");
+    do {
+      const Token& t = peek();
+      char first = letter();
+      char last = accept(TT::MINUS) ? letter() : first;
+      if (last < first)
+        error(t, "letter range " + s::string(1, first) + "-" +
+              s::string(1, last) + " is not in alphabetical order");
+      for (char c = first; c <= last; ++c) {
+        s::uint32_t bit = 1u << static_cast<unsigned>(c - 'A');
+        if ((mUnit.implicit_letters & bit) != 0)
+          error(t, "letter '" + s::string(1, c) +
+                "' already has an IMPLICIT type");
+        mUnit.implicit_letters |= bit;
+      }
+      specs.push_back(ImplicitSpec{type, first, last});
+    } while (accept(TT::COMMA));
+    expect(TT::RPAREN, "')'");
+  } while (accept(TT::COMMA));
+  for (const ImplicitSpec& spec : specs)
+    mSymbols->set_implicit(spec.first, spec.last, spec.type);
+  for (s::string_view name : mUnit.implicit_params)
+    if (not same_type(mSymbols->implicit_type(name),
+                      mSymbols->find(name)->get().type))
+      error(start, "IMPLICIT changes the type of PARAMETER " + quoted(name));
+  return s::make_unique<Implicit>(s::move(specs), false, mLabel);
+}
+
+// EXTERNAL name {, name}: the names are procedures, never intrinsics.
+s::unique_ptr<ASTNode> Parser::parse_external() {
+  ++mPos;
+  s::vector<s::string_view> names;
+  do {
+    const Token& name_tok = peek();
+    s::string_view name = expect_name("procedure name");
+    Symbol& sym = mSymbols->declare(name);
+    if (sym.external) error(name_tok, "duplicate EXTERNAL " + quoted(name));
+    if (sym.intrinsic)
+      error(name_tok, quoted(name) + " is already declared INTRINSIC");
+    if (sym.is_param() or sym.is_array() or sym.in_common)
+      error(name_tok, quoted(name) + " cannot be EXTERNAL");
+    sym.external = true;
+    names.push_back(name);
+  } while (accept(TT::COMMA));
+  return s::make_unique<External>(s::move(names), mLabel);
+}
+
+// INTRINSIC name {, name}: each must be an intrinsic function.
+s::unique_ptr<ASTNode> Parser::parse_intrinsic() {
+  ++mPos;
+  s::vector<s::string_view> names;
+  do {
+    const Token& name_tok = peek();
+    s::string_view name = expect_name("intrinsic function name");
+    if (not find_intrinsic(name))
+      error(name_tok, quoted(name) + " is not an intrinsic function");
+    Symbol& sym = mSymbols->declare(name);
+    if (sym.intrinsic) error(name_tok, "duplicate INTRINSIC " + quoted(name));
+    if (sym.external)
+      error(name_tok, quoted(name) + " is already declared EXTERNAL");
+    if (sym.is_param() or sym.is_array() or sym.in_common)
+      error(name_tok, quoted(name) + " cannot be INTRINSIC");
+    sym.intrinsic = true;
+    names.push_back(name);
+  } while (accept(TT::COMMA));
+  return s::make_unique<Intrinsic>(s::move(names), mLabel);
+}
+
+// SAVE [item {, item}] with item a name or /block/; a bare SAVE saves all.
+// A COMMON variable is saved through its block; the block must exist by
+// END.
+s::unique_ptr<ASTNode> Parser::parse_save() {
+  ++mPos;
+  s::vector<s::string_view> variables;
+  s::vector<s::string_view> blocks;
+  if (mPos == mEnd)
+    return s::make_unique<Save>(s::move(variables), s::move(blocks), mLabel);
+  do {
+    if (accept(TT::SLASH)) {
+      const Token& block_tok = peek();
+      s::string_view block = expect_name("COMMON block name");
+      expect(TT::SLASH, "'/'");
+      mUnit.deferred.push_back(Deferred{&block_tok, block, DK::SAVED_BLOCK});
+      blocks.push_back(block);
+    } else {
+      const Token& name_tok = peek();
+      s::string_view name = expect_name("variable name");
+      Symbol& sym = mSymbols->declare(name);
+      if (sym.dummy or sym.in_common or sym.is_param() or sym.external or
+          sym.intrinsic)
+        error(name_tok, (sym.dummy ? "dummy argument "
+                         : sym.in_common ? "COMMON variable "
+                         : sym.is_param() ? "PARAMETER " : "procedure ") +
+              quoted(name) + " cannot be saved");
+      sym.saved = true;
+      variables.push_back(name);
+    }
+  } while (accept(TT::COMMA));
+  return s::make_unique<Save>(s::move(variables), s::move(blocks), mLabel);
+}
+
+// ------------------------------------------------------------------
+// DATA
+// ------------------------------------------------------------------
+
+// DATA nlist /clist/ {[,] nlist /clist/}; one Data node per pair.
+void Parser::parse_data(CmpStmt& body) {
+  ++mPos;
+  int label = mLabel;
+  do {
+    const Token& start = peek();
+    s::vector<s::unique_ptr<ASTNode>> variables;
+    do {
+      variables.push_back(parse_data_object());
+    } while (accept(TT::COMMA));
+    expect(TT::SLASH, "'/'");
+    append(body.stmts, parse_data_values(s::move(variables), start, label));
+    label = kInvalidLabel;
+    if (accept(TT::COMMA) and mPos == mEnd) unexpected(peek());
+  } while (mPos < mEnd);
+}
+
+s::unique_ptr<ASTNode> Parser::parse_data_object() {
+  if (at(TT::LPAREN)) return parse_implied_do(&Parser::parse_data_object);
+  return parse_designator(true).node;
+}
+
+// ( item {, item}, name = first, last [, step] ); item parses one list item
+// (DATA here, I/O lists later).
+s::unique_ptr<ASTNode> Parser::parse_implied_do(
+    s::unique_ptr<ASTNode> (Parser::*item)())
+{
+  const Token& open = peek();
+  expect(TT::LPAREN, "'('");
+  s::vector<s::unique_ptr<ASTNode>> items;
+  while (not (is_name(peek().type) and tok(mPos + 1).type == TT::EQUALS)) {
+    items.push_back((this->*item)());
+    expect(TT::COMMA, "','");
+  }
+  if (items.empty()) error(open, "implied DO list without items");
+  const Token& var_tok = peek();
+  mPos += 2;
+  FunType type = resolve(var_tok.value).type;
+  if (type.type != TY::INTEGER)
+    error(var_tok, "implied DO variable " + quoted(var_tok.value) +
+          " must be INTEGER");
+  s::unique_ptr<ASTNode> variable = make_var(var_tok.value, type).node;
+  s::unique_ptr<ASTNode> first = parse_expr().node;
+  expect(TT::COMMA, "','");
+  s::unique_ptr<ASTNode> last = parse_expr().node;
+  s::unique_ptr<ASTNode> step;
+  if (accept(TT::COMMA)) step = parse_expr().node;
+  expect(TT::RPAREN, "')'");
+  auto node = s::make_unique<ImpliedDo>(
+      release_all(s::move(items)), variable.get(), first.get(), last.get(),
+      step.get());
+  variable.release();
+  first.release();
+  last.release();
+  step.release();
+  return node;
+}
+
+// The value list after the opening '/', up to and including the closing
+// one: [r*]constant {, [r*]constant} with r an unsigned INTEGER or a
+// PARAMETER; check_data_lists then checks the lists against each other.
+s::unique_ptr<ASTNode> Parser::parse_data_values(
+    s::vector<s::unique_ptr<ASTNode>> variables,
+    const Token& start,
+    int label)
+{
+  s::vector<s::unique_ptr<ASTNode>> values;
+  do {
+    const Token& t = peek();
+    bool repeated = (at(TT::INT_LITERAL) or (mPos < mEnd and is_name(t.type)))
+                    and tok(mPos + 1).type == TT::STAR;
+    if (not repeated) {
+      values.push_back(parse_data_constant());
+      continue;
+    }
+    s::unique_ptr<ASTNode> count;
+    if (at(TT::INT_LITERAL)) {
+      count = parse_literal().node;
+    } else {
+      NameInfo info = resolve(t.value);
+      if (not info.param)
+        error(t, "repeat count " + quoted(t.value) + " must be a PARAMETER");
+      count = make_var(t.value, info.type).node;
+      ++mPos;
+    }
+    s::optional<long long> n = const_int(count.get(), t);
+    if (not n) error(t, "repeat count must be an INTEGER constant");
+    if (*n < 0) error(t, "repeat count must not be negative");
+    ++mPos;
+    s::unique_ptr<ASTNode> value = parse_data_constant();
+    auto node = s::make_unique<Repeat>(count.get(), value.get());
+    count.release();
+    value.release();
+    values.push_back(s::move(node));
+  } while (accept(TT::COMMA));
+  expect(TT::SLASH, "'/'");
+  check_data_lists(variables, values, start);
+  return s::make_unique<Data>(
+      release_all(s::move(variables)), release_all(s::move(values)), label);
+}
+
+// [sign] constant, or [sign] PARAMETER name.
+s::unique_ptr<ASTNode> Parser::parse_data_constant() {
+  s::optional<UOP> sign;
+  if (at(TT::PLUS)) sign = UOP::POS;
+  else if (at(TT::MINUS)) sign = UOP::NEG;
+  if (sign) ++mPos;
+  const Token& t = peek();
+  Expr value{nullptr, FunType(TY::UNKNOWN)};
+  if (mPos < mEnd and is_name(t.type)) {
+    // F77 9.1: only a literal constant may be signed
+    if (sign)
+      error(t, "sign before a PARAMETER name in a DATA value list");
+    NameInfo info = resolve(t.value);
+    if (not info.param)
+      error(t, quoted(t.value) + " in a DATA value list must be a PARAMETER");
+    value = make_var(t.value, info.type);
+    ++mPos;
+  } else {
+    value = parse_literal();
+  }
+  if (not sign) return s::move(value.node);
+  FunType type = sign_type(value.type);
+  if (type.type == TY::UNKNOWN)
+    error(t, "sign before a non-numeric DATA value");
+  return make_unary(*sign, s::move(value), type).node;
+}
+
+} // namespace f77i

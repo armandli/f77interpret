@@ -191,8 +191,15 @@ classDiagram
             +Star(label int)
             +~Star() override
         }
+        class ImplicitSpec {
+            +FunType type
+            +char first
+            +char last
+        }
         class Implicit {
-            +Implicit(label int)
+            +vector~ImplicitSpec~ specs
+            +bool none
+            +Implicit(specs vector~ImplicitSpec~, none bool, label int)
             +~Implicit() override
         }
         class Goto {
@@ -207,10 +214,31 @@ classDiagram
             +~Format() override
         }
         class Data {
-            +vector~string_view~ variables
+            +vector~ASTNode*~ variables
             +vector~ASTNode*~ values
-            +Data(variables vector~string_view~, values vector~ASTNode*~, label int)
+            +Data(variables vector~ASTNode*~, values vector~ASTNode*~, label int)
             +~Data() override
+        }
+        class Repeat {
+            +ASTNode* count
+            +ASTNode* value
+            +Repeat(count ASTNode*, value ASTNode*, label int)
+            +~Repeat() override
+        }
+        class ImpliedDo {
+            +vector~ASTNode*~ items
+            +ASTNode* variable
+            +ASTNode* first
+            +ASTNode* last
+            +ASTNode* step
+            +ImpliedDo(items vector~ASTNode*~, variable ASTNode*, first ASTNode*, last ASTNode*, step ASTNode*, label int)
+            +~ImpliedDo() override
+        }
+        class Bound {
+            +ASTNode* lower
+            +ASTNode* upper
+            +Bound(lower ASTNode*, upper ASTNode*, label int)
+            +~Bound() override
         }
         class Common {
             +string_view name
@@ -252,8 +280,8 @@ classDiagram
             +~Interface() override
         }
         class Equivalence {
-            +vector~string_view~ group
-            +Equivalence(group vector~string_view~, label int)
+            +vector~ASTNode*~ items
+            +Equivalence(items vector~ASTNode*~, label int)
             +~Equivalence() override
         }
         class Intrinsic {
@@ -264,12 +292,16 @@ classDiagram
         class Param {
             +string_view name
             +ASTNode* value
-            +Param(name string_view, value ASTNode*, label int)
+            +optional~long long~ int_value
+            +optional~double~ real_value
+            +FunType type
+            +Param(name string_view, value ASTNode*, type FunType, label int)
             +~Param() override
         }
         class Save {
             +vector~string_view~ variables
-            +Save(variables vector~string_view~, label int)
+            +vector~string_view~ blocks
+            +Save(variables vector~string_view~, blocks vector~string_view~, label int)
             +~Save() override
         }
         class Close {
@@ -374,13 +406,21 @@ classDiagram
         }
         class Symbol {
             +is_array() bool
+            +is_param() bool
             +const vector~ASTNode*~* dims
+            +const Param* param
             +FunType type
             +bool typed
             +bool stmt_func
+            +bool external
+            +bool intrinsic
+            +bool dummy
+            +bool in_common
+            +bool saved
+            +bool initialized
         }
         class SymbolTable {
-            -umap~Symbol~ mSymbols
+            -unordered_map~string, Symbol, KeyHash, equal_to~ mSymbols
             -optional~FunType~[26] mImplicit
             +SymbolTable()
             +find(name string_view) optional~reference_wrapper~const Symbol~~
@@ -392,6 +432,7 @@ classDiagram
             +set_implicit(first char, last char, type optional~FunType~) void
             +size() size_t
             +key(name string_view)$ string
+            +is_key(name string_view)$ bool
         }
         class Expr {
             +unique_ptr~ASTNode~ node
@@ -400,17 +441,93 @@ classDiagram
         class NameInfo {
             +FunType type
             +bool is_array
-            +bool typed
             +bool stmt_func
+            +bool param
+            +bool procedure
+            +bool may_be_intrinsic
+        }
+        class ConstEnv {
+            <<alias of vector of pairs>>
+            +string_view name
+            +optional~long long~ value
+        }
+        class DataRun {
+            +long long count
+            +TY type
+            +bool hollerith
+        }
+        class DK {
+            <<enumeration>>
+            BOUND_VAR ASSUMED_LENGTH SAVED_BLOCK
+        }
+        class Deferred {
+            +const Token* at
+            +string_view name
+            +DK kind
+        }
+        class UnitState {
+            +vector~Deferred~ deferred
+            +vector~string_view~ implicit_params
+            +uset~string~ common_blocks
+            +string_view function
+            +long long data_steps
+            +uint32_t implicit_letters
+            +bool subprogram
+            +bool executable
+            +bool implicit_open
+            +bool implicit_none
+        }
+        class typing_h {
+            <<free functions>>
+            +is_numeric(type TY) bool
+            +arith_type(left FunType, right FunType) FunType
+            +logical_type(left FunType, right FunType) FunType
+            +concat_type(left FunType, right FunType) FunType
+            +sign_type(operand FunType) FunType
+            +sized_type(type TY, len size_t) optional~FunType~
+            +real_of_size(size size_t) FunType
+            +find_intrinsic(name string_view) optional~reference_wrapper~const IntrinsicInfo~~
+            +same_type_args(info IntrinsicInfo, args span~const FunType~) bool
+            +intrinsic_result(info IntrinsicInfo, args span~const FunType~) FunType
+        }
+        class IR {
+            <<enumeration>>
+            FIXED SAME ABS PART
+        }
+        class IntrinsicInfo {
+            +FunType fixed
+            +IR rule
+            +uint8_t domain
+        }
+        class parser_util_h {
+            <<free functions>>
+            +is_name(type TT) bool
+            +type_keyword(type TY) const char*
+            +leading_number(text string_view) size_t
+            +append(list vector~ASTNode*~, node unique_ptr~ASTNode~) void
+            +release_all(nodes vector~unique_ptr~ASTNode~~) vector~ASTNode*~
+            +release_all(exprs vector~Expr~) vector~ASTNode*~
+            +make_unary(op UOP, operand Expr, type FunType) Expr
+            +make_var(name string_view, type FunType) Expr
+            +fits_integer_kind(v long long, size size_t) bool
+            +truncated(d double, size size_t) optional~long long~
+            +to_float(d double) double
+            +same_name(a string_view, b string_view) bool
+            +quoted(name string_view) string
+            +subscripts(item ASTNode*) vector~const ASTNode*~
         }
         class Parser {
             -vector~Token~& mTokens
             -SymbolTable* mSymbols
+            -UnitState mUnit
+            -vector~string_view~ mStmtArgs
+            -string_view mStmtName
             -size_t mPos
             -size_t mEnd
             -Token mEof
+            -long long mDataBudget
             -int mLabel
-            -bool mExecutable
+            -bool mDirectArg
             +Parser(tokens const vector~Token~&)
             +Parser(tokens vector~Token~&&) deleted
             +parse() unique_ptr~TransUnit~
@@ -431,6 +548,8 @@ classDiagram
             #next_statement() bool
             #begin_statement() void
             #end_statement() void
+            #begin_unit(table SymbolTable, dummies vector~string_view~, function string_view, subprogram bool) void
+            #finish_unit() void
             #parse_unit() unique_ptr~ASTNode~
             #parse_program() unique_ptr~ASTNode~
             #parse_subroutine() unique_ptr~ASTNode~
@@ -440,15 +559,48 @@ classDiagram
             #parse_body(body CmpStmt, header bool) void
             #parse_dummy_args() vector~string_view~
             #is_function_header() bool
+            #type_keyword_end(i size_t) size_t
             #resolve(name string_view) NameInfo
+            #is_stmt_arg(name string_view) bool
+            #intrinsic_of(name string_view, info NameInfo) optional~reference_wrapper~const IntrinsicInfo~~
             #parse_statement(body CmpStmt) void
             #parse_keyword_statement() unique_ptr~ASTNode~
             #parse_assignment() unique_ptr~ASTNode~
             #parse_stmt_func(name string_view, type FunType) unique_ptr~ASTNode~
+            #parse_specification(body CmpStmt) bool
             #parse_type_decl(body CmpStmt) void
             #parse_type_spec() FunType
             #parse_length(type TY) FunType
-            #parse_dim_list() unique_ptr~IndexList~
+            #parse_bounds(name Token, common bool) vector~unique_ptr~ASTNode~~
+            #check_bound(bound ASTNode*, name Token, common bool) void
+            #set_dims(name Token, dims vector~ASTNode*~) void
+            #parse_dimension(body CmpStmt) void
+            #parse_common(body CmpStmt) void
+            #parse_parameter(body CmpStmt) void
+            #parse_equivalence(body CmpStmt) void
+            #parse_data(body CmpStmt) void
+            #check_storage_name(name Token, stmt string_view) void
+            #parse_data_values(variables vector~unique_ptr~ASTNode~~, start Token, label int) unique_ptr~ASTNode~
+            #parse_data_object() unique_ptr~ASTNode~
+            #parse_data_constant() unique_ptr~ASTNode~
+            #parse_implied_do(item member-fn) unique_ptr~ASTNode~
+            #parse_designator(data bool) Expr
+            #parse_implicit() unique_ptr~ASTNode~
+            #parse_external() unique_ptr~ASTNode~
+            #parse_intrinsic() unique_ptr~ASTNode~
+            #parse_save() unique_ptr~ASTNode~
+            #non_constant(node ASTNode*, env ConstEnv) ASTNode*
+            #non_constant_reason(node ASTNode*) string
+            #const_int(node ASTNode*, at Token, env ConstEnv) optional~long long~
+            #const_real(node ASTNode*, at Token) optional~double~
+            #fold_intrinsic(call Call, at Token, env ConstEnv) optional~long long~
+            #array_size(sym Symbol, at Token) optional~long long~
+            #check_data_item(item ASTNode*, active ConstEnv, at Token) void
+            #check_data_element(element Indexing, env ConstEnv, at Token) void
+            #check_const_division(node ASTNode*, at Token) void
+            #check_data_bounds(item ASTNode*, env ConstEnv, at Token, corners bool) void
+            #data_runs(item ASTNode*, env ConstEnv, at Token) optional~vector~DataRun~~
+            #check_data_lists(variables vector~unique_ptr~ASTNode~~, values vector~unique_ptr~ASTNode~~, at Token) void
             #parse_call() unique_ptr~ASTNode~
             #parse_return() unique_ptr~ASTNode~
             #parse_stop() unique_ptr~ASTNode~
@@ -469,7 +621,8 @@ classDiagram
             #parse_name_ref() Expr
             #parse_array_element(name string_view, type FunType) Expr
             #parse_substring(target Expr) Expr
-            #parse_arg_list() vector~unique_ptr~ASTNode~~
+            #parse_arg_list() vector~Expr~
+            #call_type(name Token, info NameInfo, intrinsic optional~reference_wrapper~const IntrinsicInfo~~, args vector~Expr~) FunType
         }
         class ASTPrinter {
             +print(out ostream, root ASTNode*) ostream
@@ -499,6 +652,16 @@ classDiagram
     Parser --> SymbolTable : fills
     Parser --> Expr : builds
     Parser --> NameInfo : resolves
+    Parser --> UnitState : owns
+    Parser --> typing_h : types expressions and intrinsics
+    Parser --> parser_util_h : uses
+    UnitState --> Deferred : queues END checks
+    Parser --> ConstEnv : implied-DO scope
+    Parser --> DataRun : checks DATA lists
+    Deferred --> DK : kind
+    typing_h --> IntrinsicInfo : table
+    IntrinsicInfo --> IR : rule
+    IntrinsicInfo --> FunType : fixed
     ASTPrinter --> ASTNode : inspects
     TransUnit --|> ASTNode : extends
     TransUnit --> ASTNode : owns units
@@ -510,7 +673,8 @@ classDiagram
     Function --> SymbolTable : owns
     SymbolTable --> Symbol : owns
     Symbol --> FunType : type
-    Symbol ..> IndexList : dims (non-owning)
+    Symbol ..> Bound : dims (non-owning)
+    Symbol ..> Param : param (non-owning, PARAMETER)
     Substring --|> ASTNode : extends
     Substring --> FunType : rtype
     StmtFunc --|> ASTNode : extends
@@ -556,6 +720,17 @@ classDiagram
     Call --> FunType : rtype
     Star --|> ASTNode : extends
     Implicit --|> ASTNode : extends
+    Implicit --> ImplicitSpec : specs
+    ImplicitSpec --> FunType : type
+    Repeat --|> ASTNode : extends
+    ImpliedDo --|> ASTNode : extends
+    ImpliedDo --> ASTNode : items, variable, first, last, step
+    Bound --|> ASTNode : extends
+    Bound --> ASTNode : lower, upper
+    Data --> ASTNode : variables, values
+    Equivalence --> ASTNode : items
+    Dimension --> Bound : dimensions
+    Param --> FunType : type
     Format --|> ASTNode : extends
     Data --|> ASTNode : extends
     Common --|> ASTNode : extends
@@ -586,7 +761,7 @@ classDiagram
     Indexing --> FunType : rtype
     Decl --|> ASTNode : extends
     Decl --> FunType : type
-    Decl --> IndexList : sizes
+    Decl --> IndexList : sizes (of Bound)
     FunType --> TY : uses
     FunType --> fun_type_h : size from default_size
     FunType --> VT : uses

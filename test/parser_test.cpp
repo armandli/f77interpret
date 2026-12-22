@@ -15,122 +15,13 @@
 #include <source_file.h>
 #include <symbol_table.h>
 
+#include <parser_fixture.h>
+
 namespace f77i {
 
-namespace {
-
-// Joins code lines into fixed-form source: each line gets the 6-column
-// prefix unless it already starts with a label field (5 chars + blank).
-std::string source(std::initializer_list<std::string> lines) {
-  std::string out;
-  for (const std::string& line : lines) {
-    if (line.size() >= 6 and line[5] == ' ' and
-        line.find_first_not_of(" 0123456789") >= 5)
-      out += line + "\n";
-    else
-      out += "      " + line + "\n";
-  }
-  return out;
-}
-
-// Compact prefix notation of an expression tree for table-driven checks.
-std::string sexpr(const ASTNode* node) {
-  if (node == nullptr) return "_";
-  if (auto* n = dynamic_cast<const Lit*>(node)) return std::string(n->value);
-  if (auto* n = dynamic_cast<const Var*>(node)) return std::string(n->name);
-  if (auto* n = dynamic_cast<const UnaryOp*>(node)) {
-    const char* op = n->op == UOP::NEG ? "neg" : n->op == UOP::POS ? "pos"
-                                                                   : "not";
-    return std::string("(") + op + " " + sexpr(n->expr) + ")";
-  }
-  if (auto* n = dynamic_cast<const BinaryOp*>(node)) {
-    static const char* names[] = {
-      "+", "-", "*", "/", "**", "eq", "ne", "gt", "ge", "lt", "le", "and",
-      "or", "not", "eqv", "neqv", "//", "?",
-    };
-    return std::string("(") + names[static_cast<int>(n->op)] + " " +
-           sexpr(n->left) + " " + sexpr(n->right) + ")";
-  }
-  if (auto* n = dynamic_cast<const Call*>(node)) {
-    std::string out = std::string(n->name) + "(";
-    for (std::size_t i = 0; i < n->arguments.size(); ++i)
-      out += (i ? "," : "") + sexpr(n->arguments[i]);
-    return out + ")";
-  }
-  if (auto* n = dynamic_cast<const Indexing*>(node)) {
-    std::string out = sexpr(n->variable) + "[";
-    for (std::size_t i = 0; i < n->indexes->indexes.size(); ++i)
-      out += (i ? "," : "") + sexpr(n->indexes->indexes[i]);
-    return out + "]";
-  }
-  if (auto* n = dynamic_cast<const Substring*>(node))
-    return sexpr(n->target) + "{" + sexpr(n->first) + ":" + sexpr(n->last) +
-           "}";
-  return "<?>";
-}
-
-FunType expr_type(const ASTNode* node) {
-  if (auto* n = dynamic_cast<const Lit*>(node)) return n->type;
-  if (auto* n = dynamic_cast<const Var*>(node)) return n->rtype;
-  if (auto* n = dynamic_cast<const UnaryOp*>(node)) return n->rtype;
-  if (auto* n = dynamic_cast<const BinaryOp*>(node)) return n->rtype;
-  if (auto* n = dynamic_cast<const Call*>(node)) return n->rtype;
-  if (auto* n = dynamic_cast<const Indexing*>(node)) return n->rtype;
-  if (auto* n = dynamic_cast<const Substring*>(node)) return n->rtype;
-  return FunType(TY::VOID);
-}
-
-} // namespace
-
-struct ParserTest : ::testing::Test {
-protected:
-  // The source text must outlive the tree: token values view into it.
-  std::unique_ptr<TransUnit> parse(std::string text) {
-    mSource = std::move(text);
-    Lexer lexer(mConfig);
-    mTokens = lexer.tokenize(mSource);
-    lexer.append_eof(mTokens);
-    Parser parser(mTokens);
-    return parser.parse();
-  }
-
-  // Parses "decls; X = expr; END" and returns the assigned expression.
-  const ASTNode* parse_expr(const std::string& expr,
-                            std::initializer_list<std::string> decls = {}) {
-    std::vector<std::string> lines(decls);
-    std::string text;
-    for (const std::string& d : lines) text += "      " + d + "\n";
-    text += "      X = " + expr + "\n      END\n";
-    mTree = parse(text);
-    const auto* prog = dynamic_cast<const Prog*>(mTree->units.at(0));
-    const auto* assign =
-        dynamic_cast<const Assign*>(prog->body.stmts.back());
-    return assign->expr;
-  }
-
-  // syntax_error message of parsing text, or "" when it parses.
-  std::string error_of(std::string text) {
-    try {
-      parse(std::move(text));
-    } catch (const syntax_error& e) {
-      return e.what();
-    }
-    return "";
-  }
-
-  const CmpStmt& body(const TransUnit& tu, std::size_t unit = 0) {
-    const ASTNode* u = tu.units.at(unit);
-    if (auto* p = dynamic_cast<const Prog*>(u)) return p->body;
-    if (auto* p = dynamic_cast<const Sub*>(u)) return p->body;
-    if (auto* p = dynamic_cast<const Function*>(u)) return p->body;
-    return dynamic_cast<const BlockData*>(u)->body;
-  }
-
-  Config mConfig;
-  std::string mSource;
-  std::vector<Token> mTokens;
-  std::unique_ptr<TransUnit> mTree;
-};
+using parser_test::expr_type;
+using parser_test::sexpr;
+using parser_test::source;
 
 // ============================================================
 // Program units
@@ -331,11 +222,12 @@ TEST_F(ParserTest, CallReturnStopContinue) {
 
 TEST_F(ParserTest, TypeDeclarations) {
   auto tu = parse(source({
-    "INTEGER A, B(10), C(2, *)", "INTEGER*4 X, Y*2", "CHARACTER*8 S, T*3",
-    "CHARACTER*8, U", "CHARACTER V*(*)", "REAL*8 D", "LOGICAL L",
-    "COMPLEX Z", "DOUBLE PRECISION E", "END",
+    "SUBROUTINE SUB(C, V)",
+    "INTEGER A, B(10), C(2, *)", "INTEGER*4 X", "INTEGER*2 Y",
+    "CHARACTER*8 S, T*3", "CHARACTER*8, U", "CHARACTER V*(*)", "REAL*8 D",
+    "LOGICAL L", "COMPLEX Z", "DOUBLE PRECISION E", "END",
   }));
-  auto* prog = dynamic_cast<Prog*>(tu->units[0]);
+  auto* prog = dynamic_cast<Sub*>(tu->units[0]);
   const SymbolTable& st = prog->symbols;
   EXPECT_FALSE(st.is_array("A"));
   EXPECT_TRUE(st.is_array("B"));
@@ -358,7 +250,10 @@ TEST_F(ParserTest, TypeDeclarations) {
   ASSERT_NE(c, nullptr);
   EXPECT_EQ(c->name, "C");
   ASSERT_NE(c->sizes, nullptr);
-  EXPECT_NE(dynamic_cast<Star*>(c->sizes->indexes[1]), nullptr);
+  auto* last = dynamic_cast<Bound*>(c->sizes->indexes[1]);
+  ASSERT_NE(last, nullptr);
+  EXPECT_EQ(last->lower, nullptr);
+  EXPECT_NE(dynamic_cast<Star*>(last->upper), nullptr);
 }
 
 // Sizes are byte sizes, so *n kinds are distinct from the default kind
@@ -398,6 +293,7 @@ TEST_F(ParserTest, ArithmeticKeepsKinds) {
   const std::initializer_list<std::string> decls = {
     "COMPLEX*16 Z16", "COMPLEX Z8", "REAL R", "REAL*16 Q16",
     "DOUBLE PRECISION D", "INTEGER*2 I2, J2", "INTEGER*8 I8", "INTEGER I",
+    "LOGICAL*1 L1", "LOGICAL*8 L8",
   };
   const Case cases[] = {
     {"Z16 * R", TY::COMPLEX, 16},
@@ -412,12 +308,18 @@ TEST_F(ParserTest, ArithmeticKeepsKinds) {
     {"I8 + R", TY::REAL, 4},
     {"I2 .AND. I8", TY::INTEGER, 8},
     {"-I2", TY::INTEGER, 2},
+    {".NOT. L1", TY::LOGICAL, 1},
+    {"L1 .AND. L8", TY::LOGICAL, 8},
+    {"L1 .EQV. L1", TY::LOGICAL, 1},
+    {"L1 .OR. .TRUE.", TY::LOGICAL, 4},
+    {"I2 .LT. I8", TY::LOGICAL, 4},
   };
   for (const Case& c : cases) {
     FunType t = expr_type(parse_expr(c.expr, decls));
     EXPECT_EQ(t.type, c.type) << c.expr;
     EXPECT_EQ(t.size, c.size) << c.expr;
   }
+  parse_expr("-I2", decls);
   std::ostringstream out;
   ASTPrinter().print(out, mTree.get());
   EXPECT_NE(out.str().find("UnaryOp { op=NEG, rtype=INTEGER*2 }"),
@@ -433,7 +335,9 @@ TEST_F(ParserTest, UnsupportedKindsThrow) {
     {"REAL*3 X", "line 1: unsupported kind REAL*3"},
     {"REAL*2 X", "line 1: unsupported kind REAL*2"},
     {"COMPLEX*4 X", "line 1: unsupported kind COMPLEX*4"},
-    {"INTEGER X*3", "line 1: unsupported kind INTEGER*3"},
+    // gfortran takes *len after an entity name only for CHARACTER
+    {"INTEGER X*3", "line 1: length not allowed for INTEGER entity 'X'"},
+    {"INTEGER*(4) X", "line 1: unsupported length specification"},
   };
   for (const auto& d : decls)
     EXPECT_EQ(error_of(source({d[0], "END"})), d[1]) << d[0];
@@ -444,6 +348,12 @@ TEST_F(ParserTest, UnsupportedKindsThrow) {
 TEST_F(ParserTest, DoublePrecisionTakesNoLength) {
   EXPECT_EQ(error_of(source({"DOUBLE PRECISION*8 X", "END"})),
             "line 1: length not allowed for DOUBLE PRECISION");
+  EXPECT_EQ(error_of(source({"DOUBLE PRECISION X*8", "END"})),
+            "line 1: length not allowed for DOUBLE PRECISION entity 'X'");
+  EXPECT_EQ(error_of(source({"DOUBLE COMPLEX*16 X", "END"})),
+            "line 1: length not allowed for DOUBLE COMPLEX");
+  EXPECT_EQ(error_of(source({"DOUBLE COMPLEX X*16", "END"})),
+            "line 1: length not allowed for DOUBLE COMPLEX entity 'X'");
 }
 
 TEST_F(ParserTest, CommaAfterTypeOnlyForCharacterLength) {
@@ -460,11 +370,6 @@ TEST_F(ParserTest, CommaAfterTypeOnlyForCharacterLength) {
 TEST_F(ParserTest, DuplicateTypeThrows) {
   EXPECT_EQ(error_of(source({"INTEGER A", "REAL A", "END"})),
             "line 2: 'A' already has a type");
-}
-
-TEST_F(ParserTest, ArrayLowerUpperBoundsUnsupported) {
-  EXPECT_EQ(error_of(source({"INTEGER A(0:10)", "END"})),
-            "line 1: unsupported array bounds 'lower:upper'");
 }
 
 // ============================================================
@@ -551,9 +456,9 @@ TEST_F(ParserTest, BlankInsensitiveDoThrowsClearly) {
 
 TEST_F(ParserTest, UnsupportedStatementsThrow) {
   const char* stmts[] = {
-    "IMPLICIT NONE", "PRINT *, X", "WRITE (6, *) X", "READ *, X",
-    "IF (X .GT. 1) Y = 2", "GOTO 10", "DATA X /1.0/", "PARAMETER (N = 1)",
-    "DIMENSION A(10)", "COMMON /B/ X", "DO WHILE (X .LT. 1)", "PAUSE",
+    "PRINT *, X", "WRITE (6, *) X", "READ *, X", "IF (X .GT. 1) Y = 2",
+    "GOTO 10", "DO WHILE (X .LT. 1)", "PAUSE", "ENTRY E", "ASSIGN 10 TO I",
+    "  100 FORMAT (I5)",
   };
   for (const char* stmt : stmts) {
     std::string err = error_of(source({stmt, "END"}));
@@ -683,9 +588,8 @@ TEST_F(ParserTest, ResultTypes) {
     {"DINT(D)", TY::DOUBLE},
     {"CABS(Z)", TY::REAL},
     {"AIMAG(Z)", TY::REAL},
-    // generic intrinsics are not resolved yet and fall back to implicit
-    // typing of the name (kanban parser-intrinsic-types)
-    {"ABS(I)", TY::REAL},
+    // generic intrinsics take their arguments' type
+    {"ABS(I)", TY::INTEGER},
     {"MOD(I, J)", TY::INTEGER},
     {"AINT(R)", TY::REAL},
   };
@@ -694,8 +598,13 @@ TEST_F(ParserTest, ResultTypes) {
   EXPECT_EQ(expr_type(parse_expr("C // C // 'AB'", decls)).size, 8u);
 }
 
-TEST_F(ParserTest, DeclaredTypeOverridesIntrinsicType) {
+// gfortran ignores a type statement for an intrinsic name.
+TEST_F(ParserTest, DeclaredTypeDoesNotChangeIntrinsicType) {
   EXPECT_EQ(expr_type(parse_expr("DBLE(1)", {"INTEGER DBLE"})).type,
+            TY::DOUBLE);
+  EXPECT_EQ(expr_type(parse_expr("ABS(-1.5)", {"INTEGER ABS"})).type,
+            TY::REAL);
+  EXPECT_EQ(expr_type(parse_expr("IABS(-3)", {"REAL IABS"})).type,
             TY::INTEGER);
 }
 

@@ -3,6 +3,7 @@
 
 #include <cassert>
 
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -165,8 +166,23 @@ struct Star : ASTNode {
   ~Star() override = default;
 };
 
+// IMPLICIT type (first-last): one letter range of one IMPLICIT statement.
+struct ImplicitSpec {
+  FunType type;
+  char first;
+  char last;
+};
+
+// IMPLICIT NONE has no specs.
 struct Implicit : ASTNode {
-  Implicit(int label = kInvalidLabel) : ASTNode(label) {}
+  s::vector<ImplicitSpec> specs;
+  bool none;
+
+  Implicit(
+      s::vector<ImplicitSpec> specs,
+      bool none,
+      int label = kInvalidLabel)
+    : ASTNode(label), specs(s::move(specs)), none(none) {}
   ~Implicit() override = default;
 };
 
@@ -189,19 +205,87 @@ struct Format : ASTNode {
   ~Format() override = default;
 };
 
+// One nlist /clist/ pair of a DATA statement, or the /clist/ of a type
+// statement entity. variables are Var (a whole array when the name is one),
+// Indexing, Substring and ImpliedDo nodes; values are constants (Lit, a
+// signed Lit as UnaryOp, a PARAMETER Var) or Repeat nodes.
 struct Data : ASTNode {
-  s::vector<s::string_view> variables;
+  s::vector<ASTNode*> variables;
   s::vector<ASTNode*> values;
 
-  Data(s::vector<s::string_view> variables = {}, s::vector<ASTNode*> values = {}, int label = kInvalidLabel)
+  Data(
+      s::vector<ASTNode*> variables,
+      s::vector<ASTNode*> values,
+      int label = kInvalidLabel)
     : ASTNode(label), variables(s::move(variables)), values(s::move(values)) {}
   ~Data() override {
+    for (ASTNode* node : variables) {
+      DELETE_IF(node);
+    }
     for (ASTNode* node : values) {
       DELETE_IF(node);
     }
   }
 };
 
+// r*c in a DATA value list; count is an INTEGER Lit or a PARAMETER Var.
+struct Repeat : ASTNode {
+  ASTNode* count;
+  ASTNode* value;
+
+  Repeat(ASTNode* count, ASTNode* value, int label = kInvalidLabel)
+    : ASTNode(label), count(count), value(value) {}
+  ~Repeat() override {
+    DELETE_IF(count);
+    DELETE_IF(value);
+  }
+};
+
+// (items, variable = first, last [, step]) in a DATA or I/O list; step is
+// nullptr when omitted.
+struct ImpliedDo : ASTNode {
+  s::vector<ASTNode*> items;
+  ASTNode* variable;
+  ASTNode* first;
+  ASTNode* last;
+  ASTNode* step;
+
+  ImpliedDo(
+      s::vector<ASTNode*> items,
+      ASTNode* variable,
+      ASTNode* first,
+      ASTNode* last,
+      ASTNode* step,
+      int label = kInvalidLabel)
+    : ASTNode(label), items(s::move(items)), variable(variable),
+      first(first), last(last), step(step) {}
+  ~ImpliedDo() override {
+    for (ASTNode* node : items) {
+      DELETE_IF(node);
+    }
+    DELETE_IF(variable);
+    DELETE_IF(first);
+    DELETE_IF(last);
+    DELETE_IF(step);
+  }
+};
+
+// [lower:]upper of one array dimension; lower is nullptr for the default 1,
+// upper is a Star for an assumed-size last dimension.
+struct Bound : ASTNode {
+  ASTNode* lower;
+  ASTNode* upper;
+
+  Bound(ASTNode* lower, ASTNode* upper, int label = kInvalidLabel)
+    : ASTNode(label), lower(lower), upper(upper) {}
+  ~Bound() override {
+    DELETE_IF(lower);
+    DELETE_IF(upper);
+  }
+};
+
+// One block of a COMMON statement; name is empty for blank common. Array
+// declarators in the list become Dimension nodes placed before it.
 struct Common : ASTNode {
   s::string_view name;
   s::vector<s::string_view> variables;
@@ -219,6 +303,8 @@ struct External : ASTNode {
   ~External() override = default;
 };
 
+// One array declarator of a DIMENSION (or COMMON) statement; dimensions are
+// Bound nodes.
 struct Dimension : ASTNode {
   s::string_view variable;
   s::vector<ASTNode*> dimensions;
@@ -270,12 +356,18 @@ struct Interface : ASTNode {
   ~Interface() override = default;
 };
 
+// One parenthesized group of an EQUIVALENCE statement: Var, Indexing and
+// Substring nodes with constant subscripts.
 struct Equivalence : ASTNode {
-  s::vector<s::string_view> group;
+  s::vector<ASTNode*> items;
 
-  Equivalence(s::vector<s::string_view> group = {}, int label = kInvalidLabel)
-    : ASTNode(label), group(s::move(group)) {}
-  ~Equivalence() override = default;
+  Equivalence(s::vector<ASTNode*> items, int label = kInvalidLabel)
+    : ASTNode(label), items(s::move(items)) {}
+  ~Equivalence() override {
+    for (ASTNode* node : items) {
+      DELETE_IF(node);
+    }
+  }
 };
 
 struct Intrinsic : ASTNode {
@@ -286,22 +378,39 @@ struct Intrinsic : ASTNode {
   ~Intrinsic() override = default;
 };
 
+// One name = value of a PARAMETER statement; type is the constant's type
+// (declared or implicit when the statement was parsed). The parser caches
+// the folded value converted to type, when it can fold it: int_value for an
+// INTEGER constant, real_value for a REAL or DOUBLE one.
 struct Param : ASTNode {
   s::string_view name;
   ASTNode* value;
+  s::optional<long long> int_value;
+  s::optional<double> real_value;
+  FunType type;
 
-  Param(s::string_view name, ASTNode* value, int label = kInvalidLabel)
-    : ASTNode(label), name(name), value(value) {}
+  Param(
+      s::string_view name,
+      ASTNode* value,
+      FunType type,
+      int label = kInvalidLabel)
+    : ASTNode(label), name(name), value(value), int_value(), real_value(),
+      type(type) {}
   ~Param() override {
     DELETE_IF(value);
   }
 };
 
+// SAVE with neither variables nor /blocks/ saves everything.
 struct Save : ASTNode {
   s::vector<s::string_view> variables;
+  s::vector<s::string_view> blocks;
 
-  Save(s::vector<s::string_view> variables = {}, int label = kInvalidLabel)
-    : ASTNode(label), variables(s::move(variables)) {}
+  Save(
+      s::vector<s::string_view> variables = {},
+      s::vector<s::string_view> blocks = {},
+      int label = kInvalidLabel)
+    : ASTNode(label), variables(s::move(variables)), blocks(s::move(blocks)) {}
   ~Save() override = default;
 };
 
@@ -452,6 +561,8 @@ struct Indexing : ASTNode {
   }
 };
 
+// One entity of a type statement; sizes holds its Bound nodes, nullptr for
+// a scalar.
 struct Decl : ASTNode {
   FunType type;
   s::string_view name;

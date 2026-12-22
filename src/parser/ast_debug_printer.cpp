@@ -75,6 +75,12 @@ s::ostream& ASTPrinter::print_node(s::ostream& out, const ASTNode* node, int dep
     return print_substring(out, *n, depth);
   if (const auto* n = dynamic_cast<const StmtFunc*>(node))
     return print_stmtfunc(out, *n, depth);
+  if (const auto* n = dynamic_cast<const Bound*>(node))
+    return print_bound(out, *n, depth);
+  if (const auto* n = dynamic_cast<const ImpliedDo*>(node))
+    return print_implied_do(out, *n, depth);
+  if (const auto* n = dynamic_cast<const Repeat*>(node))
+    return print_repeat(out, *n, depth);
   if (const auto* n = dynamic_cast<const Prog*>(node))
     return print_prog(out, *n, depth);
   if (const auto* n = dynamic_cast<const Sub*>(node))
@@ -295,10 +301,22 @@ s::ostream& ASTPrinter::print_star(s::ostream& out, const Star& node, int depth)
 }
 
 s::ostream& ASTPrinter::print_implicit(s::ostream& out, const Implicit& node, int depth) const {
-  indent(out, depth) << "Implicit";
+  indent(out, depth) << "Implicit { ";
+  if (node.none) {
+    out << "NONE";
+  } else {
+    out << "specs=[";
+    for (size_t i = 0; i < node.specs.size(); ++i) {
+      if (i > 0) out << ", ";
+      print_type(out, node.specs[i].type) << " " << node.specs[i].first;
+      if (node.specs[i].last != node.specs[i].first)
+        out << "-" << node.specs[i].last;
+    }
+    out << "]";
+  }
   if (node.label != kInvalidLabel)
-    out << " { label=" << node.label << " }";
-  out << "\n";
+    out << ", label=" << node.label;
+  out << " }\n";
   return out;
 }
 
@@ -333,15 +351,13 @@ s::ostream& ASTPrinter::print_format(s::ostream& out, const Format& node, int de
 }
 
 s::ostream& ASTPrinter::print_data(s::ostream& out, const Data& node, int depth) const {
-  indent(out, depth) << "Data { variables=[";
-  for (size_t i = 0; i < node.variables.size(); ++i) {
-    if (i > 0) out << ", ";
-    out << node.variables[i];
-  }
-  out << "]";
+  indent(out, depth) << "Data";
   if (node.label != kInvalidLabel)
-    out << ", label=" << node.label;
-  out << " }\n";
+    out << " { label=" << node.label << " }";
+  out << "\n";
+  indent(out, depth + 1) << "variables:\n";
+  for (const ASTNode* var : node.variables)
+    print_node(out, var, depth + 2);
   if (!node.values.empty()) {
     indent(out, depth + 1) << "values:\n";
     for (const ASTNode* val : node.values)
@@ -430,15 +446,12 @@ s::ostream& ASTPrinter::print_entry(s::ostream& out, const Entry& node, int dept
 }
 
 s::ostream& ASTPrinter::print_equivalence(s::ostream& out, const Equivalence& node, int depth) const {
-  indent(out, depth) << "Equivalence { group=[";
-  for (size_t i = 0; i < node.group.size(); ++i) {
-    if (i > 0) out << ", ";
-    out << node.group[i];
-  }
-  out << "]";
+  indent(out, depth) << "Equivalence";
   if (node.label != kInvalidLabel)
-    out << ", label=" << node.label;
-  out << " }\n";
+    out << " { label=" << node.label << " }";
+  out << "\n";
+  for (const ASTNode* item : node.items)
+    print_node(out, item, depth + 1);
   return out;
 }
 
@@ -456,7 +469,8 @@ s::ostream& ASTPrinter::print_intrinsic(s::ostream& out, const Intrinsic& node, 
 }
 
 s::ostream& ASTPrinter::print_param(s::ostream& out, const Param& node, int depth) const {
-  indent(out, depth) << "Param { name=\"" << node.name << "\"";
+  indent(out, depth) << "Param { name=\"" << node.name << "\", type=";
+  print_type(out, node.type);
   if (node.label != kInvalidLabel)
     out << ", label=" << node.label;
   out << " }\n";
@@ -470,6 +484,11 @@ s::ostream& ASTPrinter::print_save(s::ostream& out, const Save& node, int depth)
   for (size_t i = 0; i < node.variables.size(); ++i) {
     if (i > 0) out << ", ";
     out << node.variables[i];
+  }
+  out << "], blocks=[";
+  for (size_t i = 0; i < node.blocks.size(); ++i) {
+    if (i > 0) out << ", ";
+    out << node.blocks[i];
   }
   out << "]";
   if (node.label != kInvalidLabel)
@@ -748,6 +767,56 @@ s::ostream& ASTPrinter::print_stmtfunc(
   out << " }\n";
   indent(out, depth + 1) << "expr:\n";
   print_node(out, node.expr, depth + 2);
+  return out;
+}
+
+s::ostream& ASTPrinter::print_bound(
+    s::ostream& out,
+    const Bound& node,
+    int depth) const
+{
+  indent(out, depth) << "Bound\n";
+  if (node.lower != nullptr) {
+    indent(out, depth + 1) << "lower:\n";
+    print_node(out, node.lower, depth + 2);
+  }
+  indent(out, depth + 1) << "upper:\n";
+  print_node(out, node.upper, depth + 2);
+  return out;
+}
+
+s::ostream& ASTPrinter::print_implied_do(
+    s::ostream& out,
+    const ImpliedDo& node,
+    int depth) const
+{
+  indent(out, depth) << "ImpliedDo\n";
+  indent(out, depth + 1) << "items:\n";
+  for (const ASTNode* item : node.items)
+    print_node(out, item, depth + 2);
+  indent(out, depth + 1) << "variable:\n";
+  print_node(out, node.variable, depth + 2);
+  indent(out, depth + 1) << "first:\n";
+  print_node(out, node.first, depth + 2);
+  indent(out, depth + 1) << "last:\n";
+  print_node(out, node.last, depth + 2);
+  if (node.step != nullptr) {
+    indent(out, depth + 1) << "step:\n";
+    print_node(out, node.step, depth + 2);
+  }
+  return out;
+}
+
+s::ostream& ASTPrinter::print_repeat(
+    s::ostream& out,
+    const Repeat& node,
+    int depth) const
+{
+  indent(out, depth) << "Repeat\n";
+  indent(out, depth + 1) << "count:\n";
+  print_node(out, node.count, depth + 2);
+  indent(out, depth + 1) << "value:\n";
+  print_node(out, node.value, depth + 2);
   return out;
 }
 
