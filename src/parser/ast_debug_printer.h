@@ -64,6 +64,34 @@ protected:
       s::ostream& out,
       const Repeat& node,
       int depth) const;
+  s::ostream& print_loop_labels(
+      s::ostream& out,
+      int terminal,
+      int label) const;
+  s::ostream& print_do_while(
+      s::ostream& out,
+      const DoWhile& node,
+      int depth) const;
+  s::ostream& print_computed_goto(
+      s::ostream& out,
+      const ComputedGoto& node,
+      int depth) const;
+  s::ostream& print_arith_if(
+      s::ostream& out,
+      const ArithIf& node,
+      int depth) const;
+  s::ostream& print_assign_label(
+      s::ostream& out,
+      const AssignLabel& node,
+      int depth) const;
+  s::ostream& print_alt_return(
+      s::ostream& out,
+      const AltReturn& node,
+      int depth) const
+  {
+    indent(out, depth) << "AltReturn { target=" << node.target << " }\n";
+    return out;
+  }
   s::ostream& print_type(s::ostream& out, FunType type) const;
   s::ostream& print_params(s::ostream& out, const s::vector<s::string_view>& params) const;
 

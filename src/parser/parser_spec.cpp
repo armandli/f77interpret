@@ -301,7 +301,7 @@ void Parser::check_bound(
   if (common)
     error(name, "array " + quoted(name.value) +
           " in COMMON must have constant bounds");
-  if (not mUnit.subprogram)
+  if (not subprogram())
     error(name, "array " + quoted(name.value) +
           " has non-constant bounds outside a subprogram");
   for (s::string_view var : bound_vars(bound)) {

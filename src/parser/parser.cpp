@@ -152,20 +152,44 @@ void Parser::begin_statement() {
           " without a statement");
 }
 
-// Blanks in the label field are insignificant (F77 3.4).
-int Parser::parse_label(const Token& t) const {
+// Value of a statement label: 1 to 5 digits, not all zero, blanks
+// ignored (F77 3.4); -1 when text is not one.
+int Parser::label_value(s::string_view text) {
   int value = 0;
   int digits = 0;
-  for (char c : t.value) {
+  for (char c : text) {
     if (c == ' ' or c == '\t') continue;
-    if (not s::isdigit(static_cast<unsigned char>(c)))
-      error(t, "invalid statement label '" + s::string(t.value) + "'");
+    if (not s::isdigit(static_cast<unsigned char>(c)) or ++digits > 5)
+      return -1;
     value = value * 10 + (c - '0');
-    ++digits;
   }
-  if (digits == 0 or digits > 5 or value == 0)
-    error(t, "invalid statement label '" + s::string(t.value) + "'");
-  return value;
+  return digits == 0 or value == 0 ? -1 : value;
+}
+
+// ( label {, label} ). The lexer reads a two-label list after a comma
+// (GO TO I, (10, 20)) as one complex constant token.
+s::vector<int> Parser::parse_label_list() {
+  s::vector<int> labels;
+  if (at(TT::CMPX_LITERAL)) {
+    const Token& t = peek();
+    s::string_view text = t.value.substr(1, t.value.size() - 2);
+    s::size_t comma = text.find(',');
+    for (s::string_view part : {text.substr(0, comma),
+                                text.substr(comma + 1)}) {
+      int value = label_value(part);
+      if (value < 0)
+        error(t, "expected a statement label, found " + quoted(part));
+      labels.push_back(value);
+    }
+    ++mPos;
+    return labels;
+  }
+  expect(TT::LPAREN, "'('");
+  do {
+    labels.push_back(parse_label_ref());
+  } while (accept(TT::COMMA));
+  expect(TT::RPAREN, "')'");
+  return labels;
 }
 
 // F77 has no reserved words, so the statement shape decides: a name followed
@@ -195,14 +219,14 @@ void Parser::begin_unit(
     SymbolTable& table,
     const s::vector<s::string_view>& dummies,
     s::string_view function,
-    bool subprogram)
+    UK kind)
 {
   mSymbols = &table;
   mUnit = UnitState{};
   mUnit.function = function;
-  mUnit.subprogram = subprogram;
+  mUnit.kind = kind;
   for (s::string_view name : dummies)
-    table.declare(name).dummy = true;
+    if (name != "*") table.declare(name).dummy = true;
 }
 
 void Parser::finish_unit() {
@@ -222,19 +246,27 @@ void Parser::finish_unit() {
 
     break; case DK::ASSUMED_LENGTH:
       if (not dummy and not param and
-          SymbolTable::key(d.name) != SymbolTable::key(mUnit.function))
+          SymbolTable::key(d.name) != SymbolTable::key(mUnit.function) and
+          not (mUnit.kind == UK::FUNCTION and
+               mUnit.entry_names.contains(SymbolTable::key(d.name))))
         error(*d.at, "'" + s::string(d.name) + "' of length (*) must be a "
-              "dummy argument, PARAMETER or the function result");
+              "dummy argument, PARAMETER or a function result");
 
     break; case DK::SAVED_BLOCK:
       if (not mUnit.common_blocks.contains(SymbolTable::key(d.name)))
         error(*d.at, "SAVE of COMMON block /" + s::string(d.name) +
               "/ which the unit does not declare");
 
+    break; case DK::ASSIGNED_GOTO:
+      if (not mUnit.assigned.contains(SymbolTable::key(d.name)))
+        error(*d.at, "variable " + quoted(d.name) + " of an assigned GO TO "
+              "is never given a label by ASSIGN");
+
     break; default:
       assert(false); // should never get here
     }
   }
+  finish_entries();
   mSymbols = nullptr;
 }
 
@@ -266,7 +298,8 @@ s::unique_ptr<ASTNode> Parser::parse_program() {
   s::string_view name = expect_name("program name");
   end_statement();
   SymbolTable table;
-  begin_unit(table, {}, {}, false);
+  begin_unit(table, {}, {}, UK::MAIN);
+  mUnit.name = name;
   CmpStmt body;
   parse_body(body, true);
   finish_unit();
@@ -277,7 +310,7 @@ s::unique_ptr<ASTNode> Parser::parse_program() {
 
 s::unique_ptr<ASTNode> Parser::parse_implicit_main() {
   SymbolTable table;
-  begin_unit(table, {}, {}, false);
+  begin_unit(table, {}, {}, UK::MAIN);
   CmpStmt body;
   parse_body(body, false);
   finish_unit();
@@ -291,10 +324,11 @@ s::unique_ptr<ASTNode> Parser::parse_subroutine() {
   ++mPos;
   s::string_view name = expect_name("subroutine name");
   s::vector<s::string_view> params;
-  if (at(TT::LPAREN)) params = parse_dummy_args();
+  if (at(TT::LPAREN)) params = parse_dummy_args(true);
   end_statement();
   SymbolTable table;
-  begin_unit(table, params, {}, true);
+  begin_unit(table, params, {}, UK::SUBROUTINE);
+  mUnit.name = name;
   CmpStmt body;
   parse_body(body, true);
   finish_unit();
@@ -308,7 +342,7 @@ s::unique_ptr<ASTNode> Parser::parse_subroutine() {
 s::unique_ptr<ASTNode> Parser::parse_function() {
   int label = mLabel;
   SymbolTable table;
-  begin_unit(table, {}, {}, true);
+  begin_unit(table, {}, {}, UK::FUNCTION);
   s::optional<FunType> prefix;
   if (type_keyword_end(mPos) != mPos) prefix = parse_type_spec();
   expect(TT::FUNCTION, "FUNCTION");
@@ -316,9 +350,10 @@ s::unique_ptr<ASTNode> Parser::parse_function() {
   if (not at(TT::LPAREN))
     error(peek(), "FUNCTION '" + s::string(name) +
           "' requires an argument list");
-  s::vector<s::string_view> params = parse_dummy_args();
+  s::vector<s::string_view> params = parse_dummy_args(false);
   end_statement();
-  begin_unit(table, params, name, true);
+  begin_unit(table, params, name, UK::FUNCTION);
+  mUnit.name = name;
   if (prefix) {
     Symbol& sym = table.declare(name);
     sym.type = *prefix;
@@ -342,7 +377,8 @@ s::unique_ptr<ASTNode> Parser::parse_block_data() {
   if (mPos < mEnd) name = expect_name("block data name");
   end_statement();
   SymbolTable table;
-  begin_unit(table, {}, {}, false);
+  begin_unit(table, {}, {}, UK::BLOCK_DATA);
+  mUnit.name = name;
   CmpStmt body;
   parse_body(body, true);
   finish_unit();
@@ -354,9 +390,12 @@ s::unique_ptr<ASTNode> Parser::parse_block_data() {
 // Statements up to and including END. header: the current statement was a
 // unit header, already consumed.
 void Parser::parse_body(CmpStmt& body, bool header) {
+  mUnit.body = &body;
   if (header and not next_statement()) error(peek(), "missing END statement");
   while (true) {
     if (at(TT::END) and mPos + 1 == mEnd) {
+      check_terminal(peek(), "END");
+      check_unclosed(peek());
       // a labelled END may be a branch target
       if (mLabel != kInvalidLabel)
         append(body.stmts, s::make_unique<Continue>(mLabel));
@@ -364,20 +403,26 @@ void Parser::parse_body(CmpStmt& body, bool header) {
       end_statement();
       return;
     }
-    parse_statement(body);
+    parse_statement();
     end_statement();
     if (not next_statement()) error(peek(), "missing END statement");
   }
 }
 
-// ( [name {, name}] ); the names must be distinct.
-s::vector<s::string_view> Parser::parse_dummy_args() {
+// ( [dummy {, dummy}] ) with dummy a name, or * (an alternate return
+// dummy, kept as "*") when alt_returns; the names must be distinct.
+s::vector<s::string_view> Parser::parse_dummy_args(bool alt_returns) {
   s::vector<s::string_view> params;
   expect(TT::LPAREN, "'('");
   if (accept(TT::RPAREN)) return params;
   do {
-    if (at(TT::STAR))
-      error(peek(), "unsupported alternate return dummy argument '*'");
+    if (at(TT::STAR)) {
+      if (not alt_returns)
+        error(peek(), "alternate return dummy argument '*' is allowed only "
+              "in a SUBROUTINE or its ENTRY");
+      params.push_back(tok(mPos++).value);
+      continue;
+    }
     const Token& t = peek();
     s::string_view name = expect_name("dummy argument name");
     for (s::string_view seen : params)
@@ -423,26 +468,53 @@ s::size_t Parser::type_keyword_end(s::size_t i) const {
 // statements
 // ------------------------------------------------------------------
 
-// Specification statements may declare several entities and append their
-// own nodes; every other statement yields one node.
-void Parser::parse_statement(CmpStmt& body) {
-  TT first = peek().type;
-  s::unique_ptr<ASTNode> node;
-  bool executable = false;
+// Block statements (IF THEN, ELSE IF, ELSE, END IF, DO, END DO) open and
+// close constructs; every other statement goes to the innermost open
+// construct's current body, and its label may end DO loops.
+void Parser::parse_statement() {
+  const Token& start = peek();
+  TT first = start.type;
+  bool executable = true;
   switch (classify()) {
-  case StmtKind::ASSIGNMENT:
-    node = parse_assignment();
+  case StmtKind::ASSIGNMENT: {
+    s::unique_ptr<ASTNode> node = parse_assignment();
     executable = dynamic_cast<StmtFunc*>(node.get()) == nullptr;
+    add_statement(s::move(node), start);
+  }
 
   break; case StmtKind::DO_LOOP:
-    unsupported(peek());
+    parse_do();
 
   break; case StmtKind::KEYWORD:
-    if (parse_specification(body)) {
-      node = nullptr;
-    } else {
+    switch (first) {
+    case TT::IF:
+      parse_if();
+
+    break; case TT::ELSEIF:
+      parse_else_if();
+
+    break; case TT::ELSE:
+      parse_else();
+
+    break; case TT::ENDIF:
+      parse_end_if();
+
+    break; case TT::DO:
+      parse_do_while();
+
+    break; case TT::ENDDO:
+      parse_end_do();
+
+    break; default:
       executable = is_executable_keyword(first);
-      node = parse_keyword_statement();
+      if (not parse_specification(current_body())) {
+        add_statement(parse_keyword_statement(), start);
+      } else if (first == TT::DATA) {
+        // gfortran accepts DATA as the terminal statement of a DO loop
+        end_do_loops(start);
+      } else {
+        check_terminal(start, "specification");
+      }
     }
 
   break; default:
@@ -452,11 +524,11 @@ void Parser::parse_statement(CmpStmt& body) {
   if (first != TT::IMPLICIT and first != TT::PARAMETER and
       first != TT::FORMAT and first != TT::ENTRY)
     mUnit.implicit_open = false;
-  if (node) append(body.stmts, s::move(node));
   if (executable) mUnit.executable = true;
 }
 
-// Dispatch on the leading keyword; later slices add their statements here.
+// Dispatch on the leading keyword of a statement that yields one node;
+// later slices add their statements here.
 s::unique_ptr<ASTNode> Parser::parse_keyword_statement() {
   const Token& first = peek();
   switch (first.type) {
@@ -474,15 +546,17 @@ s::unique_ptr<ASTNode> Parser::parse_keyword_statement() {
   case TT::CONTINUE:
     return parse_continue();
 
-  case TT::STOP:
+  case TT::STOP: case TT::PAUSE:
     return parse_stop();
 
-  case TT::DO:
-    if (has_top_level(TT::EQUALS, mPos))
-      error(first, "DO statement needs a ',' after the initial value "
-            "(blank-insensitive assignment to a DO... variable is not "
-            "supported)");
-    unsupported(first);
+  case TT::GOTO:
+    return parse_goto();
+
+  case TT::ASSIGN:
+    return parse_assign();
+
+  case TT::ENTRY:
+    return parse_entry();
 
   case TT::IDENTIFIER:
     error(first, "unrecognized statement starting with '" +
@@ -492,6 +566,56 @@ s::unique_ptr<ASTNode> Parser::parse_keyword_statement() {
     if (not is_name(first.type)) unexpected(first);
     unsupported(first);
   }
+}
+
+// The statement of a logical IF: any executable statement except DO, a
+// block IF statement, END DO, END or another logical IF (an arithmetic IF
+// is allowed, as in gfortran).
+s::unique_ptr<ASTNode> Parser::parse_consequent() {
+  const Token& first = peek();
+  if (mPos == mEnd)
+    error(first, "logical IF without a statement after its condition");
+  switch (classify()) {
+  case StmtKind::ASSIGNMENT: {
+    s::unique_ptr<ASTNode> node = parse_assignment();
+    if (dynamic_cast<StmtFunc*>(node.get()) != nullptr)
+      error(first, "statement function definition in a logical IF");
+    return node;
+  }
+
+  case StmtKind::DO_LOOP:
+    error(first, "DO statement not allowed in a logical IF");
+
+  case StmtKind::KEYWORD:
+    switch (first.type) {
+    case TT::IF: {
+      // an arithmetic IF is allowed, another logical IF is not
+      ++mPos;
+      Expr cond = parse_condition();
+      if (not at(TT::INT_LITERAL))
+        error(first, "logical IF statement not allowed in a logical IF");
+      return parse_arith_if(s::move(cond), first);
+    }
+
+    case TT::ELSEIF: case TT::ELSE: case TT::ENDIF: case TT::DO:
+    case TT::ENDDO:
+      error(first, quoted(first.value) +
+            " statement not allowed in a logical IF");
+
+    case TT::IDENTIFIER:
+      return parse_keyword_statement();
+
+    default:
+      if (not is_executable_keyword(first.type))
+        error(first, quoted(first.value) +
+              " statement not allowed in a logical IF");
+      return parse_keyword_statement();
+    }
+
+  default:
+    assert(false); // should never get here
+  }
+  return nullptr;
 }
 
 // A statement function dummy shadows the unit's name inside the body: a
@@ -554,6 +678,10 @@ s::unique_ptr<ASTNode> Parser::parse_assignment() {
       error(start, "'" + s::string(name) + "' is not an array (statement "
             "function definition after an executable statement)");
     }
+  } else if (not mUnit.do_vars.empty() and
+             mUnit.do_vars.contains(SymbolTable::key(name))) {
+    error(start, "DO variable " + quoted(name) +
+          " cannot be assigned inside its loop");
   }
   expect(TT::EQUALS, "'='");
   Expr value = parse_expr();
@@ -575,7 +703,7 @@ s::unique_ptr<ASTNode> Parser::parse_stmt_func(
     FunType type)
 {
   const Token& open = peek();
-  s::vector<s::string_view> params = parse_dummy_args();
+  s::vector<s::string_view> params = parse_dummy_args(false);
   for (s::string_view p : params) {
     auto sym = mSymbols->find(p);
     if (sym and (sym->get().is_array() or sym->get().stmt_func))
@@ -594,37 +722,6 @@ s::unique_ptr<ASTNode> Parser::parse_stmt_func(
   value.node.release();
   // later references must not take an intrinsic's type (CHAR(X) = X + 1.0)
   mSymbols->declare(name).stmt_func = true;
-  return node;
-}
-
-s::unique_ptr<ASTNode> Parser::parse_call() {
-  ++mPos;
-  s::string_view name = expect_name("subroutine name");
-  s::vector<Expr> args;
-  if (at(TT::LPAREN)) args = parse_arg_list();
-  return s::make_unique<Call>(
-      name, release_all(s::move(args)), FunType(TY::VOID), mLabel);
-}
-
-s::unique_ptr<ASTNode> Parser::parse_return() {
-  ++mPos;
-  s::unique_ptr<ASTNode> value;
-  if (mPos < mEnd) value = parse_expr().node;
-  auto node = s::make_unique<Return>(value.get(), mLabel);
-  value.release();
-  return node;
-}
-
-// STOP [digits | 'message']
-s::unique_ptr<ASTNode> Parser::parse_stop() {
-  ++mPos;
-  s::unique_ptr<ASTNode> message;
-  if (at(TT::INT_LITERAL) or at(TT::CHR_LITERAL))
-    message = parse_literal().node;
-  else if (mPos < mEnd)
-    unexpected(peek());
-  auto node = s::make_unique<Stop>(message.get(), mLabel);
-  message.release();
   return node;
 }
 
@@ -843,7 +940,7 @@ Expr Parser::parse_name_ref() {
       not is_stmt_arg(name))
     error(name_tok, "statement function '" + s::string(name) +
           "' references itself");
-  s::vector<Expr> args = parse_arg_list();
+  s::vector<Expr> args = parse_arg_list(false);
   type = call_type(name_tok, info, intrinsic_of(name, info), args);
   return Expr{
     s::make_unique<Call>(name, release_all(s::move(args)), type),
@@ -906,14 +1003,22 @@ Expr Parser::parse_substring(Expr target) {
   return Expr{s::move(node), type};
 }
 
-// ( [expr {, expr}] )
-s::vector<Expr> Parser::parse_arg_list() {
+// ( [arg {, arg}] ) with arg an expression, or *label (an alternate return
+// argument) when alt_returns.
+s::vector<Expr> Parser::parse_arg_list(bool alt_returns) {
   s::vector<Expr> args;
   expect(TT::LPAREN, "'('");
   if (accept(TT::RPAREN)) return args;
   do {
-    if (at(TT::STAR))
-      error(peek(), "unsupported alternate return argument '*'");
+    if (at(TT::STAR)) {
+      if (not alt_returns)
+        error(peek(), "alternate return argument '*' is allowed only in a "
+              "CALL statement");
+      ++mPos;
+      auto node = s::make_unique<AltReturn>(parse_label_ref());
+      args.push_back(Expr{s::move(node), FunType(TY::VOID)});
+      continue;
+    }
     TT next = tok(mPos + 1).type;
     mDirectArg = mPos < mEnd and is_name(peek().type) and
                  (next == TT::COMMA or next == TT::RPAREN);

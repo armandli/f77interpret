@@ -53,8 +53,14 @@ protected:
   enum class StmtKind : int { ASSIGNMENT, DO_LOOP, KEYWORD };
   // Checks run at END, when every specification statement of the unit is
   // known: a COMMON statement may follow the array bound that uses its
-  // variable.
-  enum class DK : int { BOUND_VAR, ASSUMED_LENGTH, SAVED_BLOCK };
+  // variable; an ASSIGN may follow the assigned GO TO using its variable.
+  enum class DK : int {
+    BOUND_VAR, ASSUMED_LENGTH, SAVED_BLOCK, ASSIGNED_GOTO
+  };
+  // kind of program unit
+  enum class UK : int { MAIN, SUBROUTINE, FUNCTION, BLOCK_DATA };
+  // kind of open construct
+  enum class CK : int { IF, DO, DO_WHILE };
 
   // What one symbol table lookup tells about a name.
   struct NameInfo {
@@ -75,19 +81,44 @@ protected:
     DK kind;
   };
 
+  // A block IF, DO or DO WHILE whose end has not been seen yet; statements
+  // go to body, the IF's current block or the loop's body.
+  struct Construct {
+    CmpStmt* body;
+    ASTNode* node;          // the If, Do or DoWhile
+    const Token* at;        // first token of the opening statement
+    s::string_view var;     // DO variable, empty for IF and DO WHILE
+    int terminal;           // DO terminal label, or kInvalidLabel
+    CK kind;
+  };
+
+  struct PendingEntry {
+    const Token* at;
+    Entry* node;
+  };
+
   // Parse state of the program unit being parsed.
   struct UnitState {
     s::vector<Deferred> deferred;
+    // open constructs, innermost last; body is the unit's body
+    s::vector<Construct> constructs;
+    s::vector<PendingEntry> entries;  // checked and typed at END
     // PARAMETERs typed implicitly, which a later IMPLICIT must not retype
     s::vector<s::string_view> implicit_params;
     uset<s::string> common_blocks;  // SymbolTable keys; "" is blank common
+    uset<s::string> entry_names;    // SymbolTable keys of ENTRY names
+    uset<s::string> assigned;       // SymbolTable keys of ASSIGN targets
+    uset<s::string> do_vars;        // SymbolTable keys of active DO variables
+    umap<int, int> do_terminals;    // open labelled DO loops per terminal
+    s::string_view name;            // name of the unit, empty for main
     s::string_view function;        // result variable of a FUNCTION
+    CmpStmt* body = nullptr;
     // DATA check steps left for the whole unit: bounds the cost of many
     // large DATA statements; past it their checks are left to the
     // interpreter
     long long data_steps = 500000;
     s::uint32_t implicit_letters = 0;  // bit i: letter 'A' + i was given a type
-    bool subprogram = false;
+    UK kind = UK::MAIN;
     bool executable = false;     // an executable statement was seen
     bool implicit_open = true;   // only IMPLICIT, PARAMETER, FORMAT so far
     bool implicit_none = false;
@@ -160,15 +191,35 @@ protected:
     if (mPos != mEnd) unexpected(peek());
     mPos = tok(mEnd).type == TT::NEWLINE ? mEnd + 1 : mEnd;
   }
-  int parse_label(const Token& t) const;
+  static int label_value(s::string_view text);
+  // Blanks in the label field are insignificant (F77 3.4).
+  int parse_label(const Token& t) const {
+    int value = label_value(t.value);
+    if (value < 0)
+      error(t, "invalid statement label '" + s::string(t.value) + "'");
+    return value;
+  }
+  // A statement label in a statement (GO TO 10, DO 10, CALL S(*10)).
+  int parse_label_ref() {
+    if (not at(TT::INT_LITERAL))
+      error(peek(), "expected a statement label, found " +
+            (mPos < mEnd ? "'" + s::string(peek().value) + "'"
+                         : s::string("end of statement")));
+    return parse_label(tok(mPos++));
+  }
+  s::vector<int> parse_label_list();
   StmtKind classify() const;
 
+  bool subprogram() const {
+    return mUnit.kind == UK::SUBROUTINE or mUnit.kind == UK::FUNCTION;
+  }
   void begin_unit(
       SymbolTable& table,
       const s::vector<s::string_view>& dummies,
       s::string_view function,
-      bool subprogram);
+      UK kind);
   void finish_unit();
+  void finish_entries();
   s::unique_ptr<ASTNode> parse_unit();
   s::unique_ptr<ASTNode> parse_program();
   s::unique_ptr<ASTNode> parse_subroutine();
@@ -176,7 +227,7 @@ protected:
   s::unique_ptr<ASTNode> parse_block_data();
   s::unique_ptr<ASTNode> parse_implicit_main();
   void parse_body(CmpStmt& body, bool header);
-  s::vector<s::string_view> parse_dummy_args();
+  s::vector<s::string_view> parse_dummy_args(bool alt_returns);
   bool is_function_header() const;
   s::size_t type_keyword_end(s::size_t i) const;
 
@@ -186,8 +237,9 @@ protected:
       const NameInfo& info) const;
   bool is_stmt_arg(s::string_view name) const;
 
-  void parse_statement(CmpStmt& body);
+  void parse_statement();
   s::unique_ptr<ASTNode> parse_keyword_statement();
+  s::unique_ptr<ASTNode> parse_consequent();
   s::unique_ptr<ASTNode> parse_assignment();
   s::unique_ptr<ASTNode> parse_stmt_func(s::string_view name, FunType type);
 
@@ -258,6 +310,63 @@ protected:
       const s::vector<s::unique_ptr<ASTNode>>& variables,
       const s::vector<s::unique_ptr<ASTNode>>& values,
       const Token& at);
+
+  // control flow (parser_control.cpp)
+  CmpStmt& current_body() {
+    return mUnit.constructs.empty() ? *mUnit.body
+                                    : *mUnit.constructs.back().body;
+  }
+  bool ends_do_loop() const {
+    return mLabel != kInvalidLabel and mUnit.do_terminals.contains(mLabel);
+  }
+  // GO TO, RETURN, STOP, PAUSE, END, DO, block IF statements and
+  // specification statements other than DATA cannot end a DO loop
+  // (gfortran -std=legacy accepts arithmetic IF and any logical IF there).
+  void check_terminal(const Token& t, s::string_view stmt) const {
+    if (ends_do_loop())
+      error(t, s::string(stmt) + " statement cannot terminate a DO loop");
+  }
+  void add_statement(s::unique_ptr<ASTNode> node, const Token& start) {
+    current_body().stmts.push_back(node.get());
+    node.release();
+    end_do_loops(start);
+  }
+  void end_do_loops(const Token& t);
+  void close_construct();
+  s::string describe(const Construct& c) const {
+    const char* what = c.kind == CK::IF ? "the IF block"
+                     : c.kind == CK::DO ? "the DO loop" : "the DO WHILE loop";
+    return s::string(what) + " at line " + s::to_string(c.at->lno + 1);
+  }
+  void check_unclosed(const Token& end) const;
+  Expr parse_condition();
+  void check_logical(
+      const Expr& cond,
+      const Token& at,
+      s::string_view stmt) const
+  {
+    TY type = cond.type.type;
+    if (type != TY::LOGICAL and type != TY::UNKNOWN)
+      error(at, s::string(stmt) + " condition must be LOGICAL, not " +
+            type_text(cond.type));
+  }
+  void parse_if();
+  s::unique_ptr<ASTNode> parse_arith_if(Expr cond, const Token& start);
+  void parse_else_if();
+  void parse_else();
+  void parse_end_if();
+  void parse_do();
+  void parse_do_while();
+  void open_loop(
+      s::unique_ptr<ASTNode> loop,
+      CmpStmt& body,
+      const Token& at,
+      s::string_view var,
+      int terminal);
+  void parse_end_do();
+  s::unique_ptr<ASTNode> parse_goto();
+  s::unique_ptr<ASTNode> parse_assign();
+  s::unique_ptr<ASTNode> parse_entry();
   s::unique_ptr<ASTNode> parse_call();
   s::unique_ptr<ASTNode> parse_return();
   s::unique_ptr<ASTNode> parse_stop();
@@ -282,7 +391,7 @@ protected:
   Expr parse_name_ref();
   Expr parse_array_element(s::string_view name, FunType type);
   Expr parse_substring(Expr target);
-  s::vector<Expr> parse_arg_list();
+  s::vector<Expr> parse_arg_list(bool alt_returns);
   FunType call_type(
       const Token& name,
       const NameInfo& info,

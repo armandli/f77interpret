@@ -122,22 +122,27 @@ classDiagram
             +~Prog() override
         }
         class If {
-            +ASTNode* condition
-            +ASTNode* else_block
-            +CmpStmt body
-            +If()
-            +If(condition ASTNode*, else_block ASTNode*, body CmpStmt&&)
+            +vector~ASTNode*~ conditions
+            +vector~CmpStmt~ blocks
+            +If(condition ASTNode*, label int)
             +~If() override
         }
         class Do {
-            +ASTNode* init
-            +ASTNode* fin
+            +ASTNode* variable
+            +ASTNode* first
+            +ASTNode* last
             +ASTNode* step
             +CmpStmt body
-            +Do()
-            +Do(init ASTNode*, fin ASTNode*, body CmpStmt&&, label int)
-            +Do(init ASTNode*, fin ASTNode*, step ASTNode*, body CmpStmt&&, label int)
+            +int terminal
+            +Do(variable ASTNode*, first ASTNode*, last ASTNode*, step ASTNode*, terminal int, label int)
             +~Do() override
+        }
+        class DoWhile {
+            +ASTNode* condition
+            +CmpStmt body
+            +int terminal
+            +DoWhile(condition ASTNode*, terminal int, label int)
+            +~DoWhile() override
         }
         class fun_type_h {
             <<free functions>>
@@ -208,6 +213,29 @@ classDiagram
             +Goto(var ASTNode*, labels vector~int~, label int)
             +~Goto() override
         }
+        class ComputedGoto {
+            +vector~int~ labels
+            +ASTNode* index
+            +ComputedGoto(labels vector~int~, index ASTNode*, label int)
+            +~ComputedGoto() override
+        }
+        class ArithIf {
+            +ASTNode* expr
+            +array~int,3~ labels
+            +ArithIf(expr ASTNode*, labels array~int,3~, label int)
+            +~ArithIf() override
+        }
+        class AssignLabel {
+            +ASTNode* variable
+            +int target
+            +AssignLabel(variable ASTNode*, target int, label int)
+            +~AssignLabel() override
+        }
+        class AltReturn {
+            +int target
+            +AltReturn(target int)
+            +~AltReturn() override
+        }
         class Format {
             +vector~string_view~ specification
             +Format(specification vector~string_view~, label int)
@@ -270,6 +298,7 @@ classDiagram
         class Entry {
             +string_view name
             +vector~string_view~ parameters
+            +FunType rtype
             +Entry(name string_view, parameters vector~string_view~, label int)
             +~Entry() override
         }
@@ -458,7 +487,27 @@ classDiagram
         }
         class DK {
             <<enumeration>>
-            BOUND_VAR ASSUMED_LENGTH SAVED_BLOCK
+            BOUND_VAR ASSUMED_LENGTH SAVED_BLOCK ASSIGNED_GOTO
+        }
+        class UK {
+            <<enumeration>>
+            MAIN SUBROUTINE FUNCTION BLOCK_DATA
+        }
+        class CK {
+            <<enumeration>>
+            IF DO DO_WHILE
+        }
+        class Construct {
+            +CmpStmt* body
+            +ASTNode* node
+            +const Token* at
+            +string_view var
+            +int terminal
+            +CK kind
+        }
+        class PendingEntry {
+            +const Token* at
+            +Entry* node
         }
         class Deferred {
             +const Token* at
@@ -467,12 +516,20 @@ classDiagram
         }
         class UnitState {
             +vector~Deferred~ deferred
+            +vector~Construct~ constructs
+            +vector~PendingEntry~ entries
             +vector~string_view~ implicit_params
             +uset~string~ common_blocks
+            +uset~string~ entry_names
+            +uset~string~ assigned
+            +uset~string~ do_vars
+            +umap~int,int~ do_terminals
+            +string_view name
             +string_view function
+            +CmpStmt* body
             +long long data_steps
             +uint32_t implicit_letters
-            +bool subprogram
+            +UK kind
             +bool executable
             +bool implicit_open
             +bool implicit_none
@@ -480,6 +537,8 @@ classDiagram
         class typing_h {
             <<free functions>>
             +is_numeric(type TY) bool
+            +type_keyword(type TY) const char*
+            +type_text(type FunType) string
             +arith_type(left FunType, right FunType) FunType
             +logical_type(left FunType, right FunType) FunType
             +concat_type(left FunType, right FunType) FunType
@@ -502,7 +561,6 @@ classDiagram
         class parser_util_h {
             <<free functions>>
             +is_name(type TT) bool
-            +type_keyword(type TY) const char*
             +leading_number(text string_view) size_t
             +append(list vector~ASTNode*~, node unique_ptr~ASTNode~) void
             +release_all(nodes vector~unique_ptr~ASTNode~~) vector~ASTNode*~
@@ -543,13 +601,18 @@ classDiagram
             #error(t Token, msg string_view) void
             #unexpected(t Token) void
             #unsupported(t Token) void
+            #label_value(text string_view)$ int
             #parse_label(t Token) int
+            #parse_label_ref() int
+            #parse_label_list() vector~int~
             #classify() StmtKind
+            #subprogram() bool
             #next_statement() bool
             #begin_statement() void
             #end_statement() void
-            #begin_unit(table SymbolTable, dummies vector~string_view~, function string_view, subprogram bool) void
+            #begin_unit(table SymbolTable, dummies vector~string_view~, function string_view, kind UK) void
             #finish_unit() void
+            #finish_entries() void
             #parse_unit() unique_ptr~ASTNode~
             #parse_program() unique_ptr~ASTNode~
             #parse_subroutine() unique_ptr~ASTNode~
@@ -557,14 +620,15 @@ classDiagram
             #parse_block_data() unique_ptr~ASTNode~
             #parse_implicit_main() unique_ptr~ASTNode~
             #parse_body(body CmpStmt, header bool) void
-            #parse_dummy_args() vector~string_view~
+            #parse_dummy_args(alt_returns bool) vector~string_view~
             #is_function_header() bool
             #type_keyword_end(i size_t) size_t
             #resolve(name string_view) NameInfo
             #is_stmt_arg(name string_view) bool
             #intrinsic_of(name string_view, info NameInfo) optional~reference_wrapper~const IntrinsicInfo~~
-            #parse_statement(body CmpStmt) void
+            #parse_statement() void
             #parse_keyword_statement() unique_ptr~ASTNode~
+            #parse_consequent() unique_ptr~ASTNode~
             #parse_assignment() unique_ptr~ASTNode~
             #parse_stmt_func(name string_view, type FunType) unique_ptr~ASTNode~
             #parse_specification(body CmpStmt) bool
@@ -601,6 +665,28 @@ classDiagram
             #check_data_bounds(item ASTNode*, env ConstEnv, at Token, corners bool) void
             #data_runs(item ASTNode*, env ConstEnv, at Token) optional~vector~DataRun~~
             #check_data_lists(variables vector~unique_ptr~ASTNode~~, values vector~unique_ptr~ASTNode~~, at Token) void
+            #current_body() CmpStmt
+            #ends_do_loop() bool
+            #check_terminal(t Token, stmt string_view) void
+            #add_statement(node unique_ptr~ASTNode~, start Token) void
+            #end_do_loops(t Token) void
+            #close_construct() void
+            #describe(c Construct) string
+            #check_unclosed(end Token) void
+            #parse_condition() Expr
+            #check_logical(cond Expr, at Token, stmt string_view) void
+            #parse_if() void
+            #parse_arith_if(cond Expr, start Token) unique_ptr~ASTNode~
+            #parse_else_if() void
+            #parse_else() void
+            #parse_end_if() void
+            #parse_do() void
+            #parse_do_while() void
+            #open_loop(loop unique_ptr~ASTNode~, body CmpStmt, at Token, var string_view, terminal int) void
+            #parse_end_do() void
+            #parse_goto() unique_ptr~ASTNode~
+            #parse_assign() unique_ptr~ASTNode~
+            #parse_entry() unique_ptr~ASTNode~
             #parse_call() unique_ptr~ASTNode~
             #parse_return() unique_ptr~ASTNode~
             #parse_stop() unique_ptr~ASTNode~
@@ -621,7 +707,7 @@ classDiagram
             #parse_name_ref() Expr
             #parse_array_element(name string_view, type FunType) Expr
             #parse_substring(target Expr) Expr
-            #parse_arg_list() vector~Expr~
+            #parse_arg_list(alt_returns bool) vector~Expr~
             #call_type(name Token, info NameInfo, intrinsic optional~reference_wrapper~const IntrinsicInfo~~, args vector~Expr~) FunType
         }
         class ASTPrinter {
@@ -656,6 +742,12 @@ classDiagram
     Parser --> typing_h : types expressions and intrinsics
     Parser --> parser_util_h : uses
     UnitState --> Deferred : queues END checks
+    UnitState --> Construct : open IF and DO stack
+    UnitState --> PendingEntry : ENTRY checks at END
+    UnitState --> UK : kind
+    Construct --> CK : kind
+    Construct --> CmpStmt : appends to (non-owning)
+    PendingEntry ..> Entry : non-owning
     Parser --> ConstEnv : implied-DO scope
     Parser --> DataRun : checks DATA lists
     Deferred --> DK : kind
@@ -696,14 +788,22 @@ classDiagram
     If --|> ASTNode : extends
     Sub --> CmpStmt : owns
     Prog --> CmpStmt : owns
-    If --> CmpStmt : owns
-    If --> ASTNode : condition
-    If --> ASTNode : else_block
+    If --> CmpStmt : owns blocks
+    If --> ASTNode : conditions
     Do --|> ASTNode : extends
     Do --> CmpStmt : owns
-    Do --> ASTNode : init
-    Do --> ASTNode : fin
-    Do --> ASTNode : step
+    Do --> ASTNode : variable, first, last, step
+    DoWhile --|> ASTNode : extends
+    DoWhile --> CmpStmt : owns
+    DoWhile --> ASTNode : condition
+    ComputedGoto --|> ASTNode : extends
+    ComputedGoto --> ASTNode : index
+    ArithIf --|> ASTNode : extends
+    ArithIf --> ASTNode : expr
+    AssignLabel --|> ASTNode : extends
+    AssignLabel --> Var : variable
+    AltReturn --|> ASTNode : extends
+    Entry --> FunType : rtype
     IndexList --|> ASTNode : extends
     Function --|> ASTNode : extends
     Function --> CmpStmt : owns

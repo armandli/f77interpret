@@ -28,18 +28,6 @@ inline bool is_name(TT type) {
          (type >= TT::INTEGER and type <= TT::PRECISION);
 }
 
-inline const char* type_keyword(TY type) {
-  switch (type) {
-  case TY::INTEGER:   return "INTEGER";
-  case TY::REAL:      return "REAL";
-  case TY::DOUBLE:    return "DOUBLE PRECISION";
-  case TY::COMPLEX:   return "COMPLEX";
-  case TY::CHARACTER: return "CHARACTER";
-  case TY::LOGICAL:   return "LOGICAL";
-  default:            return "type";
-  }
-}
-
 // Value of the leading digit run: a length, or the n of an nH constant;
 // SIZE_MAX when it does not fit, which every caller rejects as too big.
 inline s::size_t leading_number(s::string_view text) {

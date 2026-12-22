@@ -265,7 +265,7 @@ TEST_F(ParserSpecTest, AssumedLengthNeedsDummyParameterOrResult) {
             "");
   expect_errors({
     {{"CHARACTER*(*) S"},
-     "line 1: 'S' of length (*) must be a dummy argument, PARAMETER or the "
+     "line 1: 'S' of length (*) must be a dummy argument, PARAMETER or a "
      "function result"},
   });
 }

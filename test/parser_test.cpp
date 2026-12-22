@@ -435,11 +435,6 @@ TEST_F(ParserTest, KeywordNamedUnitsAndArguments) {
   EXPECT_EQ(dynamic_cast<Call*>(sub->body.stmts[0])->name, "WRITE");
 }
 
-TEST_F(ParserTest, DoLoopClassifiedButUnsupported) {
-  EXPECT_EQ(error_of(source({"DO 10 I = 1, 10", "   10 CONTINUE", "END"})),
-            "line 1: unsupported statement 'DO'");
-}
-
 TEST_F(ParserTest, BlankInsensitiveDoThrowsClearly) {
   EXPECT_EQ(error_of(source({"DO 10 I = 1.10", "   10 CONTINUE", "END"})),
             "line 1: DO statement needs a ',' after the initial value "
@@ -455,10 +450,11 @@ TEST_F(ParserTest, BlankInsensitiveDoThrowsClearly) {
 }
 
 TEST_F(ParserTest, UnsupportedStatementsThrow) {
+  // I/O and FORMAT are slice D
   const char* stmts[] = {
-    "PRINT *, X", "WRITE (6, *) X", "READ *, X", "IF (X .GT. 1) Y = 2",
-    "GOTO 10", "DO WHILE (X .LT. 1)", "PAUSE", "ENTRY E", "ASSIGN 10 TO I",
-    "  100 FORMAT (I5)",
+    "PRINT *, X", "WRITE (6, *) X", "READ *, X", "  100 FORMAT (I5)",
+    "OPEN (1, FILE='F')", "CLOSE (1)", "INQUIRE (1, EXIST=L)", "REWIND 1",
+    "BACKSPACE 1", "ENDFILE 1",
   };
   for (const char* stmt : stmts) {
     std::string err = error_of(source({stmt, "END"}));
@@ -666,11 +662,6 @@ TEST_F(ParserTest, UnbalancedParenthesesInResources) {
       EXPECT_EQ(std::string(err.what()), e[1]) << e[0];
     }
   }
-}
-
-TEST_F(ParserTest, AlternateReturnUnsupported) {
-  EXPECT_EQ(error_of(source({"CALL S(*10)", "END"})),
-            "line 1: unsupported alternate return argument '*'");
 }
 
 TEST_F(ParserTest, DebugPrinterShowsTree) {

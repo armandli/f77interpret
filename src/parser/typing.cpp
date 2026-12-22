@@ -94,6 +94,27 @@ const umap<s::string, IntrinsicInfo>& intrinsic_table() {
 
 } // namespace
 
+const char* type_keyword(TY type) {
+  switch (type) {
+  case TY::INTEGER:   return "INTEGER";
+  case TY::REAL:      return "REAL";
+  case TY::DOUBLE:    return "DOUBLE PRECISION";
+  case TY::COMPLEX:   return "COMPLEX";
+  case TY::CHARACTER: return "CHARACTER";
+  case TY::LOGICAL:   return "LOGICAL";
+  default:            return "type";
+  }
+}
+
+s::string type_text(FunType type) {
+  s::string text = type_keyword(type.type);
+  if (type.type == TY::CHARACTER)
+    return text + (type.varlen ? "*(*)" : "*" + s::to_string(type.size));
+  if (type.type != TY::DOUBLE and type.size != default_size(type.type))
+    text += "*" + s::to_string(type.size);
+  return text;
+}
+
 bool is_numeric(TY type) {
   return type == TY::INTEGER or is_real(type) or type == TY::COMPLEX;
 }

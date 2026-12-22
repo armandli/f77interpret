@@ -3,6 +3,7 @@
 
 #include <cassert>
 
+#include <array>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -66,35 +67,65 @@ struct Prog : ASTNode {
   ~Prog() override = default;
 };
 
+// Block IF (IF ... THEN, ELSE IF ... THEN, ELSE, END IF) or logical IF.
+// blocks[i] runs when conditions[i] is the first true condition; a last
+// extra block is the ELSE block. A logical IF has one condition and one
+// block holding its statement. The label of an ELSE IF or ELSE statement is
+// its block's label; a labelled END IF is a Continue after the If.
 struct If : ASTNode {
-  ASTNode* condition;
-  ASTNode* else_block;
-  CmpStmt body;
+  s::vector<ASTNode*> conditions;
+  s::vector<CmpStmt> blocks;
 
-  If() : ASTNode(), condition(nullptr), else_block(nullptr) {}
-  If(ASTNode* condition, ASTNode* else_block, CmpStmt&& body, int label = kInvalidLabel)
-    : ASTNode(label), condition(condition), else_block(else_block), body(s::move(body)) {}
+  If(ASTNode* condition, int label = kInvalidLabel) : ASTNode(label) {
+    conditions.push_back(condition);
+    blocks.emplace_back();
+  }
   ~If() override {
-    DELETE_IF(condition);
-    DELETE_IF(else_block);
+    for (ASTNode* node : conditions) {
+      DELETE_IF(node);
+    }
   }
 };
 
+// DO [terminal] variable = first, last [, step]; terminal is the label of
+// the loop's last statement (which is in body), kInvalidLabel for a DO
+// closed by END DO; step is nullptr when omitted.
 struct Do : ASTNode {
-  ASTNode* init;
-  ASTNode* fin;
+  ASTNode* variable;
+  ASTNode* first;
+  ASTNode* last;
   ASTNode* step;
   CmpStmt body;
+  int terminal;
 
-  Do() : ASTNode(), init(nullptr), fin(nullptr), step(nullptr) {}
-  Do(ASTNode* init, ASTNode* fin, CmpStmt&& body, int label = kInvalidLabel)
-    : ASTNode(label), init(init), fin(fin), step(nullptr), body(s::move(body)) {}
-  Do(ASTNode* init, ASTNode* fin, ASTNode* step, CmpStmt&& body, int label = kInvalidLabel)
-    : ASTNode(label), init(init), fin(fin), step(step), body(s::move(body)) {}
+  Do(
+      ASTNode* variable,
+      ASTNode* first,
+      ASTNode* last,
+      ASTNode* step,
+      int terminal,
+      int label = kInvalidLabel)
+    : ASTNode(label), variable(variable), first(first), last(last),
+      step(step), body(), terminal(terminal) {}
   ~Do() override {
-    DELETE_IF(init);
-    DELETE_IF(fin);
+    DELETE_IF(variable);
+    DELETE_IF(first);
+    DELETE_IF(last);
     DELETE_IF(step);
+  }
+};
+
+// DO [terminal] WHILE (condition), closed by its terminal statement or by
+// END DO.
+struct DoWhile : ASTNode {
+  ASTNode* condition;
+  CmpStmt body;
+  int terminal;
+
+  DoWhile(ASTNode* condition, int terminal, int label = kInvalidLabel)
+    : ASTNode(label), condition(condition), body(), terminal(terminal) {}
+  ~DoWhile() override {
+    DELETE_IF(condition);
   }
 };
 
@@ -186,6 +217,8 @@ struct Implicit : ASTNode {
   ~Implicit() override = default;
 };
 
+// GO TO label (var nullptr, labels the one target), or assigned GO TO var
+// [(labels)] (var a Var, labels empty when no list is given).
 struct Goto : ASTNode {
   ASTNode* var;
   s::vector<int> labels;
@@ -195,6 +228,54 @@ struct Goto : ASTNode {
   ~Goto() override {
     DELETE_IF(var);
   }
+};
+
+// GO TO (labels) [,] index: jumps to labels[index - 1], or falls through
+// when index is out of range.
+struct ComputedGoto : ASTNode {
+  s::vector<int> labels;
+  ASTNode* index;
+
+  ComputedGoto(
+      s::vector<int> labels,
+      ASTNode* index,
+      int label = kInvalidLabel)
+    : ASTNode(label), labels(s::move(labels)), index(index) {}
+  ~ComputedGoto() override {
+    DELETE_IF(index);
+  }
+};
+
+// IF (expr) negative, zero, positive
+struct ArithIf : ASTNode {
+  ASTNode* expr;
+  s::array<int, 3> labels;
+
+  ArithIf(ASTNode* expr, s::array<int, 3> labels, int label = kInvalidLabel)
+    : ASTNode(label), expr(expr), labels(labels) {}
+  ~ArithIf() override {
+    DELETE_IF(expr);
+  }
+};
+
+// ASSIGN target TO variable; variable is a Var.
+struct AssignLabel : ASTNode {
+  ASTNode* variable;
+  int target;
+
+  AssignLabel(ASTNode* variable, int target, int label = kInvalidLabel)
+    : ASTNode(label), variable(variable), target(target) {}
+  ~AssignLabel() override {
+    DELETE_IF(variable);
+  }
+};
+
+// *target, an alternate return argument of a CALL.
+struct AltReturn : ASTNode {
+  int target;
+
+  explicit AltReturn(int target) : ASTNode(), target(target) {}
+  ~AltReturn() override = default;
 };
 
 struct Format : ASTNode {
@@ -318,6 +399,8 @@ struct Dimension : ASTNode {
   }
 };
 
+// STOP [code]; code is an INTEGER or CHARACTER expression, nullptr when
+// omitted.
 struct Stop : ASTNode {
   ASTNode* message;
 
@@ -328,6 +411,7 @@ struct Stop : ASTNode {
   }
 };
 
+// PAUSE [code], with code as for Stop.
 struct Pause : ASTNode {
   ASTNode* message;
 
@@ -338,12 +422,20 @@ struct Pause : ASTNode {
   }
 };
 
+// ENTRY name [(parameters)]; a "*" parameter is an alternate return
+// dummy. rtype is the entry's result type in a FUNCTION (known at END), VOID
+// in a SUBROUTINE.
 struct Entry : ASTNode {
   s::string_view name;
   s::vector<s::string_view> parameters;
+  FunType rtype;
 
-  Entry(s::string_view name, s::vector<s::string_view> parameters, int label = kInvalidLabel)
-    : ASTNode(label), name(name), parameters(s::move(parameters)) {}
+  Entry(
+      s::string_view name,
+      s::vector<s::string_view> parameters,
+      int label = kInvalidLabel)
+    : ASTNode(label), name(name), parameters(s::move(parameters)),
+      rtype(TY::VOID) {}
   ~Entry() override = default;
 };
 
@@ -502,6 +594,8 @@ struct Continue : ASTNode {
   ~Continue() override = default;
 };
 
+// RETURN [expr]; expr is the INTEGER alternate return index of a
+// SUBROUTINE, nullptr for a plain RETURN.
 struct Return : ASTNode {
   ASTNode* expr;
   FunType rtype;

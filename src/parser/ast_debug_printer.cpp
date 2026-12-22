@@ -91,6 +91,16 @@ s::ostream& ASTPrinter::print_node(s::ostream& out, const ASTNode* node, int dep
     return print_if(out, *n, depth);
   if (const auto* n = dynamic_cast<const Do*>(node))
     return print_do(out, *n, depth);
+  if (const auto* n = dynamic_cast<const DoWhile*>(node))
+    return print_do_while(out, *n, depth);
+  if (const auto* n = dynamic_cast<const ComputedGoto*>(node))
+    return print_computed_goto(out, *n, depth);
+  if (const auto* n = dynamic_cast<const ArithIf*>(node))
+    return print_arith_if(out, *n, depth);
+  if (const auto* n = dynamic_cast<const AssignLabel*>(node))
+    return print_assign_label(out, *n, depth);
+  if (const auto* n = dynamic_cast<const AltReturn*>(node))
+    return print_alt_return(out, *n, depth);
   if (const auto* n = dynamic_cast<const Assign*>(node))
     return print_assign(out, *n, depth);
   if (const auto* n = dynamic_cast<const BinaryOp*>(node))
@@ -210,37 +220,125 @@ s::ostream& ASTPrinter::print_function(s::ostream& out, const Function& node, in
   return out;
 }
 
+// conditions[i] guards blocks[i]; a block past the last condition is the
+// ELSE block. ELSE IF and ELSE labels are their blocks' labels.
 s::ostream& ASTPrinter::print_if(s::ostream& out, const If& node, int depth) const {
   indent(out, depth) << "If";
   if (node.label != kInvalidLabel)
     out << " { label=" << node.label << " }";
   out << "\n";
   indent(out, depth + 1) << "condition:\n";
-  print_node(out, node.condition, depth + 2);
+  print_node(out, node.conditions.at(0), depth + 2);
   indent(out, depth + 1) << "body:\n";
-  print_cmpstmt(out, node.body, depth + 2);
-  if (node.else_block != nullptr) {
-    indent(out, depth + 1) << "else:\n";
-    print_node(out, node.else_block, depth + 2);
+  print_cmpstmt(out, node.blocks.at(0), depth + 2);
+  for (size_t i = 1; i < node.blocks.size(); ++i) {
+    const CmpStmt& block = node.blocks[i];
+    bool else_if = i < node.conditions.size();
+    indent(out, depth + 1) << (else_if ? "elseif" : "else");
+    if (block.label != kInvalidLabel)
+      out << " { label=" << block.label << " }";
+    out << ":\n";
+    if (else_if) {
+      indent(out, depth + 2) << "condition:\n";
+      print_node(out, node.conditions[i], depth + 3);
+    }
+    print_cmpstmt(out, block, depth + 2);
   }
   return out;
 }
 
+// " { terminal=T, label=L }" with the parts that are set
+s::ostream& ASTPrinter::print_loop_labels(
+    s::ostream& out,
+    int terminal,
+    int label) const
+{
+  if (terminal == kInvalidLabel and label == kInvalidLabel) return out;
+  out << " {";
+  if (terminal != kInvalidLabel)
+    out << " terminal=" << terminal;
+  if (terminal != kInvalidLabel and label != kInvalidLabel)
+    out << ",";
+  if (label != kInvalidLabel)
+    out << " label=" << label;
+  return out << " }";
+}
+
 s::ostream& ASTPrinter::print_do(s::ostream& out, const Do& node, int depth) const {
   indent(out, depth) << "Do";
-  if (node.label != kInvalidLabel)
-    out << " { label=" << node.label << " }";
-  out << "\n";
-  indent(out, depth + 1) << "init:\n";
-  print_node(out, node.init, depth + 2);
-  indent(out, depth + 1) << "fin:\n";
-  print_node(out, node.fin, depth + 2);
+  print_loop_labels(out, node.terminal, node.label) << "\n";
+  indent(out, depth + 1) << "variable:\n";
+  print_node(out, node.variable, depth + 2);
+  indent(out, depth + 1) << "first:\n";
+  print_node(out, node.first, depth + 2);
+  indent(out, depth + 1) << "last:\n";
+  print_node(out, node.last, depth + 2);
   if (node.step != nullptr) {
     indent(out, depth + 1) << "step:\n";
     print_node(out, node.step, depth + 2);
   }
   indent(out, depth + 1) << "body:\n";
   print_cmpstmt(out, node.body, depth + 2);
+  return out;
+}
+
+s::ostream& ASTPrinter::print_do_while(
+    s::ostream& out,
+    const DoWhile& node,
+    int depth) const
+{
+  indent(out, depth) << "DoWhile";
+  print_loop_labels(out, node.terminal, node.label) << "\n";
+  indent(out, depth + 1) << "condition:\n";
+  print_node(out, node.condition, depth + 2);
+  indent(out, depth + 1) << "body:\n";
+  print_cmpstmt(out, node.body, depth + 2);
+  return out;
+}
+
+s::ostream& ASTPrinter::print_computed_goto(
+    s::ostream& out,
+    const ComputedGoto& node,
+    int depth) const
+{
+  indent(out, depth) << "ComputedGoto { labels=[";
+  for (size_t i = 0; i < node.labels.size(); ++i)
+    out << (i > 0 ? ", " : "") << node.labels[i];
+  out << "]";
+  if (node.label != kInvalidLabel)
+    out << ", label=" << node.label;
+  out << " }\n";
+  indent(out, depth + 1) << "index:\n";
+  print_node(out, node.index, depth + 2);
+  return out;
+}
+
+s::ostream& ASTPrinter::print_arith_if(
+    s::ostream& out,
+    const ArithIf& node,
+    int depth) const
+{
+  indent(out, depth) << "ArithIf { labels=[" << node.labels[0] << ", "
+                     << node.labels[1] << ", " << node.labels[2] << "]";
+  if (node.label != kInvalidLabel)
+    out << ", label=" << node.label;
+  out << " }\n";
+  indent(out, depth + 1) << "expr:\n";
+  print_node(out, node.expr, depth + 2);
+  return out;
+}
+
+s::ostream& ASTPrinter::print_assign_label(
+    s::ostream& out,
+    const AssignLabel& node,
+    int depth) const
+{
+  indent(out, depth) << "AssignLabel { target=" << node.target;
+  if (node.label != kInvalidLabel)
+    out << ", label=" << node.label;
+  out << " }\n";
+  indent(out, depth + 1) << "variable:\n";
+  print_node(out, node.variable, depth + 2);
   return out;
 }
 
@@ -431,6 +529,10 @@ s::ostream& ASTPrinter::print_pause(s::ostream& out, const Pause& node, int dept
 
 s::ostream& ASTPrinter::print_entry(s::ostream& out, const Entry& node, int depth) const {
   indent(out, depth) << "Entry { name=\"" << node.name << "\"";
+  if (node.rtype.type != TY::VOID) {
+    out << ", rtype=";
+    print_type(out, node.rtype);
+  }
   if (!node.parameters.empty()) {
     out << ", params=[";
     for (size_t i = 0; i < node.parameters.size(); ++i) {

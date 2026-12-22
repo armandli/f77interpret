@@ -7,6 +7,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 
 #include <alias.h>
@@ -19,6 +20,11 @@ namespace f77i {
 // type errors are left to the interpreter.
 
 bool is_numeric(TY type);
+// INTEGER, DOUBLE PRECISION, ...; "type" for VOID and UNKNOWN
+const char* type_keyword(TY type);
+// a type as F77 source spells it: INTEGER*2, CHARACTER*(*), REAL (a
+// default kind has no suffix)
+s::string type_text(FunType type);
 // INTEGER < REAL < DOUBLE < COMPLEX keeping kinds.
 FunType arith_type(FunType left, FunType right);
 // .AND. .OR. .EQV. .NEQV. .NOT.
