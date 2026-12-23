@@ -4,8 +4,7 @@ A Fortran 77 interpreter supporting both legacy fixed-form column rules and a re
 
 ## Building
 
-Requires CMake 3.14+, a C++23 compiler, and Boost 1.70+ (with the `program_options` component).
-Google Test is fetched automatically at configure time.
+Requires CMake 3.14+ and a C++23 compiler. CLI11 and Google Test are downloaded by the first configure.
 
 The `Makefile` wraps CMake:
 

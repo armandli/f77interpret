@@ -12,7 +12,7 @@ or any authentication tokens.
 |-----|-------|-------|
 | C++ standard | 23 | `CMAKE_CXX_EXTENSIONS OFF` |
 | Min CMake | 3.14 | |
-| Boost | ≥ 1.70, `program_options` | |
+| CLI11 | v2.7.2 | fetched via `FetchContent` |
 | Google Test | v1.14.0 | fetched via `FetchContent` |
 | Default build type | Debug | Makefile `BUILD_TYPE`, CMake `CMAKE_BUILD_TYPE` |
 | Build dir | `build/` | Makefile `BUILD_DIR` |

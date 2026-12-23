@@ -88,6 +88,31 @@ set_tests_properties(cli_file_debug_tokenizer_rejected PROPERTIES TIMEOUT 10
     PASS_REGULAR_EXPRESSION
     "error: --debug-tokenizer works in REPL mode only.*exit=1")
 
+# CLI11 option handling (ADR-003): --help exits 0; an unknown option, a
+# second positional or a bad --codepoint is a usage error, not a crash;
+# each -I takes one path, so the next word is still the source file
+add_test(NAME cli_help
+    COMMAND f77interpret --help)
+set_tests_properties(cli_help PROPERTIES
+    PASS_REGULAR_EXPRESSION "-I,[ ]+--include-path.*--debug-parser")
+add_test(NAME cli_unknown_option
+    COMMAND sh -c "$<TARGET_FILE:f77interpret> --bogus 2>&1; echo exit=$?")
+set_tests_properties(cli_unknown_option PROPERTIES PASS_REGULAR_EXPRESSION
+    "The following argument was not expected: --bogus.*exit=109")
+add_test(NAME cli_two_files
+    COMMAND sh -c "$<TARGET_FILE:f77interpret> a.f b.f 2>&1; echo exit=$?")
+set_tests_properties(cli_two_files PROPERTIES PASS_REGULAR_EXPRESSION
+    "The following argument was not expected: b\\.f.*exit=109")
+add_test(NAME cli_bad_codepoint
+    COMMAND sh -c "$<TARGET_FILE:f77interpret> --codepoint UTF9 2>&1; echo exit=$?")
+set_tests_properties(cli_bad_codepoint PROPERTIES PASS_REGULAR_EXPRESSION
+    "--codepoint: UTF9 not in \\{ASCII,CODEPAGE,UTF8\\}.*exit=105")
+add_test(NAME cli_include_path_then_file
+    COMMAND f77interpret --debug-parser -I ${CMAKE_SOURCE_DIR}/test
+        -I ${CMAKE_SOURCE_DIR}/resource ${CMAKE_CURRENT_SOURCE_DIR}/include_host.f)
+set_tests_properties(cli_include_path_then_file PROPERTIES
+    PASS_REGULAR_EXPRESSION "Interface \\{ name=\"doc\" \\}")
+
 # REPL with --debug-parser: a script piped in; each block's AST on stdout, a
 # block's error on stderr without ending the session.
 add_test(NAME cli_repl_debug_parser
