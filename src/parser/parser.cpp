@@ -1366,6 +1366,12 @@ Expr Parser::parse_primary() {
   case TT::TRUE: case TT::FALSE:
     return parse_literal();
 
+  // gfortran -std=legacy: "BOZ literal constant at (1) is neither a DATA
+  // statement value nor an actual argument of INT/REAL/DBLE/CMPLX"
+  case TT::BOZ_LITERAL:
+    error(peek(), "BOZ constant " + s::string(peek().value) + " is allowed "
+          "only as a DATA value or an argument of INT, REAL, DBLE or CMPLX");
+
   case TT::LPAREN: {
     ++mPos;
     Expr inner = parse_expr();
@@ -1403,6 +1409,10 @@ Expr Parser::parse_literal() {
 
   break; case TT::HOLLERITH:
     type = FunType(TY::CHARACTER, leading_number(t.value));
+
+  // typeless in gfortran; INTEGER is what INT, REAL, DBLE and CMPLX accept
+  break; case TT::BOZ_LITERAL:
+    type = FunType(TY::INTEGER);
 
   break; case TT::TRUE: case TT::FALSE:
     type = FunType(TY::LOGICAL);
@@ -1458,7 +1468,8 @@ Expr Parser::parse_name_ref() {
           "' references itself");
   auto intrinsic = intrinsic_of(name, info);
   if (not intrinsic and not info.stmt_func) note_call(name_tok);
-  s::vector<Expr> args = parse_arg_list(false);
+  s::vector<Expr> args =
+      parse_arg_list(false, intrinsic ? boz_arguments(name) : 0);
   type = call_type(name_tok, info, intrinsic, args);
   if (not intrinsic and not info.stmt_func)
     add_global_ref(name_tok, type, false);
@@ -1525,11 +1536,19 @@ Expr Parser::parse_substring(Expr target) {
 
 // ( [arg {, arg}] ) with arg an expression, or *label (an alternate return
 // argument) when alt_returns.
-s::vector<Expr> Parser::parse_arg_list(bool alt_returns) {
+// A BOZ constant may stand alone as one of the first boz arguments (INT,
+// REAL, DBLE: 1, CMPLX: 2; not a KIND argument, ADR-041).
+s::vector<Expr> Parser::parse_arg_list(bool alt_returns, s::size_t boz) {
   s::vector<Expr> args;
   expect(TT::LPAREN, "'('");
   if (accept(TT::RPAREN)) return args;
   do {
+    TT after = tok(mPos + 1).type;
+    if (args.size() < boz and at(TT::BOZ_LITERAL) and
+        (after == TT::COMMA or after == TT::RPAREN)) {
+      args.push_back(parse_literal());
+      continue;
+    }
     if (at(TT::STAR)) {
       if (not alt_returns)
         error(peek(), "alternate return argument '*' is allowed only in a "

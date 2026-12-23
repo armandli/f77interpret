@@ -92,6 +92,7 @@ const char* tt_name(TT type) {
     case TT::CMPX_LITERAL: return "CMPX_LITERAL";
     case TT::CHR_LITERAL:  return "CHR_LITERAL";
     case TT::HOLLERITH:    return "HOLLERITH";
+    case TT::BOZ_LITERAL:  return "BOZ_LITERAL";
     case TT::FORMAT_SPEC:  return "FORMAT_SPEC";
     case TT::LABEL:        return "LABEL";
     case TT::IDENTIFIER:   return "IDENTIFIER";

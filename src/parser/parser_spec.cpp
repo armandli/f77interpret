@@ -936,6 +936,9 @@ s::unique_ptr<ASTNode> Parser::parse_data_constant() {
     value = make_var(t.value, info.type);
     ++mPos;
   } else {
+    // gfortran: "Syntax error in DATA statement"
+    if (sign and at(TT::BOZ_LITERAL))
+      error(t, "sign before a BOZ constant in a DATA value list");
     value = parse_literal();
   }
   if (not sign) return s::move(value.node);

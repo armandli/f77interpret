@@ -19,7 +19,7 @@ struct InteractiveSourceFile : SourceBase {
   const s::string& content() const override;
 
 protected:
-  void reject_include(s::string_view text) const;
+  void reject_include(s::string_view text, int start) const;
 
 private:
   s::deque<s::string> mLines;

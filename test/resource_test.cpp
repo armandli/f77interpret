@@ -51,7 +51,7 @@ const std::map<std::string, Expected>& expectations() {
     {"interface_1.f", {nullptr, "include fragment", "include_host.f"}},
     // lexer errors (gfortran: unterminated constant, bad label and
     // continuation fields)
-    {"invalid_1.f", {"line 1 exceeds maximum column 72", "lexer"}},
+    {"invalid_1.f", {"line 2: exceeds maximum column 72", "lexer"}},
     {"invalid_2.f", {"unrecognized statement starting with 'BROUTINE'",
                      "label field"}},
     {"invalid_3.f", {"unrecognized statement starting with 'UBROUTINE'",

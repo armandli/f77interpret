@@ -48,6 +48,13 @@ add_test(NAME cli_debug_parser_error_message
 set_tests_properties(cli_debug_parser_error_message PROPERTIES
     PASS_REGULAR_EXPRESSION "invalid_6\\.f: error: line 4: unexpected '\\)'")
 
+# lexer errors name the 1-based line like parser errors (ADR-013)
+add_test(NAME cli_debug_parser_lexer_error_line
+    COMMAND f77interpret --debug-parser ${CMAKE_SOURCE_DIR}/resource/invalid_1.f)
+set_tests_properties(cli_debug_parser_lexer_error_line PROPERTIES
+    PASS_REGULAR_EXPRESSION
+    "invalid_1\\.f: error: line 2: exceeds maximum column 72")
+
 # INCLUDE through -I: test/include_host.f includes resource/interface_1.f
 add_test(NAME cli_debug_parser_include_path
     COMMAND f77interpret --debug-parser -I ${CMAKE_SOURCE_DIR}/resource

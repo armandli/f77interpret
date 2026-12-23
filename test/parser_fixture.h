@@ -2,6 +2,7 @@
 #define F77INTERPRET_TEST_PARSER_FIXTURE_H
 
 #include <initializer_list>
+#include <list>
 #include <memory>
 #include <string>
 #include <vector>
@@ -96,12 +97,14 @@ inline FunType expr_type(const ASTNode* node) {
 
 struct ParserTest : ::testing::Test {
 protected:
-  // The source text must outlive the tree: token values view into it.
+  // The source text must outlive the tree: token values view into it, or
+  // into the lexer's texts (continued and padded constants).
   std::unique_ptr<TransUnit> parse(std::string text) {
     mSource = std::move(text);
     Lexer lexer(mConfig);
     mTokens = lexer.tokenize(mSource);
     lexer.append_eof(mTokens);
+    mTexts = lexer.take_texts();
     Parser parser(mTokens);
     return parser.parse();
   }
@@ -141,6 +144,7 @@ protected:
   Config mConfig;
   std::string mSource;
   std::vector<Token> mTokens;
+  std::list<std::string> mTexts;
   std::unique_ptr<TransUnit> mTree;
 };
 

@@ -108,6 +108,7 @@ enum class TT : int {
   CMPX_LITERAL,
   CHR_LITERAL,
   HOLLERITH,
+  BOZ_LITERAL,  // Z'1F', O'17', B'101' (extension, ADR-041)
   FORMAT_SPEC,
 
   // structural

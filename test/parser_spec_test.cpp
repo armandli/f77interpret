@@ -851,6 +851,106 @@ TEST_F(ParserSpecTest, DataErrors) {
   });
 }
 
+// BOZ constants (extension, ADR-041): DATA values of INTEGER variables and
+// arguments of INT, REAL, DBLE and CMPLX, as gfortran -std=legacy accepts
+TEST_F(ParserSpecTest, BozConstants) {
+  mTree = parse(source({
+    "INTEGER I, J(3), K", "INTEGER*2 I2", "DOUBLE PRECISION D", "COMPLEX C",
+    "DATA I /Z'1F'/, (J(N), N = 1, 3) /Z'1', O'2', B'11'/",
+    "DATA K, I2 /z\"7fffffff\", Z'7FFF'/",
+    "K = INT(Z'1F') + 1", "X = REAL(Z'3F800000')",
+    "D = DBLE(Z'3FF0000000000000')", "C = CMPLX(Z'3F800000', Z'40000000')",
+    "END",
+  }));
+  auto data = nodes_of<Data>(body(*mTree));
+  ASSERT_EQ(data.size(), 3u);
+  EXPECT_EQ(list(data[0]->values), "Z'1F'");
+  EXPECT_EQ(list(data[1]->values), "Z'1' O'2' B'11'");
+  auto assigns = nodes_of<Assign>(body(*mTree));
+  ASSERT_EQ(assigns.size(), 4u);
+  EXPECT_EQ(sexpr(assigns[0]->expr), "(+ INT(Z'1F') 1)");
+  EXPECT_EQ(expr_type(assigns[1]->expr).type, TY::REAL);
+  EXPECT_EQ(expr_type(assigns[2]->expr).type, TY::DOUBLE);
+  EXPECT_EQ(expr_type(assigns[3]->expr).type, TY::COMPLEX);
+  // folded: INT takes the low 32 bits, REAL the bit pattern (1.0 here)
+  EXPECT_EQ(error_of(source({
+    "PARAMETER (N = INT(Z'10'), M = INT(Z'1FFFFFFFF'))",
+    "PARAMETER (R = REAL(Z'3F800000'))",
+    "INTEGER A(N), B(INT(R)), C(-M)", "DATA A /16*0/, B /1*0/, C /1*0/",
+    "END",
+  })), "");
+  expect_errors({
+    {{"PARAMETER (N = INT(Z'10'))", "INTEGER A(N)", "DATA A /15*0/"},
+     "line 3: DATA statement has more variables than values"},
+  });
+}
+
+TEST_F(ParserSpecTest, BozConstantErrors) {
+  const char* only = "BOZ constant Z'1F' is allowed only as a DATA value or "
+                     "an argument of INT, REAL, DBLE or CMPLX";
+  auto at = [&](int line) {
+    return "line " + std::to_string(line) + ": " + only;
+  };
+  struct Case {
+    std::vector<std::string> lines;
+    std::string error;
+  };
+  std::vector<Case> cases = {
+    {{"PARAMETER (I = Z'1F')"}, at(1)},
+    {{"I = Z'1F'"}, at(1)},
+    {{"I = Z'1F' + 1"}, at(1)},
+    {{"IF (I .EQ. Z'1F') STOP"}, at(1)},
+    {{"PRINT *, Z'1F'"}, at(1)},
+    {{"CALL S(Z'1F')"}, at(1)},
+    {{"I = F(Z'1F')"}, at(1)},
+    {{"X = FLOAT(Z'1F')"}, at(1)},
+    {{"I = INT(-Z'1F')"}, at(1)},
+    {{"I = INT((Z'1F'))"}, at(1)},
+    {{"EXTERNAL INT", "I = INT(Z'1F')"}, at(2)},
+  };
+  // never a KIND argument (gfortran: Invalid KIND parameter of INT, 'kind'
+  // argument of 'real' intrinsic must be INTEGER)
+  auto kind = [&](const char* boz) {
+    return "line 1: BOZ constant " + std::string(boz) + " is allowed only as "
+           "a DATA value or an argument of INT, REAL, DBLE or CMPLX";
+  };
+  cases.push_back({{"I = INT(Z'1', Z'2')"}, kind("Z'2'")});
+  cases.push_back({{"X = REAL(Z'1', Z'4')"}, kind("Z'4'")});
+  cases.push_back({{"I = INT(1.5, Z'4')"}, kind("Z'4'")});
+  cases.push_back({{"C = CMPLX(1.0, 2.0, Z'4')"}, kind("Z'4'")});
+  for (const Case& c : cases) {
+    std::string text;
+    for (const std::string& line : c.lines) text += source({line});
+    EXPECT_EQ(error_of(text + source({"END"})), c.error) << text;
+  }
+  // a KIND argument after a BOZ value (gfortran accepts)
+  EXPECT_EQ(error_of(source({
+    "DOUBLE PRECISION D", "COMPLEX C",
+    "PARAMETER (D = REAL(Z'3FF0000000000000', 8))",
+    "X = REAL(Z'3F800000', 4)", "C = CMPLX(Z'3F800000', Z'40000000', 4)",
+    "END",
+  })), "");
+  expect_errors({
+    {{"REAL X", "DATA X /Z'3F800000'/"},
+     "line 2: incompatible types in DATA statement: BOZ value for REAL "
+     "variable"},
+    {{"DATA X /Z'1'/"},
+     "line 1: incompatible types in DATA statement: BOZ value for REAL "
+     "variable"},
+    {{"DOUBLE PRECISION D", "DATA D /Z'1'/"},
+     "line 2: incompatible types in DATA statement: BOZ value for DOUBLE "
+     "PRECISION variable"},
+    {{"CHARACTER*4 C", "DATA C /Z'41424344'/"},
+     "line 2: incompatible types in DATA statement: BOZ value for "
+     "CHARACTER variable"},
+    {{"LOGICAL L", "DATA L /Z'1'/"},
+     "line 2: incompatible types in DATA statement: BOZ value for LOGICAL "
+     "variable"},
+    {{"DATA I /-Z'1F'/"},
+     "line 1: sign before a BOZ constant in a DATA value list"},
+  });
+}
+
 // ============================================================
 // Statement functions
 // ============================================================

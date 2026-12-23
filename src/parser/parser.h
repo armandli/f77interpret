@@ -36,7 +36,8 @@ using ConstEnv = s::vector<s::pair<s::string_view, s::optional<long long>>>;
 struct DataRun {
   long long count;
   TY type;
-  bool hollerith;  // a Hollerith value initializes any type
+  bool hollerith = false; // a Hollerith value initializes any type
+  bool boz = false;       // a BOZ value initializes only INTEGER (ADR-041)
 };
 
 // Recursive-descent parser over the lexer's token vector. A statement is the
@@ -570,7 +571,7 @@ protected:
   Expr parse_name_ref();
   Expr parse_array_element(s::string_view name, FunType type);
   Expr parse_substring(Expr target);
-  s::vector<Expr> parse_arg_list(bool alt_returns);
+  s::vector<Expr> parse_arg_list(bool alt_returns, s::size_t boz = 0);
   FunType call_type(
       const Token& name,
       const NameInfo& info,

@@ -48,6 +48,7 @@ void SourceFile::tokenize() {
   Lexer lexer(mConf, &mMap);
   mTokens = lexer.tokenize(mContent);
   lexer.append_eof(mTokens);
+  mTexts = lexer.take_texts();
 }
 
 // Appends the lines of file, mMap.files[index], to mContent and mMap.lines,
@@ -60,6 +61,8 @@ void SourceFile::splice(
     s::vector<s::filesystem::path>& open)
 {
   s::string text = read_file(file).value_or(s::string());
+  // gfortran drops every CR, so CRLF files read as LF ones (ADR-040)
+  s::erase(text, '\r');
   open.push_back(canonical_path(file));
   Lexer lexer(mConf);
   s::string_view rest(text);

@@ -127,6 +127,8 @@ TEST_F(IncludeTest, LexerIncludeName) {
   // past column 72
   EXPECT_EQ(lexer.include_name(std::string(60, ' ') + "INCLUDE 'abc'"),
             std::nullopt);
+  // a CRLF line (ADR-040)
+  EXPECT_EQ(lexer.include_name("      INCLUDE 'x'\r"), "x");
 }
 
 // the included text is fixed form of its own: a continuation line after
@@ -274,6 +276,27 @@ TEST_F(IncludeTest, ErrorLocations) {
   EXPECT_EQ(parse(mDir / "d.f").error,
             "line 3: duplicate statement label 10 (first at " +
             (mDir / "l.inc").string() + " line 1)");
+}
+
+// CRLF files read as LF ones, INCLUDE lines and included files too; a CR
+// anywhere is dropped and takes no column (gfortran, ADR-040)
+TEST_F(IncludeTest, CrlfSources) {
+  std::ofstream(mDir / "k.inc", std::ios::binary)
+      << "      INTEGER K\r\n      K = 1\r\n";
+  std::ofstream(mDir / "a.f", std::ios::binary)
+      << "      PROGRAM P\r\n      INCLUDE 'k.inc'\r\n"
+         "      I = 1 \r+ 2\r\n"
+         "      PRINT *, 'A\r\n     $B'\r\n"
+         "      J = 1" << std::string(59, ' ') << "\r+2\r\n"
+         "      END\r\n";
+  Outcome r = parse(mDir / "a.f");
+  EXPECT_EQ(r.error, "");
+  EXPECT_TRUE(has(r.ast, decl("K"))) << r.ast;
+  EXPECT_TRUE(has(r.ast, "'A" + std::string(55, ' ') + "B'")) << r.ast;
+  std::ofstream(mDir / "b.f", std::ios::binary)
+      << "      PROGRAM P\r\n      X = 'abc\r\n      END\r\n";
+  EXPECT_EQ(parse(mDir / "b.f").error,
+            "line 2: unterminated character constant");
 }
 
 // resource/interface_1.f is an include fragment: an INTERFACE block

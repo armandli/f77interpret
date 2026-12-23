@@ -70,6 +70,8 @@ int run_repl(
       flush();
       break;
     }
+    // a CRLF line ends a block when blank, as an LF one (ADR-040)
+    s::erase(line, '\r');
     if (line.find_first_not_of(" \t") == s::string::npos) {
       block += "\n";
       flush();

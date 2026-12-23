@@ -35,7 +35,7 @@ classDiagram
             TRUE FALSE
             LPAREN RPAREN COMMA COLON SEMICOLON SQUOTE DQUOTE
             INT_LITERAL DBL_LITERAL RL_LITERAL CMPX_LITERAL CHR_LITERAL
-            HOLLERITH FORMAT_SPEC
+            HOLLERITH BOZ_LITERAL FORMAT_SPEC
             LABEL IDENTIFIER NEWLINE END_OF_FILE UNKNOWN
         }
         class Token {
@@ -44,20 +44,39 @@ classDiagram
             +int llno
             +string_view value
         }
+        class OpenLiteral {
+            +TT type
+            +string text
+            +size_t shown
+            +size_t left
+            +char delim
+            +bool format
+            +int lno
+            +int llno
+        }
         class Lexer {
             -Config mConf
             -const SourceMap* mMap
+            -list~string~ mTexts
             +Lexer(conf Config, map const SourceMap*)
             +tokenize(source_code string, start_lno int) vector~Token~
             +include_name(line string_view) optional~string~
             +count_lines(source_code string) int
             +count_logical_lines(source_code string) int
             +append_eof(tokens vector~Token~) void
+            +take_texts() list~string~
             #isCommentLine(line string) bool
             #isContinuationLine(line string) bool
             #label_tab_pos(line string) size_t
-            #tokenizeCode(tokens vector~Token~, code string, lno int, llno int) size_t
-            #tokenize_format_spec(tokens vector~Token~, code string, i size_t, depth int, lno int, llno int) int
+            #tokenizeCode(tokens vector~Token~, code string, lno int, llno int, open OpenLiteral) size_t
+            #tokenize_format_spec(tokens vector~Token~, code string, i size_t, depth int, lno int, llno int, open OpenLiteral) int
+            #resume_literal(tokens vector~Token~, code string_view, open OpenLiteral) size_t
+            #close_literal(tokens vector~Token~, open OpenLiteral) void
+            #boz_end(code string_view, i size_t, lno int) size_t
+            #check_postfix_boz(literal string_view, code string_view, i size_t, lno int) void
+            #padding(code string_view) size_t
+            #keep(text string) string_view
+            #emit(tokens vector~Token~, open OpenLiteral) void
             #tryParseComplexLiteral(code string, i size_t) size_t
             #tryParseSignedNumber(code string, i size_t) size_t
             #parseDotToken(out_end size_t, code string, i size_t) TT
@@ -71,13 +90,14 @@ classDiagram
         class SourceMap {
             +vector~string~ files
             +vector~LineOrigin~ lines
-            +where(lno int, main_base int) string
-            +where(origin LineOrigin, main_base int) string
+            +where(lno int) string
+            +where(origin LineOrigin) string
         }
         class SourceBase {
             <<abstract>>
             #Config mConf
             #vector~Token~ mTokens
+            #list~string~ mTexts
             +SourceBase(conf Config)
             +tokens() vector~Token~
             +content() string*
@@ -550,6 +570,7 @@ classDiagram
             +long long count
             +TY type
             +bool hollerith
+            +bool boz
         }
         class DK {
             <<enumeration>>
@@ -686,6 +707,9 @@ classDiagram
             +subscripts(item ASTNode*) vector~const ASTNode*~
             +real_or_integer(type TY) bool
             +is_hollerith(node ASTNode*) bool
+            +is_boz(node ASTNode*) bool
+            +boz_bits(text string_view) unsigned long long
+            +boz_arguments(name string_view) size_t
             +node_type(node ASTNode*) FunType
         }
         class Parser {
@@ -878,7 +902,7 @@ classDiagram
             #parse_name_ref() Expr
             #parse_array_element(name string_view, type FunType) Expr
             #parse_substring(target Expr) Expr
-            #parse_arg_list(alt_returns bool) vector~Expr~
+            #parse_arg_list(alt_returns bool, boz size_t) vector~Expr~
             #call_type(name Token, info NameInfo, intrinsic optional~reference_wrapper~const IntrinsicInfo~~, args vector~Expr~) FunType
         }
         class ASTPrinter {
@@ -895,7 +919,7 @@ classDiagram
             +append(text string)
             +lineCount() int
             +content() string
-            -reject_include(text string_view) void
+            -reject_include(text string_view, start int) void
         }
     }
     class main {
@@ -966,6 +990,7 @@ classDiagram
     Token --> TT : uses
     Lexer --> Config : owns
     Lexer --> Token : produces
+    Lexer --> OpenLiteral : carries across lines
     SourceBase --> Config : references
     SourceBase --> Token : owns
     SourceFile --|> SourceBase : extends

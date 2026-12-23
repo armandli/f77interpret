@@ -21,18 +21,15 @@ struct SourceMap {
   s::vector<s::string>  files;  // paths as opened, files[0] the main file
   s::vector<LineOrigin> lines;  // by 0-based physical line of the text
 
-  // "line N" for a line of the main file, "path line N" for an included
-  // one. The lexer's main-file messages are still 0-based
-  // (lexer-line-numbers) and pass main_base 0.
-  s::string where(int lno, int main_base = 1) const {
+  // Where 0-based physical line lno of the text came from: "line N" in the
+  // main file, "path line N" in an included one, N 1-based (ADR-042).
+  s::string where(int lno) const {
     if (lno < 0 or static_cast<s::size_t>(lno) >= lines.size())
-      return "line " + s::to_string(lno + main_base);
-    return where(lines[static_cast<s::size_t>(lno)], main_base);
+      return "line " + s::to_string(lno + 1);
+    return where(lines[static_cast<s::size_t>(lno)]);
   }
-  s::string where(LineOrigin origin, int main_base = 1) const {
-    if (origin.file == 0)
-      return "line " +
-             s::to_string(static_cast<int>(origin.line) - 1 + main_base);
+  s::string where(LineOrigin origin) const {
+    if (origin.file == 0) return "line " + s::to_string(origin.line);
     return files[origin.file] + " line " + s::to_string(origin.line);
   }
 };

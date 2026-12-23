@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <lexer.h>
 #include <exception.h>
+#include <list>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -1518,9 +1519,19 @@ TEST_F(LexerTest, HollerithNotAfterReal) {
   EXPECT_FALSE(hasType(lex.tokenize(fmtLine("X = 1.5H")), TT::HOLLERITH));
 }
 
-TEST_F(LexerTest, HollerithTooShortThrows) {
+// a short line is padded with blanks to column 72 (gfortran, ADR-039)
+TEST_F(LexerTest, HollerithPaddedToMaxCol) {
   Lexer lex(cfg);
-  EXPECT_THROW(lex.tokenize(fmtLine("C = 9HAB")), syntax_error);
+  std::string src = fmtLine("C = 9HAB");
+  auto toks = lex.tokenize(src);
+  ASSERT_GE(toks.size(), 3u);
+  EXPECT_EQ(toks[2].type, TT::HOLLERITH);
+  EXPECT_EQ(toks[2].value, "9HAB       ");
+}
+
+TEST_F(LexerTest, HollerithPastStatementThrows) {
+  Lexer lex(cfg);
+  EXPECT_THROW(lex.tokenize(fmtLine("C = 80HAB")), syntax_error);
 }
 
 TEST_F(LexerTest, HollerithZeroCountThrows) {
@@ -1587,4 +1598,242 @@ TEST_F(LexerTest, ValidExponentsStillLex) {
   EXPECT_EQ(c[3].type, TT::EQ);
   EXPECT_EQ(c[4].type, TT::RL_LITERAL);
   EXPECT_EQ(c[4].value, "1.0");
+}
+
+// ============================================================
+// Bug: lexer-line-numbers (1-based like the parser, ADR-013)
+// ============================================================
+
+static std::string lex_error(Lexer& lex, const std::string& src,
+                             int start_lno = 0) {
+  try {
+    lex.tokenize(src, start_lno);
+  } catch (const std::exception& e) {
+    return e.what();
+  }
+  return "";
+}
+
+TEST_F(LexerTest, ErrorLinesAreOneBased) {
+  Lexer lex(cfg);
+  EXPECT_EQ(lex_error(lex, fmtLine("X = 'abc")),
+            "line 1: unterminated character constant");
+  EXPECT_EQ(lex_error(lex, "C comment\n" + fmtLine("I = 1") +
+                           fmtLine("X = 1.0E")),
+            "line 3: malformed exponent in '1.0E'");
+  EXPECT_EQ(lex_error(lex, fmtLine("I = 1") + fmtLine(std::string(67, 'X'))),
+            "line 2: exceeds maximum column 72");
+  EXPECT_EQ(lex_error(lex, fmtLine("I = 1") + fmtLabel("10", "FORMAT (I5")),
+            "line 2: unbalanced parentheses in FORMAT specification");
+  EXPECT_EQ(lex_error(lex, fmtLabel("10", "FORMAT (I5) X")),
+            "line 1: unexpected text after FORMAT specification");
+  EXPECT_EQ(lex_error(lex, fmtLine("C = 0HABC")),
+            "line 1: invalid Hollerith constant '0HABC'");
+  // start_lno (REPL blocks) offsets the 0-based physical line
+  EXPECT_EQ(lex_error(lex, fmtLine("X = 'abc"), 4),
+            "line 5: unterminated character constant");
+}
+
+// ============================================================
+// Bug: lexer-crlf (ADR-040)
+// ============================================================
+
+TEST_F(LexerTest, CrlfLineEndings) {
+  Lexer lex(cfg);
+  std::string lf = "C comment\n" + fmtLabel("10", "X = 'A'") +
+                   "     $  + 1\n" + fmtLine("END");
+  std::string crlf;
+  for (char c : lf) {
+    if (c == '\n') crlf += '\r';
+    crlf += c;
+  }
+  auto a = lex.tokenize(lf);
+  auto b = lex.tokenize(crlf);
+  EXPECT_EQ(types(a), types(b));
+  ASSERT_EQ(a.size(), b.size());
+  for (std::size_t i = 0; i < a.size(); ++i)
+    EXPECT_EQ(a[i].value, b[i].value) << i;
+  // the CR does not count as column 73
+  std::string full = "      " + std::string(66, 'X') + "\r\n";
+  EXPECT_NO_THROW(lex.tokenize(full));
+  EXPECT_EQ(lex.count_logical_lines(crlf), lex.count_logical_lines(lf));
+}
+
+// ============================================================
+// Bug: lexer-continued-literals (ADR-039)
+// ============================================================
+
+TEST_F(LexerTest, ContinuedCharConstantPaddedToMaxCol) {
+  Lexer lex(cfg);
+  // quote in column 11, text to column 72, DEF] from column 7: gfortran
+  // puts D at position 62 of the constant
+  std::string src = fmtLine("C = '[ABC") + "     $DEF]', Y\n";
+  auto toks = lex.tokenize(src);
+  std::vector<TT> expect = {
+      TT::IDENTIFIER, TT::EQUALS, TT::CHR_LITERAL, TT::COMMA,
+      TT::IDENTIFIER, TT::NEWLINE};
+  EXPECT_EQ(types(toks), expect);
+  EXPECT_EQ(toks[2].value, "'[ABC" + std::string(57, ' ') + "DEF]'");
+  EXPECT_EQ(toks[2].value.find('D'), 62u);
+  EXPECT_EQ(toks[2].lno, 0);
+  EXPECT_EQ(toks[3].lno, 1);
+  // the text outlives a copy of the tokens as long as the lexer's texts
+  std::list<std::string> texts = lex.take_texts();
+  ASSERT_EQ(texts.size(), 1u);
+  EXPECT_EQ(texts.front().data(), toks[2].value.data());
+}
+
+TEST_F(LexerTest, ContinuedCharConstantOverManyLines) {
+  Lexer lex(cfg);
+  // three lines, a comment and a blank line between; ! is text
+  std::string src = fmtLine("C = '[A!") + "C note\n\n" + "     $B\n" +
+                    "     $C]' ! comment\n";
+  auto toks = lex.tokenize(src);
+  ASSERT_EQ(toks.size(), 4u);
+  EXPECT_EQ(toks[2].type, TT::CHR_LITERAL);
+  EXPECT_EQ(toks[2].value, "'[A!" + std::string(58, ' ') + "B" +
+                           std::string(65, ' ') + "C]'");
+  // tab format: the code field counts from column 7 as well
+  std::string tab = "\tC = '[ABC\n\t1DEF]'\n";
+  auto t = lex.tokenize(tab);
+  ASSERT_EQ(t.size(), 4u);
+  EXPECT_EQ(t[2].value, "'[ABC" + std::string(57, ' ') + "DEF]'");
+}
+
+TEST_F(LexerTest, QuoteClosingAFullLine) {
+  Lexer lex(cfg);
+  // the closing quote in column 72 and a quote in column 7 of the next
+  // line are a doubled quote (gfortran)
+  std::string first = "      C = 'AB" + std::string(58, ' ') + "'\n";
+  std::string doubled = first + "     $'CD'\n";
+  auto toks = lex.tokenize(doubled);
+  ASSERT_EQ(toks.size(), 4u);
+  EXPECT_EQ(toks[2].value, "'AB" + std::string(58, ' ') + "''CD'");
+  // anything else ends the constant at column 72
+  std::string concat = first + "     $// 'X'\n";
+  auto cat = lex.tokenize(concat);
+  std::vector<TT> expect = {
+      TT::IDENTIFIER, TT::EQUALS, TT::CHR_LITERAL, TT::DSLASH,
+      TT::CHR_LITERAL, TT::NEWLINE};
+  EXPECT_EQ(types(cat), expect);
+  EXPECT_EQ(cat[2].value, "'AB" + std::string(58, ' ') + "'");
+  auto alone = lex.tokenize(first);
+  ASSERT_EQ(alone.size(), 4u);
+  EXPECT_EQ(alone[2].type, TT::CHR_LITERAL);
+}
+
+TEST_F(LexerTest, ContinuedCharConstantNotContinuedThrows) {
+  Lexer lex(cfg);
+  EXPECT_EQ(lex_error(lex, fmtLine("I = 1") + fmtLine("C = 'ABC") +
+                           fmtLine("END")),
+            "line 2: unterminated character constant");
+  EXPECT_EQ(lex_error(lex, fmtLine("C = 'ABC") + "     $DEF\n"),
+            "line 1: unterminated character constant");
+}
+
+TEST_F(LexerTest, ContinuedHollerith) {
+  Lexer lex(cfg);
+  // 5 characters, the padding to column 72, then 5 from the next line
+  std::string code = "DATA C /60HABCDE";
+  std::size_t pad = 66 - code.size();
+  std::string src = fmtLine(code) + "     $FGHIJ/\n";
+  auto toks = lex.tokenize(src);
+  std::vector<TT> expect = {
+      TT::DATA, TT::IDENTIFIER, TT::SLASH, TT::HOLLERITH, TT::SLASH,
+      TT::NEWLINE};
+  EXPECT_EQ(types(toks), expect);
+  EXPECT_EQ(toks[3].value, "60HABCDE" + std::string(pad, ' ') + "FGHIJ");
+  // ending inside the next line's padding
+  std::string short_src = fmtLine("CALL S(70HAB") + "     $CD\n";
+  auto end = lex.tokenize(short_src);
+  ASSERT_EQ(end.size(), 5u);
+  EXPECT_EQ(end[3].type, TT::HOLLERITH);
+  EXPECT_EQ(end[3].value.size(), 73u);
+  EXPECT_EQ(end[3].value.substr(0, 5), "70HAB");
+  // count past the statement
+  EXPECT_EQ(lex_error(lex, fmtLine("CALL S(200HAB") + "     $CD)\n"),
+            "line 1: invalid Hollerith constant '200HAB'");
+}
+
+TEST_F(LexerTest, FormatTextAcrossContinuation) {
+  Lexer lex(cfg);
+  auto spec = [](const std::vector<Token>& toks) {
+    std::string out;
+    for (const Token& t : toks)
+      if (t.type == TT::FORMAT_SPEC) out += t.value;
+    return out;
+  };
+  std::string code = "  100 FORMAT (1X, '[ABCDE";
+  std::string q_src = code + "\n     $FGHIJ]')\n";
+  auto q = lex.tokenize(q_src);
+  EXPECT_EQ(spec(q), "(1X, '[ABCDE" + std::string(72 - code.size(), ' ') +
+                     "FGHIJ]')");
+  EXPECT_EQ(q.back().type, TT::NEWLINE);
+  // the kanban example: 10H takes ABCDE and 5 pad blanks, FGHIJ) is format
+  // text (gfortran: Nonnegative width required)
+  std::string h_src = fmtLabel("100", "FORMAT (10HABCDE") + "     $FGHIJ)\n";
+  auto h = lex.tokenize(h_src);
+  EXPECT_EQ(spec(h), "(10HABCDE     FGHIJ)");
+  // a Hollerith spanning the line end; one ending in the padding
+  std::string hcode = "  100 FORMAT (1X, 56HABCDE";
+  std::string hl_src = hcode + "\n     $FGHIJ, '|')\n";
+  auto hl = lex.tokenize(hl_src);
+  EXPECT_EQ(spec(hl), "(1X, 56HABCDE" + std::string(72 - hcode.size(), ' ') +
+                      "FGHIJ, '|')");
+  std::string hp_src = fmtLabel("1", "FORMAT (1X, 5HAB") + "     $, 'X')\n";
+  auto hp = lex.tokenize(hp_src);
+  EXPECT_EQ(spec(hp), "(1X, 5HAB   , 'X')");
+  EXPECT_EQ(lex_error(lex, fmtLabel("1", "FORMAT (1X, 'AB") +
+                           fmtLine("END")),
+            "line 1: unterminated character constant");
+  EXPECT_EQ(lex_error(lex, fmtLabel("1", "FORMAT (200HAB") + "     $C)\n"),
+            "line 1: invalid Hollerith constant '200HAB'");
+}
+
+// ============================================================
+// Extension: lexer-hex-octal (BOZ constants, ADR-041)
+// ============================================================
+
+TEST_F(LexerTest, BozConstants) {
+  Lexer lex(cfg);
+  std::string src = fmtLine(
+      "DATA I /Z'1F', z\"1f\", O'17', B'101', Z '1F', Z'1 F'/");
+  auto toks = lex.tokenize(src);
+  std::vector<std::string> values;
+  for (const Token& t : toks)
+    if (t.type == TT::BOZ_LITERAL) values.emplace_back(t.value);
+  std::vector<std::string> expect = {
+      "Z'1F'", "z\"1f\"", "O'17'", "B'101'", "Z '1F'", "Z'1 F'"};
+  EXPECT_EQ(values, expect);
+}
+
+TEST_F(LexerTest, BozErrors) {
+  Lexer lex(cfg);
+  EXPECT_EQ(lex_error(lex, fmtLine("DATA I /Z'1G'/")),
+            "line 1: invalid digit 'G' in BOZ constant Z'1G'");
+  EXPECT_EQ(lex_error(lex, fmtLine("DATA I /O'18'/")),
+            "line 1: invalid digit '8' in BOZ constant O'18'");
+  EXPECT_EQ(lex_error(lex, fmtLine("DATA I /B'102'/")),
+            "line 1: invalid digit '2' in BOZ constant B'102'");
+  EXPECT_EQ(lex_error(lex, fmtLine("DATA I /Z''/")),
+            "line 1: BOZ constant Z'' has no digits");
+  // rejected by gfortran -std=legacy
+  EXPECT_EQ(lex_error(lex, fmtLine("DATA I /X'FF'/")),
+            "line 1: hexadecimal constant X'FF' uses the nonstandard X "
+            "instead of Z");
+  EXPECT_EQ(lex_error(lex, fmtLine("DATA I /'1F'X/")),
+            "line 1: BOZ constant '1F'X uses the nonstandard postfix form");
+  EXPECT_EQ(lex_error(lex, fmtLine("DATA I /'17'o/")),
+            "line 1: BOZ constant '17'o uses the nonstandard postfix form");
+}
+
+TEST_F(LexerTest, BozLettersStayNames) {
+  Lexer lex(cfg);
+  std::string src = fmtLine("Z = B(1) + O + X") + fmtLine("CALL B('A')") +
+                    fmtLine("ZZ = 'A'//X") + fmtLine("C = 'AB'//Z");
+  auto toks = lex.tokenize(src);
+  EXPECT_FALSE(hasType(toks, TT::BOZ_LITERAL));
+  EXPECT_EQ(toks[0].type, TT::IDENTIFIER);
+  EXPECT_EQ(toks[2].type, TT::IDENTIFIER);
+  EXPECT_EQ(toks[3].type, TT::LPAREN);
 }

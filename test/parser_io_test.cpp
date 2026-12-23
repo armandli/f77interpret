@@ -692,6 +692,48 @@ TEST_F(ParserIoTest, FormatStatements) {
   EXPECT_EQ(err, "line 3: FORMAT statement without a statement label");
 }
 
+// Quoted and Hollerith text continued on the next line takes the blanks
+// that pad its line to column 72 (gfortran, ADR-039)
+TEST_F(ParserIoTest, FormatTextContinuedAcrossLines) {
+  std::string text = source({"PRINT 100", "PRINT 200"}) +
+      "  100 FORMAT (1X, '[ABCDE\n"
+      "     $FGHIJ]')\n"
+      "  200 FORMAT (1X, 5HAB\n"
+      "     $, I5)\n" + source({"END"});
+  mTree = parse(text);
+  const CmpStmt& b = body(*mTree);
+  const Format* f = as<Format>(b.stmts.at(2));
+  EXPECT_EQ(f->text, "(1X, '[ABCDE" + std::string(47, ' ') + "FGHIJ]')");
+  EXPECT_EQ(format_items_text(f->text, f->items),
+            "1X,'[ABCDE" + std::string(47, ' ') + "FGHIJ]'");
+  f = as<Format>(b.stmts.at(3));
+  EXPECT_EQ(format_items_text(f->text, f->items), "1X,5HAB   ,I5");
+  // 10H takes ABCDE and 5 pad blanks, FGHIJ) is format text; gfortran:
+  // Nonnegative width required in format string
+  EXPECT_EQ(error_of(source({"PRINT 100"}) + "  100 FORMAT (10HABCDE\n"
+                     "     $FGHIJ)\n" + source({"END"})),
+            "line 2: nonnegative width required in the format");
+}
+
+// A character constant continued on the next line has the padded length
+// gfortran gives it; a Hollerith in DATA or CALL takes it as well
+TEST_F(ParserIoTest, ConstantsContinuedAcrossLines) {
+  std::string text = source({"CHARACTER*80 C"}) +
+      "      PRINT *, '[ABC\n"
+      "     $DEF]'\n"
+      "      DATA C /60HABCDE\n"
+      "     $FGHIJ/\n"
+      "      CALL S(10HABC\n"
+      "     $)\n" + source({"END"});
+  mTree = parse(text);
+  const CmpStmt& b = body(*mTree);
+  const auto* print = as<Print>(b.stmts.at(1));
+  ASSERT_EQ(print->items.size(), 1u);
+  EXPECT_EQ(parser_test::expr_type(print->items[0]).size, 60u);
+  EXPECT_EQ(error_of(source({"PRINT *, 'ABC", "END"})),
+            "line 1: unterminated character constant");
+}
+
 TEST_F(ParserIoTest, FormatCannotTerminateDoLoop) {
   expect_errors({
     {{"DO 100 I = 1, 2", "  100 FORMAT (I5)"},

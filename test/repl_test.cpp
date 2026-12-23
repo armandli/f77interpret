@@ -114,6 +114,27 @@ TEST(ReplTest, LexerErrorsAreReported) {
   EXPECT_TRUE(has(r.out, "Var { name=\"Y\", type=REAL }")) << r.out;
 }
 
+// CRLF input: a blank CRLF line ends a block (ADR-040)
+TEST(ReplTest, CrlfInput) {
+  ReplRun r = run("X = 'A'\r\n\r\nY = 1\r\n");
+  EXPECT_EQ(r.err, "");
+  EXPECT_TRUE(has(r.out, "Lit { type=CHARACTER, value=\"'A'\" }")) << r.out;
+  EXPECT_TRUE(has(r.out, "Var { name=\"Y\", type=REAL }")) << r.out;
+  // lexer errors name the input line, 1-based
+  EXPECT_EQ(run("X = 1\n\nY = 'abc\n").err,
+            "error: line 3: unterminated character constant\n");
+}
+
+// a block that fails to lex still counts its lines for later blocks
+TEST(ReplTest, LinesAfterFailedBlocks) {
+  ReplRun r = run("J = 'AB\n\nK = 1 $\n\nINCLUDE 'k.inc'\n\nL = (\n");
+  EXPECT_EQ(r.err,
+            "error: line 1: unterminated character constant\n"
+            "error: line 3: unexpected '$'\n"
+            "error: line 5: INCLUDE is not supported in interactive mode\n"
+            "error: line 7: unexpected end of statement\n");
+}
+
 // INCLUDE is not supported in interactive mode (ADR-038)
 TEST(ReplTest, IncludeIsRejected) {
   ReplRun r = run("X = 1\n\nINCLUDE 'k.inc'\n\nY = 2\n");

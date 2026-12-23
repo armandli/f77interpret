@@ -6,6 +6,7 @@
 #include <cstdlib>
 
 #include <algorithm>
+#include <bit>
 #include <optional>
 #include <string>
 #include <utility>
@@ -62,6 +63,7 @@ void append_runs(s::vector<DataRun>& to, const s::vector<DataRun>& from) {
 // gfortran: a Hollerith value initializes any type; otherwise CHARACTER and
 // LOGICAL only go with themselves.
 bool data_compatible(TY variable, const DataRun& value) {
+  if (value.boz) return variable == TY::INTEGER or variable == TY::UNKNOWN;
   if (value.hollerith or variable == TY::UNKNOWN or value.type == TY::UNKNOWN)
     return true;
   if ((variable == TY::CHARACTER) != (value.type == TY::CHARACTER))
@@ -151,6 +153,10 @@ s::optional<long long> Parser::const_int(
   }
   if (auto* lit = dynamic_cast<const Lit*>(node)) {
     if (lit->type.type != TY::INTEGER) return s::nullopt;
+    // INT(Z'FFFFFFFF') is -1: the low 32 bits (gfortran)
+    if (is_boz(lit))
+      return static_cast<s::int32_t>(
+          static_cast<s::uint32_t>(boz_bits(lit->value)));
     s::size_t n = leading_number(lit->value);
     if (n > INT32_MAX) overflow(default_size(TY::INTEGER));
     return static_cast<long long>(n);
@@ -221,7 +227,7 @@ s::optional<double> Parser::const_real(
 {
   if (auto* lit = dynamic_cast<const Lit*>(node)) {
     if (lit->type.type == TY::INTEGER)
-      return static_cast<double>(leading_number(lit->value));
+      return static_cast<double>(*const_int(lit, at));
     if (lit->type.type != TY::REAL and lit->type.type != TY::DOUBLE)
       return s::nullopt;
     s::string text(lit->value);
@@ -261,6 +267,15 @@ s::optional<double> Parser::const_real(
         not intrinsic_of(c->name, resolve(c->name)))
       return s::nullopt;
     s::string name = SymbolTable::key(c->name);
+    // REAL(Z'3F800000') and DBLE(Z'...') take the constant's bits; with a
+    // KIND argument nothing is folded (the size check above)
+    if (const ASTNode* arg = c->arguments[0]; is_boz(arg)) {
+      unsigned long long bits = boz_bits(static_cast<const Lit*>(arg)->value);
+      if (name == "REAL")
+        return s::bit_cast<float>(static_cast<s::uint32_t>(bits));
+      if (name == "DBLE") return s::bit_cast<double>(bits);
+      return s::nullopt;
+    }
     s::optional<double> x = const_real(c->arguments[0], at);
     if (not x) return s::nullopt;
     double out = 0;
@@ -527,7 +542,7 @@ s::optional<s::vector<DataRun>> Parser::data_runs(
   if (--mDataBudget < 0) return s::nullopt;
   auto single = [](long long n, FunType type) {
     return s::optional<s::vector<DataRun>>(
-        s::vector<DataRun>{DataRun{n, type.type, false}});
+        s::vector<DataRun>{DataRun{n, type.type, false, false}});
   };
   if (auto* v = dynamic_cast<const Var*>(item)) {
     auto sym = mSymbols->find(v->name);
@@ -634,7 +649,7 @@ void Parser::check_data_lists(
       value = rep->value;
     }
     append_runs(vals, {DataRun{count, node_type(value).type,
-                               is_hollerith(value)}});
+                               is_hollerith(value), is_boz(value)}});
   }
   if (not known) return;
   long long nvars = 0;
@@ -662,7 +677,8 @@ void Parser::check_data_lists(
     }
     if (not data_compatible(vars[i].type, vals[j]))
       error(at, "incompatible types in DATA statement: " +
-            s::string(type_keyword(vals[j].type)) + " value for " +
+            s::string(vals[j].boz ? "BOZ" : type_keyword(vals[j].type)) +
+            " value for " +
             type_keyword(vars[i].type) + " variable");
     long long n = s::min(left_var, left_val);
     left_var -= n;

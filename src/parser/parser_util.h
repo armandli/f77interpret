@@ -54,6 +54,31 @@ inline bool is_hollerith(const ASTNode* node) {
          s::isdigit(static_cast<unsigned char>(lit->value.front()));
 }
 
+// A BOZ constant Z'1F', O'17' or B'101' (ADR-041), typed INTEGER.
+inline bool is_boz(const ASTNode* node) {
+  auto* lit = dynamic_cast<const Lit*>(node);
+  return lit != nullptr and lit->type.type == TY::INTEGER and
+         not lit->value.empty() and
+         s::isalpha(static_cast<unsigned char>(lit->value.front()));
+}
+
+// The low 64 bits of a BOZ constant's value; the lexer checked its digits.
+inline unsigned long long boz_bits(s::string_view text) {
+  int shift = 4;
+  char letter = static_cast<char>(s::tolower(text.front()));
+  if (letter == 'b') shift = 1;
+  else if (letter == 'o') shift = 3;
+  unsigned long long bits = 0;
+  for (char c : text.substr(text.find_first_of("'\"") + 1)) {
+    char lc = static_cast<char>(s::tolower(static_cast<unsigned char>(c)));
+    if (s::isdigit(static_cast<unsigned char>(lc)))
+      bits = bits << shift | static_cast<unsigned>(lc - '0');
+    else if (lc >= 'a' and lc <= 'f')
+      bits = bits << shift | static_cast<unsigned>(lc - 'a' + 10);
+  }
+  return bits;
+}
+
 // Value of the leading digit run: a length, or the n of an nH constant;
 // SIZE_MAX when it does not fit, which every caller rejects as too big.
 inline s::size_t leading_number(s::string_view text) {
@@ -111,6 +136,15 @@ inline bool same_name(s::string_view a, s::string_view b) {
     if (d >= 'a' and d <= 'z') d = static_cast<char>(d - 'a' + 'A');
     if (c != d) return false;
   }
+}
+
+// How many leading arguments of intrinsic name may be BOZ constants
+// (gfortran -std=legacy, ADR-041): the value of INT, REAL and DBLE, both
+// parts of CMPLX, never a KIND argument.
+inline s::size_t boz_arguments(s::string_view name) {
+  if (same_name(name, "CMPLX")) return 2;
+  return same_name(name, "INT") or same_name(name, "REAL") or
+         same_name(name, "DBLE") ? 1 : 0;
 }
 
 inline void append(s::vector<ASTNode*>& list, s::unique_ptr<ASTNode> node) {
