@@ -221,6 +221,7 @@ void Parser::parse_do() {
           " must be a scalar variable");
   if (info.param or info.procedure or info.stmt_func)
     error(var_tok, quoted(name) + " is not a variable");
+  check_typed(var_tok, info.type);
   if (not real_or_integer(info.type.type))
     error(var_tok, "DO variable " + quoted(name) + " must be INTEGER, REAL "
           "or DOUBLE PRECISION, not " + type_text(info.type));
@@ -357,6 +358,7 @@ s::unique_ptr<ASTNode> Parser::parse_goto() {
   const Token& var_tok = peek();
   s::string_view name = expect_name("variable name");
   NameInfo info = resolve(name);
+  check_typed(var_tok, info.type);
   TY type = info.type.type;
   if (info.is_array or info.param or info.procedure or info.stmt_func or
       (type != TY::INTEGER and type != TY::UNKNOWN))
@@ -382,6 +384,7 @@ s::unique_ptr<ASTNode> Parser::parse_assign() {
   check_unit_name(var_tok, "be assigned a label");
   note_use(name);
   NameInfo info = resolve(name);
+  check_typed(var_tok, info.type);
   FunType type = info.type;
   if (info.is_array or at(TT::LPAREN) or info.param or info.procedure or
       info.stmt_func or

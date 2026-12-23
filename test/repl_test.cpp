@@ -201,4 +201,40 @@ TEST(ReplTest, FunctionHeaderOnlyInABlockWithEnd) {
             "error: line 2: missing END statement\n");
 }
 
+// An EQUIVALENCE group of an earlier block is checked again when a later
+// block adds the COMMON it conflicts with; the error names the group's line
+// although that block's tokens are gone (they grow and move).
+TEST(ReplTest, EquivalenceCheckedAgainstLaterCommon) {
+  std::string input = "REAL XA, YB\nEQUIVALENCE (XA, YB)\n\n";
+  for (int k = 0; k < 300; ++k)
+    input += "INTEGER V" + std::to_string(k) + "\n";
+  input += "COMMON /B/ XA, YB\n";
+  ReplRun r = run(input);
+  EXPECT_EQ(r.err, "error: line 2: EQUIVALENCE of 'YB' does not match the "
+                   "ordering of COMMON /B/\n");
+}
+
+// A failed type statement does not leave a non-constant length allowed for
+// a later IMPLICIT.
+TEST(ReplTest, FailedLengthDoesNotLeakIntoLaterBlocks) {
+  ReplRun r = run("SUBROUTINE S(N)\nCHARACTER*(N+) T\nEND\n\n"
+                  "SUBROUTINE S2(N)\nIMPLICIT CHARACTER*(N) (C)\nEND\n");
+  EXPECT_EQ(r.err, "error: line 2: unexpected ')'\n"
+                   "error: line 6: CHARACTER length must be a constant "
+                   "INTEGER expression\n");
+}
+
+// A later type or DIMENSION statement changes the sizes the storage check
+// uses, so it reruns after such a block too.
+TEST(ReplTest, StorageRecheckedAfterLaterTypeOrDimension) {
+  const std::string groups = "COMMON /B/ A, B\nREAL Y(3)\n"
+                             "EQUIVALENCE (A, Y(1)), (B, Y(2))\n\n";
+  EXPECT_EQ(run(groups + "DOUBLE PRECISION A\n").err,
+            "error: line 3: EQUIVALENCE of 'B' does not match the ordering "
+            "of COMMON /B/\n");
+  EXPECT_EQ(run(groups + "DIMENSION A(2)\n").err,
+            "error: line 3: EQUIVALENCE of 'B' does not match the ordering "
+            "of COMMON /B/\n");
+}
+
 } // namespace f77i

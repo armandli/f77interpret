@@ -460,7 +460,9 @@ TEST_F(ParserIoTest, ImpliedDoRules) {
     {{"WRITE (6, *) (I, I=1,2,0)"},
      "line 1: step of an implied DO cannot be zero"},
     {{"IMPLICIT NONE", "WRITE (6, *) (1, I=1,2)"},
-     "line 2: implied DO variable 'I' must be INTEGER, REAL or DOUBLE "
+     "line 2: symbol 'I' has no IMPLICIT type"},
+    {{"LOGICAL L", "WRITE (6, *) (1, L=1,2)"},
+     "line 2: implied DO variable 'L' must be INTEGER, REAL or DOUBLE "
      "PRECISION"},
   });
 }

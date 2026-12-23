@@ -672,16 +672,20 @@ struct Indexing : ASTNode {
 };
 
 // One entity of a type statement; sizes holds its Bound nodes, nullptr for
-// a scalar.
+// a scalar. length is the INTEGER expression of a CHARACTER*(expr) length
+// that is not constant (a dummy's or an automatic object's, evaluated on
+// entry to the subprogram; type is then CHARACTER*(*)), else nullptr.
 struct Decl : ASTNode {
   FunType type;
   s::string_view name;
   IndexList* sizes;
+  ASTNode* length = nullptr;
 
   Decl(FunType type, s::string_view name, IndexList* sizes, int label = kInvalidLabel)
     : ASTNode(label), type(type), name(name), sizes(sizes) {}
   ~Decl() override {
     DELETE_IF(sizes);
+    DELETE_IF(length);
   }
 };
 

@@ -32,10 +32,14 @@ struct Expr {
 // current values when known.
 using ConstEnv = s::vector<s::pair<s::string_view, s::optional<long long>>>;
 
-// count consecutive DATA values or variables of one type
+// count consecutive DATA values or variables of one type and kind
 struct DataRun {
   long long count;
-  TY type;
+  // the value of a run of values (r*c or a single c), whose range the
+  // variables' kind is checked against; never merged with another run
+  const ASTNode* value = nullptr;
+  s::size_t size = 0;     // kind of a numeric variable
+  TY type = TY::UNKNOWN;
   bool hollerith = false; // a Hollerith value initializes any type
   bool boz = false;       // a BOZ value initializes only INTEGER (ADR-041)
 };
@@ -72,7 +76,7 @@ protected:
   // In BLOCK DATA, a DATA variable must be in COMMON (BLOCK_DATA_COMMON).
   enum class DK : int {
     BOUND_VAR, ASSUMED_LENGTH, SAVED_BLOCK, ASSIGNED_GOTO, ASSIGNED_FORMAT,
-    BLOCK_DATA_COMMON,
+    BLOCK_DATA_COMMON, LENGTH_VAR, AUTOMATIC,
   };
   // kind of program unit
   enum class UK : int { MAIN, SUBROUTINE, FUNCTION, BLOCK_DATA };
@@ -154,6 +158,13 @@ protected:
     Entry* node;
   };
 
+  // an EQUIVALENCE group and a copy of the '(' opening it: an interactive
+  // session keeps the groups of earlier blocks, not their tokens
+  struct PendingEquivalence {
+    Token at;
+    Equivalence* node;
+  };
+
   // A function reference or CALL that another unit of the file may define.
   struct GlobalRef {
     const Token* at;
@@ -172,7 +183,7 @@ protected:
     s::vector<LabelRef> label_refs;   // checked at END
     // EQUIVALENCE groups, whose items are retyped at END: a later type
     // statement may type their names (gfortran)
-    s::vector<Equivalence*> equivalences;
+    s::vector<PendingEquivalence> equivalences;
     // PARAMETERs typed implicitly, which a later IMPLICIT must not retype
     s::vector<s::string_view> implicit_params;
     uset<s::string> common_blocks;  // SymbolTable keys; "" is blank common
@@ -198,6 +209,10 @@ protected:
     bool implicit_open = true;   // only IMPLICIT, PARAMETER, FORMAT so far
     bool implicit_none = false;
     bool interface = false;      // an INTERFACE body: specifications only
+    // a COMMON, EQUIVALENCE, type or DIMENSION statement since the last
+    // check_storage: an interactive session rechecks storage only after
+    // blocks that may change it
+    bool storage_changed = false;
   };
 
   const Token& tok(s::size_t i) const {
@@ -337,6 +352,13 @@ protected:
   void finish_entries();
   void retype_equivalenced();
   uset<s::string> equivalent_to_common() const;
+  void check_storage();
+  s::optional<long long> storage_size(
+      s::string_view name,
+      const Token& at) const;
+  s::optional<long long> storage_offset(
+      const ASTNode* item,
+      const Token& at) const;
   bool at_unit_header() const;
   void check_unit_name(const Token& name, s::string_view what) const;
   void check_order(const Token& start, StmtKind stmt) const;
@@ -354,6 +376,18 @@ protected:
       mGlobalRefs.push_back(GlobalRef{&name, type, call});
   }
   void check_global_refs(const TransUnit& root) const;
+  // IMPLICIT NONE: a name in an executable statement needs a type
+  // (gfortran: "Symbol 'x' has no IMPLICIT type", "Function 'f' has no
+  // IMPLICIT type")
+  void check_typed(
+      const Token& name,
+      FunType type,
+      bool function = false) const
+  {
+    if (mExecStmt and mUnit.implicit_none and type.type == TY::UNKNOWN)
+      error(name, s::string(function ? "function '" : "symbol '") +
+            s::string(name.value) + "' has no IMPLICIT type");
+  }
   s::unique_ptr<ASTNode> parse_unit();
   s::unique_ptr<ASTNode> parse_program();
   s::unique_ptr<ASTNode> parse_subroutine();
@@ -383,8 +417,11 @@ protected:
   // specification statements (parser_spec.cpp)
   bool parse_specification(CmpStmt& body);
   void parse_type_decl(CmpStmt& body);
-  FunType parse_type_spec();
-  FunType parse_length(TY type);
+  // auto_length: a type statement's CHARACTER*(expr) length may be
+  // non-constant (not in IMPLICIT or a FUNCTION header)
+  FunType parse_type_spec(bool auto_length = false);
+  FunType parse_length(TY type, bool auto_length = false);
+  s::unique_ptr<ASTNode> reparse_length(s::size_t first);
   s::vector<s::unique_ptr<ASTNode>> parse_bounds(
       const Token& name,
       bool common);
@@ -439,6 +476,13 @@ protected:
       const ConstEnv& env,
       const Token& at) const;
   void check_const_division(const ASTNode* node, const Token& at) const;
+  bool zero_complex(const ASTNode* node, const Token& at) const;
+  bool scan_division(const ASTNode* node, const Token& at) const;
+  void check_const_range(
+      const ASTNode* value,
+      FunType target,
+      const Token& at,
+      s::string_view what) const;
   void check_data_bounds(
       const ASTNode* item,
       const ConstEnv& env,
@@ -588,6 +632,11 @@ protected:
       const NameInfo& info,
       s::optional<s::reference_wrapper<const IntrinsicInfo>> intrinsic,
       const s::vector<Expr>& args) const;
+  void check_intrinsic_args(
+      const Token& name,
+      const IntrinsicInfo& in,
+      const s::vector<Expr>& args,
+      s::size_t typed) const;
   FunType kind_result(
       const Token& name,
       const Expr& kind,
@@ -615,14 +664,24 @@ private:
   mutable umap<const Param*, s::optional<s::string>> mParamChars;
   s::string_view mStmtName;
   s::size_t mMatchBase;
+  // parse_expr nesting: the outermost expression of an executable
+  // statement is checked for constant zero divisors (scan_division)
+  s::size_t mExprDepth = 0;
   s::size_t mPos;
   s::size_t mEnd;         // index of the NEWLINE / EOF ending the statement
   // data_runs / check_data_bounds steps left for the current DATA list;
   // when spent, the checks are left to the interpreter
   long long mDataBudget;
+  // first token of the last non-constant CHARACTER*(expr) length that
+  // parse_length accepted, 0 for none: each entity of the type statement
+  // parses its own copy (reparse_length)
+  s::size_t mLengthAt = 0;
   Token mEof;
   int mLabel;             // label of the current statement
   bool mInterface;        // parsing the bodies of an INTERFACE block
+  // parsing an executable statement: names need a type under IMPLICIT
+  // NONE (check_typed)
+  bool mExecStmt = false;
   // the argument being parsed is a bare name (CALL S(F)): a procedure name
   // may stand there without an argument list
   bool mDirectArg;

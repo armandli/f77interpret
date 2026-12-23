@@ -931,7 +931,7 @@ TEST_F(ParserTest, ResultTypes) {
     {"DBLE(I)", TY::DOUBLE},
     {"CMPLX(R, R)", TY::COMPLEX},
     {"CHAR(65)", TY::CHARACTER},
-    {"ICHAR(C)", TY::INTEGER},
+    {"ICHAR(C(1:1))", TY::INTEGER},
     {"LGE(C, C)", TY::LOGICAL},
     {"REAL(I)", TY::REAL},
     {"DINT(D)", TY::DOUBLE},

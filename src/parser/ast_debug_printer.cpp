@@ -747,6 +747,10 @@ s::ostream& ASTPrinter::print_decl(s::ostream& out, const Decl& node, int depth)
     indent(out, depth + 1) << "sizes:\n";
     print_indexlist(out, *node.sizes, depth + 2);
   }
+  if (node.length != nullptr) {
+    indent(out, depth + 1) << "length:\n";
+    print_node(out, node.length, depth + 2);
+  }
   return out;
 }
 

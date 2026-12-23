@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <bit>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -23,6 +25,9 @@ namespace {
 // implied DOs whose counts depend on outer variables are evaluated trip by
 // trip, and past this many steps the checks are left to the interpreter.
 constexpr long long DATA_BUDGET = 20000;
+// steps every pass gets even when the unit-wide total is spent: enough
+// for a DATA list of a few dozen items and simple implied DOs
+constexpr long long MIN_DATA_BUDGET = 64;
 // calls of the corners-only bounds pass: enough for 16 nested implied DOs
 constexpr long long CORNER_BUDGET = 1LL << 16;
 // type runs kept per DATA list; a longer alternation is not type checked
@@ -32,6 +37,24 @@ constexpr s::size_t MAX_DATA_RUNS = 65536;
 // anything else.
 s::size_t integer_kind(FunType type) {
   return type.type == TY::INTEGER ? type.size : default_size(TY::INTEGER);
+}
+
+// const_int folds only INTEGER operations; UNKNOWN ones may still be
+// INTEGER
+bool integer_or_unknown(FunType type) {
+  return type.type == TY::INTEGER or type.type == TY::UNKNOWN;
+}
+
+// The kind a DATA run keeps: INTEGER and REAL values are range checked
+// against it; other types do not split runs by length.
+s::size_t numeric_size(FunType type) {
+  return type.type == TY::INTEGER or type.type == TY::REAL ? type.size : 0;
+}
+
+// v wrapped around into the INTEGER kind of type (two's complement)
+long long wrapped(long long v, FunType type) {
+  return sign_extended(static_cast<unsigned long long>(v),
+                       integer_kind(type));
 }
 
 // "(re, im)" with both parts zero
@@ -48,10 +71,85 @@ bool is_zero_complex(const ASTNode* node) {
   return re == 0 and im == 0;
 }
 
+// REAL intrinsics of constant arguments in double precision; nullopt for a
+// name not folded or a result that is not finite (SQRT(-1.0), LOG(0.0):
+// gfortran reports those, here the interpreter does).
+s::optional<double> fold_real(s::string_view name, s::span<const double> x) {
+  using Unary = double (*)(double);
+  static const umap<s::string_view, Unary> unary = {
+    {"REAL", [](double v) { return v; }}, {"FLOAT", [](double v) { return v; }},
+    {"SNGL", [](double v) { return v; }}, {"DBLE", [](double v) { return v; }},
+    {"ABS", [](double v) { return s::fabs(v); }},
+    {"DABS", [](double v) { return s::fabs(v); }},
+    {"AINT", [](double v) { return s::trunc(v); }},
+    {"DINT", [](double v) { return s::trunc(v); }},
+    {"ANINT", [](double v) { return s::round(v); }},
+    {"DNINT", [](double v) { return s::round(v); }},
+    {"SQRT", [](double v) { return s::sqrt(v); }},
+    {"DSQRT", [](double v) { return s::sqrt(v); }},
+    {"EXP", [](double v) { return s::exp(v); }},
+    {"DEXP", [](double v) { return s::exp(v); }},
+    {"LOG", [](double v) { return s::log(v); }},
+    {"ALOG", [](double v) { return s::log(v); }},
+    {"DLOG", [](double v) { return s::log(v); }},
+    {"LOG10", [](double v) { return s::log10(v); }},
+    {"ALOG10", [](double v) { return s::log10(v); }},
+    {"DLOG10", [](double v) { return s::log10(v); }},
+    {"SIN", [](double v) { return s::sin(v); }},
+    {"DSIN", [](double v) { return s::sin(v); }},
+    {"COS", [](double v) { return s::cos(v); }},
+    {"DCOS", [](double v) { return s::cos(v); }},
+    {"TAN", [](double v) { return s::tan(v); }},
+    {"DTAN", [](double v) { return s::tan(v); }},
+    {"ASIN", [](double v) { return s::asin(v); }},
+    {"DASIN", [](double v) { return s::asin(v); }},
+    {"ACOS", [](double v) { return s::acos(v); }},
+    {"DACOS", [](double v) { return s::acos(v); }},
+    {"ATAN", [](double v) { return s::atan(v); }},
+    {"DATAN", [](double v) { return s::atan(v); }},
+    {"SINH", [](double v) { return s::sinh(v); }},
+    {"DSINH", [](double v) { return s::sinh(v); }},
+    {"COSH", [](double v) { return s::cosh(v); }},
+    {"DCOSH", [](double v) { return s::cosh(v); }},
+    {"TANH", [](double v) { return s::tanh(v); }},
+    {"DTANH", [](double v) { return s::tanh(v); }},
+  };
+  double out = 0;
+  if (x.size() == 1) {
+    auto it = unary.find(name);
+    if (it == unary.end()) return s::nullopt;
+    out = it->second(x[0]);
+  } else if (name.starts_with("MAX") or name.starts_with("AMAX") or
+             name.starts_with("DMAX")) {
+    out = *s::max_element(x.begin(), x.end());
+  } else if (name.starts_with("MIN") or name.starts_with("AMIN") or
+             name.starts_with("DMIN")) {
+    out = *s::min_element(x.begin(), x.end());
+  } else if (x.size() != 2) {
+    return s::nullopt;
+  } else if (name == "ATAN2" or name == "DATAN2" or name == "ATAN") {
+    out = s::atan2(x[0], x[1]);
+  } else if (name == "MOD" or name == "AMOD" or name == "DMOD") {
+    out = s::fmod(x[0], x[1]);
+  } else if (name == "SIGN" or name == "DSIGN") {
+    out = s::copysign(s::fabs(x[0]), x[1]);
+  } else if (name == "DIM" or name == "DDIM") {
+    out = x[0] > x[1] ? x[0] - x[1] : 0;
+  } else if (name == "DPROD") {
+    out = x[0] * x[1];
+  } else {
+    return s::nullopt;
+  }
+  if (not s::isfinite(out)) return s::nullopt;
+  return out;
+}
+
 // Appends from to to, merging runs of the same type.
 void append_runs(s::vector<DataRun>& to, const s::vector<DataRun>& from) {
   for (const DataRun& run : from) {
     if (not to.empty() and to.back().type == run.type and
+        to.back().size == run.size and run.value == nullptr and
+        to.back().value == nullptr and
         to.back().hollerith == run.hollerith and
         not __builtin_add_overflow(to.back().count, run.count,
                                    &to.back().count))
@@ -161,41 +259,53 @@ s::optional<long long> Parser::const_int(
     if (n > INT32_MAX) overflow(default_size(TY::INTEGER));
     return static_cast<long long>(n);
   }
+  // a REAL, DOUBLE, ... operation is not folded here: without the check
+  // INT(REAL(...) + 0.5) nested n deep would fold its argument both here
+  // and in const_real at every level, 2**n times
   if (auto* u = dynamic_cast<const UnaryOp*>(node)) {
+    if (not integer_or_unknown(u->rtype)) return s::nullopt;
     s::optional<long long> x = const_int(u->expr, at, env);
     if (not x or u->op == UOP::NOT) return s::nullopt;
     if (u->op == UOP::POS) return x;
     long long out = 0;
-    if (__builtin_sub_overflow(0LL, *x, &out) or
-        not fits_integer_kind(out, integer_kind(u->rtype)))
-      overflow(integer_kind(u->rtype));
-    return out;
+    __builtin_sub_overflow(0LL, *x, &out);
+    return wrapped(out, u->rtype);
   }
-  if (auto* c = dynamic_cast<const Call*>(node))
+  if (auto* c = dynamic_cast<const Call*>(node)) {
+    if (not integer_or_unknown(c->rtype)) return s::nullopt;
     return fold_intrinsic(*c, at, env);
+  }
   auto* b = dynamic_cast<const BinaryOp*>(node);
-  if (b == nullptr) return s::nullopt;
+  if (b == nullptr or not integer_or_unknown(b->rtype)) return s::nullopt;
   s::optional<long long> l = const_int(b->left, at, env);
   s::optional<long long> r = const_int(b->right, at, env);
   if (not l or not r) return s::nullopt;
+  // + - * / wrap around in the operation's kind, as in gfortran
+  // -std=legacy (PARAMETER (I = 2147483647 + 1) is -2147483648) and at run
+  // time; the builtins leave the result modulo 2**64, whose low bits are
+  // the wrapped value
   long long out = 0;
   bool overflowed = false;
   switch (b->op) {
   case BOP::ADD:
-    overflowed = __builtin_add_overflow(*l, *r, &out);
+    __builtin_add_overflow(*l, *r, &out);
+    return wrapped(out, b->rtype);
 
-  break; case BOP::SUB:
-    overflowed = __builtin_sub_overflow(*l, *r, &out);
+  case BOP::SUB:
+    __builtin_sub_overflow(*l, *r, &out);
+    return wrapped(out, b->rtype);
 
-  break; case BOP::MUL:
-    overflowed = __builtin_mul_overflow(*l, *r, &out);
+  case BOP::MUL:
+    __builtin_mul_overflow(*l, *r, &out);
+    return wrapped(out, b->rtype);
 
-  break; case BOP::DIV:
+  case BOP::DIV:
     if (*r == 0) error(at, "division by zero in a constant expression");
-    overflowed = *l == INT64_MIN and *r == -1;
-    out = overflowed ? 0 : *l / *r;
+    out = *l == INT64_MIN and *r == -1 ? INT64_MIN : *l / *r;
+    return wrapped(out, b->rtype);
 
-  break; case BOP::POW:
+  // gfortran: "Result of exponentiation exceeds the range of INTEGER(4)"
+  case BOP::POW:
     if (*l == 0 or *l == 1) {
       if (*l == 0 and *r < 0)
         error(at, "division by zero in a constant expression");
@@ -254,40 +364,55 @@ s::optional<double> Parser::const_real(
     if (param.int_value) return static_cast<double>(*param.int_value);
     return param.real_value;
   }
-  // INTEGER intrinsics fold through const_int; REAL, FLOAT, SNGL, DBLE and
-  // ABS of a constant fold here. Elementary functions (SIN, ...) are not
-  // folded: gfortran's results may differ in the last bit.
+  // INTEGER intrinsics fold through const_int, REAL ones of constant
+  // REAL or INTEGER arguments here (fold_real): conversions, ABS, MOD,
+  // SIGN, DIM, MAX, MIN, AINT, ANINT and the elementary functions, computed
+  // in double precision and rounded to the result's kind. MPFR, which
+  // gfortran uses, may differ in the last bit of an elementary function;
+  // a zero (SIN(0.0), LOG(1.0)) is exact either way.
   if (auto* c = dynamic_cast<const Call*>(node)) {
     if (c->rtype.type == TY::INTEGER) {
       s::optional<long long> n = const_int(node, at);
       if (not n) return s::nullopt;
       return static_cast<double>(*n);
     }
-    if (c->arguments.size() != 1 or
+    if (c->arguments.empty() or
+        (c->rtype.type != TY::REAL and c->rtype.type != TY::DOUBLE) or
         not intrinsic_of(c->name, resolve(c->name)))
       return s::nullopt;
     s::string name = SymbolTable::key(c->name);
-    // REAL(Z'3F800000') and DBLE(Z'...') take the constant's bits; with a
-    // KIND argument nothing is folded (the size check above)
+    // REAL(Z'3F800000') and DBLE(Z'...') take the constant's bits
     if (const ASTNode* arg = c->arguments[0]; is_boz(arg)) {
       unsigned long long bits = boz_bits(static_cast<const Lit*>(arg)->value);
+      if (c->arguments.size() != 1) return s::nullopt;
       if (name == "REAL")
         return s::bit_cast<float>(static_cast<s::uint32_t>(bits));
       if (name == "DBLE") return s::bit_cast<double>(bits);
       return s::nullopt;
     }
-    s::optional<double> x = const_real(c->arguments[0], at);
-    if (not x) return s::nullopt;
-    double out = 0;
-    if (name == "REAL" or name == "FLOAT" or name == "SNGL" or
-        name == "DBLE")
-      out = *x;
-    else if (name == "ABS" or name == "DABS")
-      out = s::fabs(*x);
-    else
-      return s::nullopt;
-    if (c->rtype.type == TY::REAL and c->rtype.size == 4)
-      return to_float(out);
+    // a KIND argument already sized rtype (REAL(1, 8) is DOUBLE
+    // PRECISION, REAL(1D39, 4) overflows REAL): fold the arguments before it
+    s::size_t kind = find_intrinsic(name)->get().kind_index;
+    s::size_t count = kind != 0 ? s::min(kind, c->arguments.size())
+                                : c->arguments.size();
+    s::vector<double> x;
+    for (s::size_t k = 0; k < count; ++k) {
+      const ASTNode* arg = c->arguments[k];
+      s::optional<double> v = const_real(arg, at);
+      if (not v) return s::nullopt;
+      x.push_back(*v);
+    }
+    if (x.size() == 2 and x[1] == 0 and
+        (name == "MOD" or name == "AMOD" or name == "DMOD"))
+      error(at, "MOD argument P must not be zero");
+    s::optional<double> out = fold_real(name, x);
+    if (out and c->rtype.type == TY::REAL and c->rtype.size == 4) {
+      // gfortran: "Arithmetic overflow converting REAL(8) to REAL(4)" for
+      // REAL(1.0D300), SNGL(1.0D300)
+      if (s::isinf(to_float(*out)))
+        error(at, "constant expression exceeds the range of REAL");
+      return to_float(*out);
+    }
     return out;
   }
   auto* b = dynamic_cast<const BinaryOp*>(node);
@@ -317,6 +442,16 @@ s::optional<double> Parser::const_real(
     if (*r == 0) error(at, "division by zero in a constant expression");
     out = *l / *r;
 
+  // gfortran: "Arithmetic overflow" for 0.0**(-1); a negative base with a
+  // REAL exponent ("Raising a negative REAL to a REAL power is
+  // prohibited") is left to the interpreter
+  break; case BOP::POW:
+    if (*l == 0 and *r < 0)
+      error(at, "division by zero in a constant expression");
+    if (*l < 0 and node_type(b->right).type != TY::INTEGER)
+      return s::nullopt;
+    out = s::pow(*l, *r);
+
   break; default:
     return s::nullopt;
   }
@@ -335,11 +470,121 @@ void Parser::check_const_division(const ASTNode* node, const Token& at) const {
     s::optional<double> divisor =
         b->op == BOP::DIV ? const_real(b->right, at) : s::nullopt;
     if ((divisor and *divisor == 0) or
-        (b->op == BOP::DIV and is_zero_complex(b->right)))
+        (b->op == BOP::DIV and zero_complex(b->right, at)))
       error(at, "division by zero in a constant expression");
   } else if (auto* c = dynamic_cast<const Call*>(node)) {
     for (const ASTNode* arg : c->arguments)
       check_const_division(arg, at);
+  }
+}
+
+// A COMPLEX constant (0.0, 0.0): a literal, a PARAMETER with that value,
+// a signed one, or CMPLX / DCMPLX of zeros.
+bool Parser::zero_complex(const ASTNode* node, const Token& at) const {
+  while (true) {
+    if (auto* u = dynamic_cast<const UnaryOp*>(node)) {
+      node = u->expr;
+    } else if (auto* v = dynamic_cast<const Var*>(node)) {
+      auto sym = mSymbols->find(v->name);
+      if (not sym or not sym->get().is_param() or
+          sym->get().type.type != TY::COMPLEX)
+        return false;
+      node = sym->get().param->value;
+    } else {
+      break;
+    }
+  }
+  if (auto* c = dynamic_cast<const Call*>(node)) {
+    s::string name = SymbolTable::key(c->name);
+    if ((name != "CMPLX" and name != "DCMPLX") or c->arguments.empty() or
+        c->arguments.size() > 2 or
+        not intrinsic_of(c->name, resolve(c->name)))
+      return false;
+    for (const ASTNode* arg : c->arguments) {
+      s::optional<double> x = const_real(arg, at);
+      if (not x or *x != 0) return false;
+    }
+    return true;
+  }
+  return is_zero_complex(node);
+}
+
+// Division by a constant zero in an executable statement (gfortran:
+// "Division by zero"): only a quotient whose operands are both constant
+// (gfortran accepts Y/0.0); constant powers and intrinsic references are
+// folded, which reports 0.0**(-1) and MOD(1, 0). Returns whether node is a
+// constant expression.
+bool Parser::scan_division(const ASTNode* node, const Token& at) const {
+  if (dynamic_cast<const Lit*>(node) != nullptr) return true;
+  if (auto* v = dynamic_cast<const Var*>(node)) {
+    auto sym = mSymbols->find(v->name);
+    return sym and sym->get().is_param();
+  }
+  if (auto* u = dynamic_cast<const UnaryOp*>(node))
+    return scan_division(u->expr, at);
+  if (auto* b = dynamic_cast<const BinaryOp*>(node)) {
+    bool left = scan_division(b->left, at);
+    bool right = scan_division(b->right, at);
+    if (not left or not right) return false;
+    if (b->op == BOP::DIV) {
+      s::optional<double> divisor = const_real(b->right, at);
+      if ((divisor and *divisor == 0) or zero_complex(b->right, at))
+        error(at, "division by zero in a constant expression");
+    } else if (b->op == BOP::POW) {
+      // 0**(-1), 0.0**(-1)
+      if (b->rtype.type == TY::INTEGER) const_int(node, at);
+      else const_real(node, at);
+    }
+    return true;
+  }
+  if (auto* c = dynamic_cast<const Call*>(node)) {
+    bool constant = intrinsic_of(c->name, resolve(c->name)).has_value();
+    for (const ASTNode* arg : c->arguments)
+      constant = scan_division(arg, at) and constant;
+    if (constant and c->rtype.type == TY::INTEGER) const_int(node, at);
+    else if (constant) const_real(node, at);
+    return constant;
+  }
+  if (auto* e = dynamic_cast<const Indexing*>(node)) {
+    for (const ASTNode* index : e->indexes->indexes)
+      scan_division(index, at);
+  } else if (auto* sub = dynamic_cast<const Substring*>(node)) {
+    scan_division(sub->target, at);
+    if (sub->first != nullptr) scan_division(sub->first, at);
+    if (sub->last != nullptr) scan_division(sub->last, at);
+  }
+  return false;
+}
+
+// A constant value converted to target must fit it, as gfortran checks
+// assignments, DATA values and PARAMETERs: "Arithmetic overflow converting
+// INTEGER(4) to INTEGER(2)", "... REAL(4) to INTEGER(2)", "... REAL(8) to
+// REAL(4)". Hollerith and BOZ values are bit patterns and always fit; a
+// value that does not fold is left to the interpreter.
+void Parser::check_const_range(
+    const ASTNode* value,
+    FunType target,
+    const Token& at,
+    s::string_view what) const
+{
+  if (is_hollerith(value) or is_boz(value)) return;
+  FunType type = node_type(value);
+  s::string range = " exceeds the range of " + type_text(target);
+  if (target.type == TY::INTEGER and type.type == TY::INTEGER) {
+    s::optional<long long> n = const_int(value, at);
+    if (n and not fits_integer_kind(*n, target.size))
+      error(at, s::string(what) + " value " + s::to_string(*n) + range);
+  } else if (target.type == TY::INTEGER and real_or_integer(type.type)) {
+    s::optional<double> r = const_real(value, at);
+    if (r and not truncated(*r, target.size))
+      error(at, s::string(what) + " value" + range);
+  } else if (target.type == TY::REAL and target.size == 4 and
+             (type.type == TY::REAL or type.type == TY::DOUBLE) and
+             type.size > 4) {
+    // a REAL*8 or REAL*16 value past the largest REAL*4
+    s::optional<double> r = const_real(value, at);
+    if (r and s::isfinite(*r) and s::isinf(to_float(*r)))
+      error(at, s::string(what) + " value" + range);
   }
 }
 
@@ -387,8 +632,11 @@ s::optional<long long> Parser::fold_intrinsic(
       error(at, "constant expression exceeds the range of INTEGER*" +
             s::to_string(kind));
     };
-    if (s::optional<long long> n = const_int(args[0], at, env)) {
-      if (not fits_integer_kind(*n, kind)) overflow();
+    // one of the two folds, by the argument's type: trying both would
+    // double the work at every nesting level
+    if (integer_or_unknown(node_type(args[0]))) {
+      s::optional<long long> n = const_int(args[0], at, env);
+      if (n and not fits_integer_kind(*n, kind)) overflow();
       return n;
     }
     s::optional<double> r = const_real(args[0], at);
@@ -410,15 +658,30 @@ s::optional<long long> Parser::fold_intrinsic(
     return *s::max_element(values.begin(), values.end());
   if (name == "MIN" or name == "MIN0")
     return *s::min_element(values.begin(), values.end());
+  // gfortran: "Result of IABS overflows its kind", "Result of DIM
+  // overflows its kind"; SIGN wraps around like the operators
+  s::size_t kind = integer_kind(call.rtype);
+  auto fitting = [&](long long v) {
+    if (not fits_integer_kind(v, kind))
+      error(at, "constant expression exceeds the range of INTEGER*" +
+            s::to_string(kind));
+    return v;
+  };
+  long long minus_a = 0;
+  __builtin_sub_overflow(0LL, a, &minus_a);
+  long long abs_a = a < 0 ? minus_a : a;
   if (values.size() == 1 and (name == "ABS" or name == "IABS"))
-    return s::abs(a);
+    return fitting(abs_a);
   if (values.size() != 2) return s::nullopt;
   if (name == "MOD") {
     if (b == 0) error(at, "MOD argument P must not be zero");
     return b == -1 ? 0 : a % b;
   }
-  if (name == "SIGN" or name == "ISIGN") return b >= 0 ? s::abs(a) : -s::abs(a);
-  if (name == "DIM" or name == "IDIM") return a > b ? a - b : 0;
+  if (name == "SIGN" or name == "ISIGN")
+    return wrapped(b >= 0 ? abs_a : -abs_a, call.rtype);
+  long long diff = 0;
+  __builtin_sub_overflow(a, b, &diff);
+  if (name == "DIM" or name == "IDIM") return a > b ? fitting(diff) : 0;
   return s::nullopt;
 }
 
@@ -556,7 +819,8 @@ s::optional<s::vector<DataRun>> Parser::data_runs(
   if (--mDataBudget < 0) return s::nullopt;
   auto single = [](long long n, FunType type) {
     return s::optional<s::vector<DataRun>>(
-        s::vector<DataRun>{DataRun{n, type.type, false, false}});
+        s::vector<DataRun>{DataRun{n, nullptr, numeric_size(type),
+                                   type.type}});
   };
   if (auto* v = dynamic_cast<const Var*>(item)) {
     auto sym = mSymbols->find(v->name);
@@ -628,12 +892,16 @@ void Parser::check_data_lists(
 {
   for (const s::unique_ptr<ASTNode>& v : variables)
     check_data_item(v.get(), {}, at);
-  // a pass gets its own budget, capped by what the unit has left
+  // a pass gets its own budget, capped by what the unit has left but never
+  // below MIN_DATA_BUDGET, so small DATA lists are still checked once the
+  // unit's steps are spent
   auto pass = [&](long long budget, auto&& run) {
-    long long given = s::min(budget, mUnit.data_steps);
+    long long given = s::min(budget, s::max(mUnit.data_steps,
+                                            MIN_DATA_BUDGET));
     mDataBudget = given;
     run();
-    mUnit.data_steps -= given - s::max(mDataBudget, 0LL);
+    mUnit.data_steps = s::max(
+        0LL, mUnit.data_steps - (given - s::max(mDataBudget, 0LL)));
   };
   // corners first, per item, so a full pass that spends its budget in the
   // first outer trips still leaves every last trip checked
@@ -662,7 +930,8 @@ void Parser::check_data_lists(
       count = n.value_or(0);
       value = rep->value;
     }
-    append_runs(vals, {DataRun{count, node_type(value).type,
+    FunType type = node_type(value);
+    append_runs(vals, {DataRun{count, value, numeric_size(type), type.type,
                                is_hollerith(value), is_boz(value)}});
   }
   if (not known) return;
@@ -694,6 +963,10 @@ void Parser::check_data_lists(
             s::string(vals[j].boz ? "BOZ" : type_keyword(vals[j].type)) +
             " value for " +
             type_keyword(vars[i].type) + " variable");
+    // gfortran: "Arithmetic overflow converting INTEGER(4) to INTEGER(2)"
+    if (vals[j].value != nullptr and vars[i].type != TY::UNKNOWN)
+      check_const_range(vals[j].value, FunType(vars[i].type, vars[i].size),
+                        at, "DATA");
     long long n = s::min(left_var, left_val);
     left_var -= n;
     left_val -= n;

@@ -509,6 +509,7 @@ classDiagram
             +FunType type
             +string_view name
             +IndexList* sizes
+            +ASTNode* length
             +Decl(type FunType, name string_view, sizes IndexList*, label int)
             +~Decl() override
         }
@@ -596,6 +597,8 @@ classDiagram
         }
         class DataRun {
             +long long count
+            +const ASTNode* value
+            +size_t size
             +TY type
             +bool hollerith
             +bool boz
@@ -603,7 +606,7 @@ classDiagram
         class DK {
             <<enumeration>>
             BOUND_VAR ASSUMED_LENGTH SAVED_BLOCK ASSIGNED_GOTO ASSIGNED_FORMAT
-            BLOCK_DATA_COMMON
+            BLOCK_DATA_COMMON LENGTH_VAR AUTOMATIC
         }
         class LR {
             <<enumeration>>
@@ -663,6 +666,10 @@ classDiagram
             +const Token* at
             +Entry* node
         }
+        class PendingEquivalence {
+            +Token at
+            +Equivalence* node
+        }
         class Deferred {
             +const Token* at
             +string_view name
@@ -674,7 +681,7 @@ classDiagram
             +vector~PendingEntry~ entries
             +vector~Block~ blocks
             +vector~LabelRef~ label_refs
-            +vector~Equivalence*~ equivalences
+            +vector~PendingEquivalence~ equivalences
             +vector~string_view~ implicit_params
             +uset~string~ common_blocks
             +uset~string~ entry_names
@@ -694,6 +701,7 @@ classDiagram
             +bool implicit_open
             +bool implicit_none
             +bool interface
+            +bool storage_changed
         }
         class typing_h {
             <<free functions>>
@@ -707,6 +715,9 @@ classDiagram
             +sized_type(type TY, len size_t) optional~FunType~
             +real_of_size(size size_t) FunType
             +find_intrinsic(name string_view) optional~reference_wrapper~const IntrinsicInfo~~
+            +is_gnu_intrinsic(name string_view) bool
+            +intrinsic_accepts(info IntrinsicInfo, type FunType) bool
+            +intrinsic_domain_text(info IntrinsicInfo) string
             +same_type_args(info IntrinsicInfo, args span~const FunType~) bool
             +intrinsic_result(info IntrinsicInfo, args span~const FunType~) FunType
         }
@@ -721,6 +732,9 @@ classDiagram
             +uint8_t min_args
             +uint8_t max_args
             +uint8_t kind_index
+            +uint8_t arg_size
+            +uint8_t checked
+            +bool same_kind
         }
         class parser_util_h {
             <<free functions>>
@@ -763,9 +777,12 @@ classDiagram
             -size_t mPos
             -size_t mEnd
             -Token mEof
+            -size_t mExprDepth
             -long long mDataBudget
+            -size_t mLengthAt
             -int mLabel
             -bool mInterface
+            -bool mExecStmt
             -bool mDirectArg
             +Parser(tokens const vector~Token~&, map const SourceMap*)
             +Parser(tokens vector~Token~&&, map const SourceMap*) deleted
@@ -811,6 +828,9 @@ classDiagram
             #finish_entries() void
             #retype_equivalenced() void
             #equivalent_to_common() uset~string~
+            #check_storage() void
+            #storage_size(name string_view, at Token) optional~long long~
+            #storage_offset(item ASTNode*, at Token) optional~long long~
             #at_unit_header() bool
             #check_unit_name(name Token, what string_view) void
             #check_order(start Token) void
@@ -818,6 +838,7 @@ classDiagram
             #note_call(name Token) void
             #add_global_ref(name Token, type FunType, call bool) void
             #check_global_refs(root TransUnit) void
+            #check_typed(name Token, type FunType, function bool) void
             #parse_unit() unique_ptr~ASTNode~
             #parse_program() unique_ptr~ASTNode~
             #parse_subroutine() unique_ptr~ASTNode~
@@ -841,8 +862,9 @@ classDiagram
             #parse_stmt_func(name string_view, type FunType) unique_ptr~ASTNode~
             #parse_specification(body CmpStmt) bool
             #parse_type_decl(body CmpStmt) void
-            #parse_type_spec() FunType
-            #parse_length(type TY) FunType
+            #parse_type_spec(auto_length bool) FunType
+            #parse_length(type TY, auto_length bool) FunType
+            #reparse_length(first size_t) unique_ptr~ASTNode~
             #parse_bounds(name Token, common bool) vector~unique_ptr~ASTNode~~
             #check_bound(bound ASTNode*, name Token, common bool) void
             #set_dims(name Token, dims vector~ASTNode*~) void
@@ -872,6 +894,9 @@ classDiagram
             #check_data_item(item ASTNode*, active ConstEnv, at Token) void
             #check_data_element(element Indexing, env ConstEnv, at Token) void
             #check_const_division(node ASTNode*, at Token) void
+            #zero_complex(node ASTNode*, at Token) bool
+            #scan_division(node ASTNode*, at Token) bool
+            #check_const_range(value ASTNode*, target FunType, at Token, what string_view) void
             #check_data_bounds(item ASTNode*, env ConstEnv, at Token, corners bool) void
             #data_runs(item ASTNode*, env ConstEnv, at Token) optional~vector~DataRun~~
             #check_data_lists(variables vector~unique_ptr~ASTNode~~, values vector~unique_ptr~ASTNode~~, at Token) void
@@ -940,6 +965,7 @@ classDiagram
             #parse_arg_list(alt_returns bool, boz size_t) vector~Expr~
             #check_stmt_func_args(name Token, args vector~Expr~) void
             #call_type(name Token, info NameInfo, intrinsic optional~reference_wrapper~const IntrinsicInfo~~, args vector~Expr~) FunType
+            #check_intrinsic_args(name Token, in IntrinsicInfo, args vector~Expr~, typed size_t) void
             #kind_result(name Token, kind Expr, type TY, result FunType) FunType
         }
         class ASTPrinter {
@@ -999,6 +1025,8 @@ classDiagram
     Parser --> IOK : I/O statement kind
     Construct --> CmpStmt : appends to (non-owning)
     PendingEntry ..> Entry : non-owning
+    UnitState --> PendingEquivalence : storage checks at END
+    PendingEquivalence ..> Equivalence : non-owning
     Parser --> ConstEnv : implied-DO scope
     Parser --> DataRun : checks DATA lists
     Deferred --> DK : kind
@@ -1136,6 +1164,7 @@ classDiagram
     Decl --|> ASTNode : extends
     Decl --> FunType : type
     Decl --> IndexList : sizes (of Bound)
+    Decl --> ASTNode : length (non-constant CHARACTER length)
     FunType --> TY : uses
     FunType --> fun_type_h : size from default_size
     FunType --> VT : uses
