@@ -2,18 +2,23 @@
 #define F77INTERPRET_LEXER_LEXER_H
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 #include <alias.h>
 #include <config.h>
+#include <source_map.h>
 #include <token.h>
 
 namespace f77i {
 
 struct Lexer {
-  explicit Lexer(const Config& conf) : mConf(conf) {}
+  // map, when given, names included files in error messages
+  explicit Lexer(const Config& conf, const SourceMap* map = nullptr)
+      : mConf(conf), mMap(map) {}
   s::vector<Token> tokenize(s::string_view source_code, int start_lno = 0);
+  s::optional<s::string> include_name(s::string_view line) const;
   int count_lines(s::string_view source_code) const;
   int count_logical_lines(s::string_view source_code) const;
   void append_eof(s::vector<Token>& tokens) const;
@@ -40,9 +45,18 @@ protected:
       s::string_view code, s::size_t i) const;
   TT parseDotToken(
       s::size_t& out_end, s::string_view code, s::size_t i) const;
+  // still 0-based in the main file (lexer-line-numbers)
+  s::string where(int lno) const {
+    return mMap != nullptr ? mMap->where(lno, 0)
+                           : "line " + s::to_string(lno);
+  }
+  s::string line_msg(int lno, const s::string& msg) const {
+    return where(lno) + ": " + msg;
+  }
 
 private:
-  Config mConf;
+  Config           mConf;
+  const SourceMap* mMap;
 };
 
 } // namespace f77i

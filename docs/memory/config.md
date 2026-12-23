@@ -18,3 +18,9 @@ or any authentication tokens.
 | Build dir | `build/` | Makefile `BUILD_DIR` |
 | `F77I_BUILD_TESTS` | ON | CMake option |
 | `F77I_WARNINGS_AS_ERRORS` | OFF | CMake option |
+
+## Command line
+
+| Key | Value | Notes |
+|-----|-------|-------|
+| `-I`, `--include-path` | directory, repeatable | INCLUDE search after the main file's directory, in the given order (ADR-038); `Config::include_paths` |

@@ -114,6 +114,14 @@ TEST(ReplTest, LexerErrorsAreReported) {
   EXPECT_TRUE(has(r.out, "Var { name=\"Y\", type=REAL }")) << r.out;
 }
 
+// INCLUDE is not supported in interactive mode (ADR-038)
+TEST(ReplTest, IncludeIsRejected) {
+  ReplRun r = run("X = 1\n\nINCLUDE 'k.inc'\n\nY = 2\n");
+  EXPECT_EQ(r.err, "error: line 3: INCLUDE is not supported in interactive "
+            "mode\n");
+  EXPECT_TRUE(has(r.out, "Var { name=\"Y\", type=REAL }")) << r.out;
+}
+
 TEST(ReplTest, ParseBlockReturnsTheNewStatements) {
   Config config;
   InteractiveSourceFile isf(config);

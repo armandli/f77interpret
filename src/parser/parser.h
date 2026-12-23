@@ -15,6 +15,7 @@
 #include <alias.h>
 #include <ast.h>
 #include <exception.h>
+#include <source_map.h>
 #include <symbol_table.h>
 #include <token.h>
 #include <typing.h>
@@ -40,13 +41,15 @@ struct DataRun {
 
 // Recursive-descent parser over the lexer's token vector. A statement is the
 // token run up to the next NEWLINE. The first error throws
-// syntax_error("line N: ...") with N the 1-based physical line; there is no
-// recovery. The returned tree holds string_views into the token values, so
-// the source buffer the tokens point into must outlive it.
+// syntax_error("line N: ...") with N the 1-based physical line, or
+// "path line N: ..." for a line the SourceMap places in an included file;
+// there is no recovery. The returned tree holds string_views into the
+// token values, so the source buffer the tokens point into must outlive it.
 struct Parser {
-  explicit Parser(const s::vector<Token>& tokens);
+  explicit Parser(const s::vector<Token>& tokens,
+                  const SourceMap* map = nullptr);
   // the parser keeps a reference to the tokens: a temporary would dangle
-  explicit Parser(s::vector<Token>&&) = delete;
+  explicit Parser(s::vector<Token>&&, const SourceMap* = nullptr) = delete;
 
   s::unique_ptr<TransUnit> parse();
 
@@ -241,9 +244,13 @@ protected:
     }
     return false;
   }
+  // "line N" for the 1-based physical line N, or where an include put it
+  s::string where(int line) const {
+    return mMap != nullptr ? mMap->where(line - 1)
+                           : "line " + s::to_string(line);
+  }
   [[noreturn]] void error(const Token& t, s::string_view msg) const {
-    throw syntax_error(
-        "line " + s::to_string(t.lno + 1) + ": " + s::string(msg));
+    throw syntax_error(where(t.lno + 1) + ": " + s::string(msg));
   }
   [[noreturn]] void unexpected(const Token& t) const {
     if (t.type == TT::NEWLINE) error(t, "unexpected end of statement");
@@ -282,10 +289,9 @@ protected:
     auto [it, inserted] = mUnit.labels.try_emplace(
         label, LabelDef{line, block, shared, kind});
     if (not inserted)
-      throw syntax_error("line " + s::to_string(line) + ": duplicate "
-                         "statement label " + s::to_string(label) +
-                         " (first at line " +
-                         s::to_string(it->second.line) + ")");
+      throw syntax_error(where(line) + ": duplicate statement label " +
+                         s::to_string(label) + " (first at " +
+                         where(it->second.line) + ")");
   }
   // a unit header's label is in the unit but not a branch target
   void define_header_label(int label, int line) {
@@ -471,7 +477,7 @@ protected:
   s::string describe(const Construct& c) const {
     const char* what = c.kind == CK::IF ? "the IF block"
                      : c.kind == CK::DO ? "the DO loop" : "the DO WHILE loop";
-    return s::string(what) + " at line " + s::to_string(c.at->lno + 1);
+    return s::string(what) + " at " + where(c.at->lno + 1);
   }
   void check_unclosed(const Token& end) const;
   Expr parse_condition();
@@ -568,6 +574,7 @@ protected:
 
 private:
   const s::vector<Token>& mTokens;
+  const SourceMap* mMap;  // nullptr: no included lines
   SymbolTable* mSymbols;  // table of the unit being parsed
   UnitState mUnit;
   // interactive session: its main program, its other units and the state

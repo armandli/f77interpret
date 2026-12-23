@@ -18,7 +18,7 @@ target_link_libraries(f77interpret_test PRIVATE
 add_executable(parser_test parser_test.cpp parser_spec_test.cpp
     parser_control_test.cpp parser_io_test.cpp format_test.cpp
     parser_label_test.cpp parser_order_test.cpp resource_test.cpp
-    repl_test.cpp)
+    repl_test.cpp include_test.cpp)
 target_include_directories(parser_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(parser_test PRIVATE
     GTest::gtest_main
@@ -27,6 +27,7 @@ target_link_libraries(parser_test PRIVATE
 )
 target_compile_definitions(parser_test PRIVATE
     F77I_RESOURCE_DIR="${CMAKE_SOURCE_DIR}/resource"
+    F77I_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
 include(GoogleTest)
@@ -46,6 +47,19 @@ add_test(NAME cli_debug_parser_error_message
     COMMAND f77interpret --debug-parser ${CMAKE_SOURCE_DIR}/resource/invalid_6.f)
 set_tests_properties(cli_debug_parser_error_message PROPERTIES
     PASS_REGULAR_EXPRESSION "invalid_6\\.f: error: line 4: unexpected '\\)'")
+
+# INCLUDE through -I: test/include_host.f includes resource/interface_1.f
+add_test(NAME cli_debug_parser_include_path
+    COMMAND f77interpret --debug-parser -I ${CMAKE_SOURCE_DIR}/resource
+        ${CMAKE_CURRENT_SOURCE_DIR}/include_host.f)
+set_tests_properties(cli_debug_parser_include_path PROPERTIES
+    PASS_REGULAR_EXPRESSION "Interface \\{ name=\"doc\" \\}")
+add_test(NAME cli_debug_parser_include_missing
+    COMMAND f77interpret --debug-parser
+        ${CMAKE_CURRENT_SOURCE_DIR}/include_host.f)
+set_tests_properties(cli_debug_parser_include_missing PROPERTIES
+    PASS_REGULAR_EXPRESSION
+    "include_host\\.f: error: line 4: cannot open included file 'interface_1\\.f'")
 
 # REPL with --debug-parser: a script piped in; each block's AST on stdout, a
 # block's error on stderr without ending the session.

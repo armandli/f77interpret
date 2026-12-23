@@ -101,8 +101,9 @@ Expr make_binary(BOP op, Expr left, Expr right, FunType type) {
 
 } // namespace
 
-Parser::Parser(const s::vector<Token>& tokens)
+Parser::Parser(const s::vector<Token>& tokens, const SourceMap* map)
   : mTokens(tokens),
+    mMap(map),
     mSymbols(nullptr),
     mUnit(),
     mSession(),
@@ -526,21 +527,21 @@ void Parser::check_labels() const {
 
 void Parser::check_label_ref(const LabelRef& ref, const LabelDef& def) const {
   s::string what = label_ref_name(ref.kind) + s::to_string(ref.label);
-  s::string where = " at line " + s::to_string(def.line);
+  s::string at = " at " + where(def.line);
   if (ref.kind == LR::FMT) {
     if (def.kind != LK::FORMAT)
-      error(*ref.at, what + " names " + label_kind_name(def.kind) + where +
+      error(*ref.at, what + " names " + label_kind_name(def.kind) + at +
             ", not a FORMAT statement");
     return;
   }
   if (ref.kind == LR::ASSIGN) {
     if (def.kind != LK::FORMAT and def.kind != LK::TARGET)
-      error(*ref.at, what + " names " + label_kind_name(def.kind) + where +
+      error(*ref.at, what + " names " + label_kind_name(def.kind) + at +
             ", which is neither a branch target nor a FORMAT statement");
     return;
   }
   if (def.kind != LK::TARGET)
-    error(*ref.at, what + " names " + label_kind_name(def.kind) + where +
+    error(*ref.at, what + " names " + label_kind_name(def.kind) + at +
           ", which is not a branch target");
   if (contains(def.block, ref.block) or contains(def.shared, ref.block))
     return;
@@ -549,8 +550,8 @@ void Parser::check_label_ref(const LabelRef& ref, const LabelDef& def) const {
   while (not contains(mUnit.blocks[entered].parent, ref.block))
     entered = mUnit.blocks[entered].parent;
   const Block& b = mUnit.blocks[entered];
-  error(*ref.at, "branch to " + what + where + " jumps into the " +
-        s::string(b.what) + " at line " + s::to_string(b.line) +
+  error(*ref.at, "branch to " + what + at + " jumps into the " +
+        s::string(b.what) + " at " + where(b.line) +
         " from outside it");
 }
 

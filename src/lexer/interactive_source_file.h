@@ -18,6 +18,9 @@ struct InteractiveSourceFile : SourceBase {
   int lineCount() const { return mNextLno; }
   const s::string& content() const override;
 
+protected:
+  void reject_include(s::string_view text) const;
+
 private:
   s::deque<s::string> mLines;
   int                 mNextLno = 0;

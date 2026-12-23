@@ -39,7 +39,13 @@ Outputs: `build/bin/f77interpret`, `build/bin/f77interpret_test`, `build/compile
 ./build/bin/f77interpret --debug-parser file.f # print the file's AST
 ./build/bin/f77interpret --debug-parser        # REPL that parses each block
 ./build/bin/f77interpret --debug-tokenizer     # REPL that prints tokens
+./build/bin/f77interpret -I inc -I lib file.f   # INCLUDE search paths
 ```
+
+An `INCLUDE 'name'` line is replaced by the lines of the named file, looked
+up in the main file's directory and then in each `-I` (`--include-path`)
+directory in order, as gfortran does. Errors in included lines name the
+file and its line (`inc/x.inc line 3: ...`). The REPL rejects `INCLUDE`.
 
 In the REPL a blank line ends a block. With `--debug-parser` each block is
 parsed as more statements of one session main program (or, when it starts

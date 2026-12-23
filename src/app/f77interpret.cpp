@@ -77,20 +77,20 @@ int main(int argc, char* argv[]) {
       return 1;
     }
     check.close();
-    if (config.debug_parser) {
-      try {
-        f77i::SourceFile sf(config.source_file, config);
-        f77i::Parser parser(sf.tokens());
+    try {
+      // splices INCLUDE files, searched with config.include_paths
+      f77i::SourceFile sf(config.source_file, config);
+      if (config.debug_parser) {
+        f77i::Parser parser(sf.tokens(), &sf.source_map());
         s::unique_ptr<f77i::TransUnit> tree = parser.parse();
         f77i::ASTPrinter().print(s::cout, tree.get());
         return 0;
-      } catch (const s::exception& e) {
-        s::cerr << config.source_file << ": error: " << e.what() << "\n";
-        return 1;
       }
+      // TODO: pass sf and config to interpreter
+    } catch (const s::exception& e) {
+      s::cerr << config.source_file << ": error: " << e.what() << "\n";
+      return 1;
     }
-    f77i::SourceFile sf(config.source_file, config);
-    // TODO: pass sf and config to interpreter
   }
 
   // Interactive mode

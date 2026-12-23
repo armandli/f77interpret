@@ -46,8 +46,10 @@ classDiagram
         }
         class Lexer {
             -Config mConf
-            +Lexer(conf Config)
+            -const SourceMap* mMap
+            +Lexer(conf Config, map const SourceMap*)
             +tokenize(source_code string, start_lno int) vector~Token~
+            +include_name(line string_view) optional~string~
             +count_lines(source_code string) int
             +count_logical_lines(source_code string) int
             +append_eof(tokens vector~Token~) void
@@ -59,6 +61,18 @@ classDiagram
             #tryParseComplexLiteral(code string, i size_t) size_t
             #tryParseSignedNumber(code string, i size_t) size_t
             #parseDotToken(out_end size_t, code string, i size_t) TT
+            #where(lno int) string
+            #line_msg(lno int, msg string) string
+        }
+        class LineOrigin {
+            +uint32_t file
+            +uint32_t line
+        }
+        class SourceMap {
+            +vector~string~ files
+            +vector~LineOrigin~ lines
+            +where(lno int, main_base int) string
+            +where(origin LineOrigin, main_base int) string
         }
         class SourceBase {
             <<abstract>>
@@ -71,11 +85,15 @@ classDiagram
         class SourceFile {
             -path mPath
             -string mContent
+            -SourceMap mMap
             +SourceFile(path path, conf Config)
             +SourceFile(other SourceFile)
             +filename() path
             +content() string
+            +source_map() const SourceMap&
             -tokenize()
+            -splice(file path, index uint32_t, open vector~path~) void
+            -find_include(name string) path
         }
         class TY {
             <<enumeration>>
@@ -672,6 +690,7 @@ classDiagram
         }
         class Parser {
             -vector~Token~& mTokens
+            -const SourceMap* mMap
             -SymbolTable* mSymbols
             -UnitState mUnit
             -unique_ptr~Prog~ mSession
@@ -690,8 +709,8 @@ classDiagram
             -int mLabel
             -bool mInterface
             -bool mDirectArg
-            +Parser(tokens const vector~Token~&)
-            +Parser(tokens vector~Token~&&) deleted
+            +Parser(tokens const vector~Token~&, map const SourceMap*)
+            +Parser(tokens vector~Token~&&, map const SourceMap*) deleted
             +parse() unique_ptr~TransUnit~
             +parse_block(first size_t) vector~const ASTNode*~
             +session() const Prog*
@@ -704,6 +723,7 @@ classDiagram
             #matching_paren(lparen size_t) size_t
             #group_has_colon(lparen size_t) bool
             #has_top_level(type TT, from size_t) bool
+            #where(line int) string
             #error(t Token, msg string_view) void
             #unexpected(t Token) void
             #unsupported(t Token) void
@@ -874,6 +894,7 @@ classDiagram
             +append(text string)
             +lineCount() int
             +content() string
+            -reject_include(text string_view) void
         }
     }
     class main {
@@ -948,6 +969,11 @@ classDiagram
     SourceBase --> Token : owns
     SourceFile --|> SourceBase : extends
     SourceFile --> Lexer : uses
+    SourceFile --> SourceMap : owns (INCLUDE splicing)
+    SourceMap --> LineOrigin : lines
+    Lexer ..> SourceMap : names included files
+    Parser ..> SourceMap : names included files
+    main --> SourceFile : reads (-I include paths)
     InteractiveSourceFile --|> SourceBase : extends
     InteractiveSourceFile --> Lexer : uses
     CmpStmt --|> ASTNode : extends

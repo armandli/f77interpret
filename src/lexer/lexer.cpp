@@ -155,10 +155,6 @@ bool is_word(s::string_view value, s::string_view word) {
                   });
 }
 
-s::string line_msg(int lno, const s::string& msg) {
-  return "line " + s::to_string(lno) + ": " + msg;
-}
-
 // A '(' opens a complex constant only where an expression operand may
 // start; after an identifier, keyword, label or at statement start it is a
 // plain LPAREN (function call, array element, I/O control list, ...).
@@ -707,6 +703,38 @@ bool Lexer::isContinuationLine(s::string_view line) const {
   return ch != ' ' and ch != '0';
 }
 
+// A file name after INCLUDE (ADR-038): the line, cut at SCMaxCol unless
+// it is in tab format, is INCLUDE 'name' or INCLUDE "name" with blanks
+// anywhere outside the name and an optional '!' comment after it, as in
+// gfortran, which neither takes a label nor doubles quotes in the name.
+s::optional<s::string> Lexer::include_name(s::string_view line) const {
+  if (isCommentLine(line)) return s::nullopt;
+  if (label_tab_pos(line) == s::string_view::npos)
+    line = line.substr(0, s::min(line.size(),
+        byteOffsetOfCol(line, mConf.SCMaxCol + 1, mConf.codepoint)));
+  s::size_t i = 0;
+  auto blanks = [&]() {
+    while (i < line.size() and (line[i] == ' ' or line[i] == '\t')) ++i;
+  };
+  for (char c : s::string_view("include")) {
+    blanks();
+    if (i == line.size() or
+        s::tolower(static_cast<unsigned char>(line[i])) != c)
+      return s::nullopt;
+    ++i;
+  }
+  blanks();
+  if (i == line.size() or (line[i] != '\'' and line[i] != '"'))
+    return s::nullopt;
+  s::size_t close = line.find(line[i], i + 1);
+  if (close == s::string_view::npos) return s::nullopt;
+  s::string name(line.substr(i + 1, close - i - 1));
+  i = close + 1;
+  blanks();
+  if (i < line.size() and line[i] != '!') return s::nullopt;
+  return name;
+}
+
 void Lexer::append_eof(s::vector<Token>& tokens) const {
   int lno = tokens.empty() ? 0 : tokens.back().lno;
   int llno = tokens.empty() ? 0 : tokens.back().llno;
@@ -817,7 +845,7 @@ s::vector<Token> Lexer::tokenize(s::string_view source_code, int start_lno) {
         }
         if (has_content) {
           throw oob_error(
-              "line " + s::to_string(lno) +
+              where(lno) +
               " exceeds maximum column " + s::to_string(max_col + 1));
         }
       }
