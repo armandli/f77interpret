@@ -42,6 +42,10 @@ Outputs: `build/bin/f77interpret`, `build/bin/f77interpret_test`, `build/compile
 ./build/bin/f77interpret -I inc -I lib file.f   # INCLUDE search paths
 ```
 
+Executing a program is not implemented yet: a file given without
+`--debug-parser` is parsed, syntax errors are reported, and the run ends with
+exit code 1. The REPL starts only when no file is given.
+
 An `INCLUDE 'name'` line is replaced by the lines of the named file, looked
 up in the main file's directory and then in each `-I` (`--include-path`)
 directory in order, as gfortran does. Errors in included lines name the

@@ -70,7 +70,13 @@ int main(int argc, char* argv[]) {
     config.debug_parser = true;
   }
 
+  // A file is never followed by the REPL: without --debug-parser the file
+  // is parsed and the run ends, so stdin is never read (ADR-044).
   if (not config.source_file.empty()) {
+    if (config.debug_tokenizer) {
+      s::cerr << "error: --debug-tokenizer works in REPL mode only\n";
+      return 1;
+    }
     s::ifstream check(config.source_file);
     if (not check.is_open()) {
       s::cerr << "error: cannot open file '" << config.source_file << "'\n";
@@ -80,13 +86,17 @@ int main(int argc, char* argv[]) {
     try {
       // splices INCLUDE files, searched with config.include_paths
       f77i::SourceFile sf(config.source_file, config);
+      f77i::Parser parser(sf.tokens(), &sf.source_map());
+      s::unique_ptr<f77i::TransUnit> tree = parser.parse();
       if (config.debug_parser) {
-        f77i::Parser parser(sf.tokens(), &sf.source_map());
-        s::unique_ptr<f77i::TransUnit> tree = parser.parse();
         f77i::ASTPrinter().print(s::cout, tree.get());
         return 0;
       }
-      // TODO: pass sf and config to interpreter
+      // TODO: pass tree and config to the interpreter
+      s::cerr << config.source_file
+        << ": error: executing a program is not implemented yet"
+        << " (use --debug-parser to print its AST)\n";
+      return 1;
     } catch (const s::exception& e) {
       s::cerr << config.source_file << ": error: " << e.what() << "\n";
       return 1;

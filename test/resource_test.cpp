@@ -38,7 +38,8 @@ const std::map<std::string, Expected>& expectations() {
     {"expression_6.f", {nullptr, "valid"}},
     // FIB calls itself without RECURSIVE (gfortran: "Unclassifiable
     // statement", FIB is the result variable there); see the
-    // fix-resource-fib kanban item
+    // fix-resource-fib kanban item: kept invalid by decision (F77 has no
+    // recursion), not fixed
     {"fib_fun.f", {"line 11: 'FIB' cannot be called recursively from its "
                    "own unit (RECURSIVE is not supported)", "recursion"}},
     // continuation lines starting with '.' join "b" and "c" to "a"; blanks
