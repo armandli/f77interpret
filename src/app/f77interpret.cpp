@@ -1,6 +1,7 @@
 #include <iostream>
 #include <fstream>
-#include <boost/program_options.hpp>
+#include <map>
+#include <CLI/CLI.hpp>
 #include <alias.h>
 #include <config.h>
 #include <source_file.h>
@@ -8,67 +9,34 @@
 #include <ast_debug_printer.h>
 #include <parser.h>
 
-namespace po = boost::program_options;
-
 int main(int argc, char* argv[]) {
-  po::options_description desc("Usage: f77interpret [options] [file]");
-  desc.add_options()
-    ("help,h", "show help message")
-    ("include-path,I",
-      po::value<s::vector<s::string>>()->composing(),
+  CLI::App app{"FORTRAN 77 interpreter", "f77interpret"};
+  // options write straight into config, which outlives parse()
+  f77i::Config config;
+  s::string codepoint = "ASCII";
+  const s::map<s::string, f77i::Codepoint> CODEPOINTS{
+    {"ASCII", f77i::Codepoint::ASCII},
+    {"UTF8", f77i::Codepoint::UTF8},
+    {"CODEPAGE", f77i::Codepoint::CODEPAGE},
+  };
+
+  // one path per -I, so "-I inc file.f" leaves file.f as the source file
+  app.add_option("-I,--include-path", config.include_paths,
       "include search path (may be specified multiple times)")
-    ("file", po::value<s::string>(), "FORTRAN 77 source file to interpret")
-    ("codepoint",
-      po::value<s::string>()->default_value("ASCII"),
+    ->allow_extra_args(false);
+  app.add_option("file,--file", config.source_file,
+      "FORTRAN 77 source file to interpret (none: interactive REPL)");
+  app.add_option("--codepoint", codepoint,
       "character encoding: ASCII (default), UTF8, CODEPAGE")
-    ("debug-tokenizer", "tokenize input and print tokens (REPL mode only)")
-    ("debug-parser",
+    ->check(CLI::IsMember(CODEPOINTS))
+    ->option_text("ASCII|UTF8|CODEPAGE");
+  app.add_flag("--debug-tokenizer", config.debug_tokenizer,
+      "tokenize input and print tokens (REPL mode only)");
+  app.add_flag("--debug-parser", config.debug_parser,
       "parse the file, or each REPL block, and print the AST");
 
-  po::positional_options_description pos;
-  pos.add("file", 1);
-
-  po::variables_map vm;
-  po::store(
-    po::command_line_parser(argc, argv)
-      .options(desc)
-      .positional(pos)
-      .run(),
-    vm);
-  po::notify(vm);
-
-  if (vm.count("help")) {
-    s::cout << desc << "\n";
-    return 0;
-  }
-
-  f77i::Config config;
-  if (vm.count("include-path")) {
-    config.include_paths = vm["include-path"].as<s::vector<s::string>>();
-  }
-  if (vm.count("file")) {
-    config.source_file = vm["file"].as<s::string>();
-  }
-  {
-    s::string cp = vm["codepoint"].as<s::string>();
-    if (cp == "UTF8") {
-      config.codepoint = f77i::Codepoint::UTF8;
-    } else if (cp == "CODEPAGE") {
-      config.codepoint = f77i::Codepoint::CODEPAGE;
-    } else if (cp == "ASCII") {
-      config.codepoint = f77i::Codepoint::ASCII;
-    } else {
-      s::cerr << "error: unknown codepoint '" << cp
-        << "' (valid: ASCII, UTF8, CODEPAGE)\n";
-      return 1;
-    }
-  }
-  if (vm.count("debug-tokenizer")) {
-    config.debug_tokenizer = true;
-  }
-  if (vm.count("debug-parser")) {
-    config.debug_parser = true;
-  }
+  CLI11_PARSE(app, argc, argv);
+  config.codepoint = CODEPOINTS.at(codepoint);
 
   // A file is never followed by the REPL: without --debug-parser the file
   // is parsed and the run ends, so stdin is never read (ADR-044).

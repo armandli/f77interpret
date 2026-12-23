@@ -956,7 +956,7 @@ classDiagram
         +run_repl(in istream, out ostream, err ostream, config Config) int
     }
     main --> Config : creates
-    main --> Parser : uses (--debug-parser)
+    main --> Parser : uses (file mode, CLI11 argv)
     main --> ASTPrinter : uses (--debug-parser)
     main --> repl_h : interactive mode
     repl_h --> InteractiveSourceFile : appends blocks

@@ -19,10 +19,14 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 option(F77I_BUILD_TESTS "Build unit tests" ON)
 option(F77I_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
-if(POLICY CMP0167)
-  cmake_policy(SET CMP0167 NEW)
-endif()
-find_package(Boost 1.70 REQUIRED COMPONENTS program_options)
+# CLI11: header-only command-line parser, pinned release (ADR-003)
+include(FetchContent)
+FetchContent_Declare(cli11
+  GIT_REPOSITORY https://github.com/CLIUtils/CLI11.git
+  GIT_TAG        v2.7.2
+  GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(cli11)
 
 # Compiler warnings applied to project targets only (not third-party deps).
 add_library(f77i_warnings INTERFACE)
