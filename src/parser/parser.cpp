@@ -99,6 +99,27 @@ Expr make_binary(BOP op, Expr left, Expr right, FunType type) {
   return Expr{s::move(node), type};
 }
 
+// gfortran names a Hollerith constant HOLLERITH, not CHARACTER*n
+s::string operand_text(const Expr& operand) {
+  return is_hollerith(operand.node.get()) ? "HOLLERITH"
+                                          : type_text(operand.type);
+}
+
+// An UNKNOWN operand was reported already or is left to the interpreter.
+bool non_logical(const Expr& operand) {
+  return operand.type.type != TY::LOGICAL and
+         operand.type.type != TY::UNKNOWN;
+}
+
+const char* logical_name(BOP op) {
+  switch (op) {
+  case BOP::AND:  return ".AND.";
+  case BOP::OR:   return ".OR.";
+  case BOP::EQV:  return ".EQV.";
+  default:        return ".NEQV.";
+  }
+}
+
 } // namespace
 
 Parser::Parser(const s::vector<Token>& tokens, const SourceMap* map)
@@ -1193,10 +1214,11 @@ s::unique_ptr<ASTNode> Parser::parse_stmt_func(
 Expr Parser::parse_expr() {
   Expr left = parse_or();
   while (at(TT::EQV) or at(TT::NEQV)) {
+    const Token& op_tok = peek();
     BOP op = at(TT::EQV) ? BOP::EQV : BOP::NEQV;
     ++mPos;
     Expr right = parse_or();
-    FunType type = logical_type(left.type, right.type);
+    FunType type = logical_operands(op_tok, op, left, right);
     left = make_binary(op, s::move(left), s::move(right), type);
   }
   return left;
@@ -1204,9 +1226,11 @@ Expr Parser::parse_expr() {
 
 Expr Parser::parse_or() {
   Expr left = parse_and();
-  while (accept(TT::OR)) {
+  while (at(TT::OR)) {
+    const Token& op_tok = peek();
+    ++mPos;
     Expr right = parse_and();
-    FunType type = logical_type(left.type, right.type);
+    FunType type = logical_operands(op_tok, BOP::OR, left, right);
     left = make_binary(BOP::OR, s::move(left), s::move(right), type);
   }
   return left;
@@ -1214,21 +1238,44 @@ Expr Parser::parse_or() {
 
 Expr Parser::parse_and() {
   Expr left = parse_not();
-  while (accept(TT::AND)) {
+  while (at(TT::AND)) {
+    const Token& op_tok = peek();
+    ++mPos;
     Expr right = parse_not();
-    FunType type = logical_type(left.type, right.type);
+    FunType type = logical_operands(op_tok, BOP::AND, left, right);
     left = make_binary(BOP::AND, s::move(left), s::move(right), type);
   }
   return left;
 }
 
 // .NOT. does not repeat (F77 l-factor; gfortran rejects .NOT. .NOT. A); it
-// keeps its operand's kind.
+// keeps its operand's kind. gfortran: "Operand of .not. operator at (1) is
+// INTEGER(4)".
 Expr Parser::parse_not() {
-  if (not accept(TT::NOT)) return parse_relational();
+  if (not at(TT::NOT)) return parse_relational();
+  const Token& op_tok = peek();
+  ++mPos;
   Expr operand = parse_relational();
+  if (non_logical(operand))
+    error(op_tok, "operand of logical operator '.NOT.' is " +
+          operand_text(operand));
   FunType type = logical_type(operand.type, operand.type);
   return make_unary(UOP::NOT, s::move(operand), type);
+}
+
+// ANSI X3.9-1978 6.4: both operands are LOGICAL; gfortran: "Operands of
+// logical operator '.and.' at (1) are INTEGER(4)/INTEGER(4)".
+FunType Parser::logical_operands(
+    const Token& op_tok,
+    BOP op,
+    const Expr& left,
+    const Expr& right) const
+{
+  if (non_logical(left) or non_logical(right))
+    error(op_tok, s::string("operands of logical operator '") +
+          logical_name(op) + "' are " + operand_text(left) + "/" +
+          operand_text(right));
+  return logical_type(left.type, right.type);
 }
 
 // Relational operators do not associate: A .LT. B .LT. C is an error.

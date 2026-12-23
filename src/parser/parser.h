@@ -553,6 +553,11 @@ protected:
   Expr parse_or();
   Expr parse_and();
   Expr parse_not();
+  FunType logical_operands(
+      const Token& op_tok,
+      BOP op,
+      const Expr& left,
+      const Expr& right) const;
   Expr parse_relational();
   Expr parse_concat();
   Expr parse_additive();

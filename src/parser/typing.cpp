@@ -141,13 +141,11 @@ FunType arith_type(FunType left, FunType right) {
 }
 
 // Two LOGICALs keep the larger kind (LOGICAL*1 .AND. LOGICAL*8 is
-// LOGICAL*8); two INTEGERs are the g77 bitwise extension.
+// LOGICAL*8); any other operand leaves the result UNKNOWN.
 FunType logical_type(FunType left, FunType right) {
-  if (left.type == TY::INTEGER and right.type == TY::INTEGER)
-    return FunType(TY::INTEGER, s::max(left.size, right.size));
   if (left.type == TY::LOGICAL and right.type == TY::LOGICAL)
     return FunType(TY::LOGICAL, s::max(left.size, right.size));
-  return FunType(TY::LOGICAL);
+  return FunType(TY::UNKNOWN);
 }
 
 FunType concat_type(FunType left, FunType right) {

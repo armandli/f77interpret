@@ -306,7 +306,6 @@ TEST_F(ParserTest, ArithmeticKeepsKinds) {
     {"I2 + J2", TY::INTEGER, 2},
     {"I2 + I", TY::INTEGER, 4},
     {"I8 + R", TY::REAL, 4},
-    {"I2 .AND. I8", TY::INTEGER, 8},
     {"-I2", TY::INTEGER, 2},
     {".NOT. L1", TY::LOGICAL, 1},
     {"L1 .AND. L8", TY::LOGICAL, 8},
@@ -499,14 +498,15 @@ TEST_F(ParserTest, PrecedenceTable) {
     {"L .EQV. M .OR. N", "(eqv L (or M N))"},
     {"L .NEQV. M .EQV. N", "(eqv (neqv L M) N)"},
     {"A .GE. B .OR. C .NE. D", "(or (ge A B) (ne C D))"},
-    {"A .AND. B + C .OR. D", "(or (and A (+ B C)) D)"},
+    {"L .AND. B + C .GT. D .OR. M", "(or (and L (gt (+ B C) D)) M)"},
     {"A + B // C", "(// (+ A B) C)"},
     {"A // B - C", "(// A (- B C))"},
     {"A ** -B * C", "(* (** A (neg B)) C)"},
     {"A * -B + C", "(+ (* A (neg B)) C)"},
   };
   for (const Case& c : cases)
-    EXPECT_EQ(sexpr(parse_expr(c.expr)), c.tree) << c.expr;
+    EXPECT_EQ(sexpr(parse_expr(c.expr, {"LOGICAL L, M, N"})), c.tree)
+        << c.expr;
 }
 
 TEST_F(ParserTest, NotOperandCannotStartWithNot) {
@@ -523,6 +523,92 @@ TEST_F(ParserTest, RelationalOperatorsDoNotAssociate) {
             "line 1: relational operators do not associate; use parentheses");
   EXPECT_EQ(sexpr(parse_expr("(A .LT. B) .EQV. (B .LT. C)")),
             "(eqv (lt A B) (lt B C))");
+}
+
+// ANSI X3.9-1978 6.4; messages follow gfortran -std=legacy, which rejects
+// the g77 bitwise INTEGER form (only -fdec accepts it).
+TEST_F(ParserTest, LogicalOperatorsRequireLogicalOperands) {
+  struct Case { const char* decl; const char* stmt; const char* error; };
+  const Case cases[] = {
+    {"INTEGER I, J", "L = I .AND. J",
+     "line 3: operands of logical operator '.AND.' are INTEGER/INTEGER"},
+    {"INTEGER I", "L = I .OR. L",
+     "line 3: operands of logical operator '.OR.' are INTEGER/LOGICAL"},
+    {"INTEGER I", "L = L .EQV. I",
+     "line 3: operands of logical operator '.EQV.' are LOGICAL/INTEGER"},
+    {"DOUBLE PRECISION D", "L = D .NEQV. (1.0, 2.0)",
+     "line 3: operands of logical operator '.NEQV.' are "
+     "DOUBLE PRECISION/COMPLEX"},
+    {"CHARACTER*4 C", "L = C .EQV. 'AB'",
+     "line 3: operands of logical operator '.EQV.' are "
+     "CHARACTER*4/CHARACTER*2"},
+    {"LOGICAL M", "L = 1H1 .NEQV. M",
+     "line 3: operands of logical operator '.NEQV.' are HOLLERITH/LOGICAL"},
+    // implicit REAL
+    {"LOGICAL M", "L = X .AND. M",
+     "line 3: operands of logical operator '.AND.' are REAL/LOGICAL"},
+    {"INTEGER*2 I2", "L = .NOT. I2",
+     "line 3: operand of logical operator '.NOT.' is INTEGER*2"},
+    {"INTEGER I", "L = .NOT. (I + 1)",
+     "line 3: operand of logical operator '.NOT.' is INTEGER"},
+    {"LOGICAL F", "L = F(1) .AND. G(2)",
+     "line 3: operands of logical operator '.AND.' are LOGICAL/REAL"},
+    {"INTEGER G", "L = L .AND. G(2)",
+     "line 3: operands of logical operator '.AND.' are LOGICAL/INTEGER"},
+  };
+  for (const Case& c : cases)
+    EXPECT_EQ(error_of(source({"LOGICAL L", c.decl, c.stmt, "END"})),
+              c.error) << c.stmt;
+}
+
+TEST_F(ParserTest, LogicalOperandsCheckedInEveryContext) {
+  const std::string and_int =
+      "operands of logical operator '.AND.' are INTEGER/INTEGER";
+  // PARAMETER, statement function, DATA implied DO, I/O list, IF condition
+  EXPECT_EQ(error_of(source({"INTEGER K", "PARAMETER (K = 3 .AND. 5)",
+                             "END"})),
+            "line 2: " + and_int);
+  EXPECT_EQ(error_of(source({"LOGICAL SF", "SF(I) = I .AND. 1", "END"})),
+            "line 2: " + and_int);
+  EXPECT_EQ(error_of(source({"LOGICAL L(3)",
+                             "DATA (L(I), I = 1, 3 .AND. 1) /3*.TRUE./",
+                             "END"})),
+            "line 2: " + and_int);
+  EXPECT_EQ(error_of(source({"LOGICAL L", "PRINT *, 1 .AND. L", "END"})),
+            "line 2: operands of logical operator '.AND.' are "
+            "INTEGER/LOGICAL");
+  EXPECT_EQ(error_of(source({"LOGICAL L", "IF (L .AND. 1) STOP", "END"})),
+            "line 2: operands of logical operator '.AND.' are "
+            "LOGICAL/INTEGER");
+  // the error names the operator's line in a continued statement
+  EXPECT_EQ(error_of(source({"INTEGER I, J", "LOGICAL L", "L = I"}) +
+                     "     + .AND. J\n      END\n"),
+            "line 4: " + and_int);
+}
+
+TEST_F(ParserTest, LogicalOperandsStillValid) {
+  const std::initializer_list<std::string> decls = {
+    "INTEGER I, J", "LOGICAL*1 L1", "LOGICAL*8 L8", "LOGICAL L, F",
+  };
+  struct Case { const char* expr; TY type; std::size_t size; };
+  const Case cases[] = {
+    {"L1 .AND. L8", TY::LOGICAL, 8},
+    {"I .LT. J .AND. J .GT. 0", TY::LOGICAL, 4},
+    {".NOT. I .EQ. J", TY::LOGICAL, 4},
+    {"F(1) .OR. L1", TY::LOGICAL, 4},
+    {"(I .LT. J) .NEQV. L", TY::LOGICAL, 4},
+    // an UNKNOWN operand (LOGICAL + INTEGER) is not reported again
+    {"(L + I) .AND. L", TY::UNKNOWN, 0},
+    {".NOT. (L + I)", TY::UNKNOWN, 0},
+  };
+  for (const Case& c : cases) {
+    FunType t = expr_type(parse_expr(c.expr, decls));
+    EXPECT_EQ(t.type, c.type) << c.expr;
+    if (c.type != TY::UNKNOWN) EXPECT_EQ(t.size, c.size) << c.expr;
+  }
+  EXPECT_EQ(error_of(source({"LOGICAL M", "PARAMETER (M = .TRUE. .AND. "
+                             ".NOT. .FALSE.)", "END"})),
+            "");
 }
 
 TEST_F(ParserTest, Literals) {
@@ -561,7 +647,6 @@ TEST_F(ParserTest, ResultTypes) {
     {"-I", TY::INTEGER},
     {"I .LT. R", TY::LOGICAL},
     {"L .AND. L", TY::LOGICAL},
-    {"I .AND. J", TY::INTEGER},
     {".NOT. L", TY::LOGICAL},
     {"C // C", TY::CHARACTER},
     {"C(1:2)", TY::CHARACTER},

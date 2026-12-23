@@ -865,6 +865,7 @@ classDiagram
             #parse_or() Expr
             #parse_and() Expr
             #parse_not() Expr
+            #logical_operands(op_tok Token, op BOP, left Expr, right Expr) FunType
             #parse_relational() Expr
             #parse_concat() Expr
             #parse_additive() Expr
