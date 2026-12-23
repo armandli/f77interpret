@@ -68,6 +68,26 @@ set_tests_properties(cli_debug_parser_include_missing PROPERTIES
     PASS_REGULAR_EXPRESSION
     "include_host\\.f: error: line 4: cannot open included file 'interface_1\\.f'")
 
+# A file without --debug-parser is parsed and the run ends with exit code 1;
+# it never falls through to the REPL. stdin is a pipe that stays open (the
+# hang this guards against: a FIFO opened read-write), and TIMEOUT fails the test if stdin is read.
+add_test(NAME cli_file_no_repl
+    COMMAND sh -c "f=$(mktemp -u) && mkfifo $f && exec 3<>$f && $<TARGET_FILE:f77interpret> ${CMAKE_SOURCE_DIR}/resource/subroutine_2.f < $f 2>&1; echo exit=$?; rm -f $f")
+set_tests_properties(cli_file_no_repl PROPERTIES TIMEOUT 10
+    PASS_REGULAR_EXPRESSION
+    "subroutine_2\\.f: error: executing a program is not implemented yet.*exit=1")
+# without --debug-parser a syntax error is still reported
+add_test(NAME cli_file_syntax_error
+    COMMAND sh -c "f=$(mktemp -u) && mkfifo $f && exec 3<>$f && $<TARGET_FILE:f77interpret> ${CMAKE_SOURCE_DIR}/resource/invalid_6.f < $f 2>&1; echo exit=$?; rm -f $f")
+set_tests_properties(cli_file_syntax_error PROPERTIES TIMEOUT 10
+    PASS_REGULAR_EXPRESSION
+    "invalid_6\\.f: error: line 4: unexpected '\\)'.*exit=1")
+add_test(NAME cli_file_debug_tokenizer_rejected
+    COMMAND sh -c "f=$(mktemp -u) && mkfifo $f && exec 3<>$f && $<TARGET_FILE:f77interpret> --debug-tokenizer ${CMAKE_SOURCE_DIR}/resource/subroutine_2.f < $f 2>&1; echo exit=$?; rm -f $f")
+set_tests_properties(cli_file_debug_tokenizer_rejected PROPERTIES TIMEOUT 10
+    PASS_REGULAR_EXPRESSION
+    "error: --debug-tokenizer works in REPL mode only.*exit=1")
+
 # REPL with --debug-parser: a script piped in; each block's AST on stdout, a
 # block's error on stderr without ending the session.
 add_test(NAME cli_repl_debug_parser
