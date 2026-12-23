@@ -28,6 +28,20 @@ struct OpenLiteral {
   bool      format = false;  // inside a FORMAT specification
 };
 
+// The code field of the statement being read with its blanks removed, as
+// F77 3.1.6 makes them insignificant (ADR-043): text holds the code, a
+// blank standing for the next of lits (character, Hollerith and BOZ
+// constants and FORMAT_SPEC text, kept as written); lnos holds the
+// physical line of each character of text.
+struct Squeezed {
+  s::string        text;
+  s::vector<Token> lits;
+  s::vector<int>   lnos;
+  s::size_t        placed = 0;        // lits with their blank in text
+  int              llno = 0;
+  bool             unit_start = true; // a typed FUNCTION header may follow
+};
+
 struct Lexer {
   // map, when given, names included files in error messages
   explicit Lexer(const Config& conf, const SourceMap* map = nullptr)
@@ -46,12 +60,44 @@ protected:
   bool isCommentLine(s::string_view line) const;
   bool isContinuationLine(s::string_view line) const;
   s::size_t label_tab_pos(s::string_view line) const;
-  s::size_t tokenizeCode(
-      s::vector<Token>& tokens,
+  s::size_t squeeze(
+      Squeezed& st, s::string_view code, int lno, OpenLiteral& open);
+  s::size_t start_hollerith(
+      Squeezed& st,
       s::string_view code,
-      int lno,
-      int llno,
+      s::size_t h,
+      s::size_t digits,
       OpenLiteral& open);
+  void flush(s::vector<Token>& tokens, Squeezed& st);
+  void scan(
+      s::vector<Token>& tokens,
+      const Squeezed& st,
+      s::string_view text,
+      s::size_t from,
+      bool int_only) const;
+  void split_statement(
+      s::vector<Token>& tokens,
+      s::size_t first,
+      const Squeezed& st,
+      s::string_view text) const;
+  void split_type(
+      s::vector<Token>& tokens,
+      s::size_t first,
+      const Squeezed& st,
+      s::string_view text) const;
+  void split(
+      s::vector<Token>& tokens,
+      s::size_t at,
+      s::size_t length,
+      TT type,
+      const Squeezed& st,
+      s::string_view text,
+      bool int_only = false) const;
+  void rescan(
+      s::vector<Token>& tokens,
+      s::size_t at,
+      const Squeezed& st,
+      s::string_view text) const;
   int tokenize_format_spec(
       s::vector<Token>& tokens,
       s::string_view code,

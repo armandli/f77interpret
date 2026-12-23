@@ -91,9 +91,12 @@ TEST_F(ParserOrderTest, SpecificationAfterExecutableThrows) {
     {{"PROGRAM P", "X = 1", "INTERFACE", "SUBROUTINE S(A)", "END SUBROUTINE",
       "END INTERFACE"},
      "line 3: INTERFACE statement cannot follow executable statements"},
-    // a header inside a unit keeps its own message
-    {{"X = 1", "REAL FUNCTION F(X)"},
+    // a header inside a unit keeps its own message; a typed one there
+    // declares an array FUNCTIONF, as in gfortran (ADR-043)
+    {{"X = 1", "FUNCTION F(X)"},
      "line 2: FUNCTION statement inside a program unit (missing END?)"},
+    {{"X = 1", "REAL FUNCTION F(X)"},
+     "line 2: type statement cannot follow executable statements"},
   });
 }
 

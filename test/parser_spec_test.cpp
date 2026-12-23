@@ -677,7 +677,7 @@ TEST_F(ParserSpecTest, DataValueForms) {
   ASSERT_EQ(data.size(), 7u);
   EXPECT_EQ(list(data[0]->values), "N*1.0");
   EXPECT_EQ(list(data[1]->values), "(neg 1.0)");
-  EXPECT_EQ(list(data[2]->values), "(1.0, -2.0)");
+  EXPECT_EQ(list(data[2]->values), "(1.0,-2.0)");
   EXPECT_EQ(list(data[3]->values), "4HABCD");
   EXPECT_EQ(list(data[4]->variables), "T{1:2}");
   EXPECT_EQ(list(data[5]->values), "1.0 (pos 2.0)");
@@ -883,6 +883,25 @@ TEST_F(ParserSpecTest, BozConstants) {
     {{"PARAMETER (N = INT(Z'10'))", "INTEGER A(N)", "DATA A /15*0/"},
      "line 3: DATA statement has more variables than values"},
   });
+}
+
+// INT of a BOZ value folds only with the default KIND 4; with KIND 8 the
+// value is not cut to the low 32 bits but left unfolded, since INTEGER*8
+// results are not typed (ADR-041; gfortran: "DATA statement has
+// more variables than values" for the last case)
+TEST_F(ParserSpecTest, BozIntWithKind) {
+  EXPECT_EQ(error_of(source({"INTEGER A(INT(Z'100000002', 4))",
+                             "DATA A /2*0/", "END"})), "");
+  // other arguments fold whatever the KIND (gfortran accepts these)
+  EXPECT_EQ(error_of(source({"PARAMETER (N = INT(3, 8))",
+                             "INTEGER A(N), B(INT(3.5, 8))",
+                             "DATA A(1) /1/, B /3*0/", "END"})), "");
+  EXPECT_EQ(error_of(source({"INTEGER A(INT(Z'100000001', 8) - 1)",
+                             "END"})), "");
+  EXPECT_EQ(error_of(source({"INTEGER A(INT(Z'100000001', 8))",
+                             "DATA A /1/", "END"})),
+            "line 2: array 'A' with non-constant bounds cannot appear in "
+            "DATA");
 }
 
 TEST_F(ParserSpecTest, BozConstantErrors) {

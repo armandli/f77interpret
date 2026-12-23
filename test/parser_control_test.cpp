@@ -147,7 +147,7 @@ TEST_F(ParserControlTest, BlockIfErrors) {
     {{"LOGICAL L", "IF (L) THEN", "ELSE X", "END IF"},
      "line 3: unexpected 'X'"},
     {{"LOGICAL L", "IF (L) THEN", "END IF X"}, "line 3: unexpected 'X'"},
-    {{"IF L THEN", "END IF"}, "line 1: expected '(', found 'L'"},
+    {{"IF L THEN", "END IF"}, "line 1: expected '(', found 'LTHEN'"},
   });
 }
 
@@ -189,7 +189,7 @@ TEST_F(ParserControlTest, LogicalIfForbiddenConsequents) {
     {{"LOGICAL L", "IF (L) END"},
      "line 2: 'END' statement not allowed in a logical IF"},
     {{"LOGICAL L", "IF (L) THEN", "IF (L) END IF", "END IF"},
-     "line 3: 'END IF' statement not allowed in a logical IF"},
+     "line 3: 'ENDIF' statement not allowed in a logical IF"},
     {{"LOGICAL L", "IF (L) THEN", "IF (L) ELSE", "END IF"},
      "line 3: 'ELSE' statement not allowed in a logical IF"},
     {{"LOGICAL L", "IF (L) INTEGER K"},
@@ -320,7 +320,9 @@ TEST_F(ParserControlTest, AssignTargetMustBeDefaultInteger) {
      "line 2: ASSIGN needs a scalar default INTEGER variable, not 'K'"},
     {{"ASSIGN 0 TO I"}, "line 1: invalid statement label '0'"},
     {{"ASSIGN 10 I", "   10 CONTINUE"}, "line 1: expected TO, found 'I'"},
-    {{"ASSIGN J TO I"}, "line 1: expected a statement label, found 'J'"},
+    // blanks are insignificant: J TO I is the name JTOI (ADR-043)
+    {{"ASSIGN J TO I"},
+     "line 1: expected a statement label, found 'JTOI'"},
   });
   // keyword-named variables stay assignable
   EXPECT_EQ(error_of(source({"ASSIGN = 1", "GOTO = 2", "PAUSE = 3",
@@ -608,7 +610,9 @@ TEST_F(ParserControlTest, StopAndPauseCodes) {
   expect_errors({
     {{"STOP 1.0"}, "line 1: STOP code must be INTEGER or CHARACTER"},
     {{"STOP .TRUE."}, "line 1: STOP code must be INTEGER or CHARACTER"},
-    {{"STOP 4HABCD"}, "line 1: STOP code must be INTEGER or CHARACTER"},
+    // STOP4 is no Hollerith count without blanks (ADR-043); gfortran
+    // rejects the Hollerith STOP code
+    {{"STOP 4HABCD"}, "line 1: unexpected 'HABCD'"},
     {{"PAUSE 1.0"}, "line 1: PAUSE code must be INTEGER or CHARACTER"},
     {{"CONTINUE 1"}, "line 1: unexpected '1'"},
   });

@@ -133,8 +133,11 @@ TEST_F(ParserTest, UntypedFunctionTypeFromBodyOrImplicit) {
 }
 
 TEST_F(ParserTest, FunctionWithoutArgumentListThrows) {
-  EXPECT_EQ(error_of(source({"INTEGER FUNCTION F", "END"})),
+  EXPECT_EQ(error_of(source({"FUNCTION F", "END"})),
             "line 1: FUNCTION 'F' requires an argument list");
+  // blanks are insignificant: this declares the variable FUNCTIONF, as in
+  // gfortran (ADR-043)
+  EXPECT_EQ(error_of(source({"INTEGER FUNCTION F", "END"})), "");
 }
 
 TEST_F(ParserTest, MissingEndThrows) {
@@ -162,7 +165,7 @@ TEST_F(ParserTest, HeaderInsideUnitThrows) {
   EXPECT_EQ(error_of(source({"SUBROUTINE S", "SUBROUTINE T", "END"})),
             "line 2: SUBROUTINE statement inside a program unit "
             "(missing END?)");
-  EXPECT_EQ(error_of(source({"X = 1", "REAL FUNCTION F(X)", "END"})),
+  EXPECT_EQ(error_of(source({"X = 1", "FUNCTION F(X)", "END"})),
             "line 2: FUNCTION statement inside a program unit "
             "(missing END?)");
 }
@@ -434,18 +437,53 @@ TEST_F(ParserTest, KeywordNamedUnitsAndArguments) {
   EXPECT_EQ(dynamic_cast<Call*>(sub->body.stmts[0])->name, "WRITE");
 }
 
-TEST_F(ParserTest, BlankInsensitiveDoThrowsClearly) {
-  EXPECT_EQ(error_of(source({"DO 10 I = 1.10", "   10 CONTINUE", "END"})),
-            "line 1: DO statement needs a ',' after the initial value "
-            "(blank-insensitive assignment to a DO... variable is not "
-            "supported)");
-  EXPECT_EQ(error_of(source({"DO 10 I = F(1,2)", "   10 CONTINUE", "END"})),
-            "line 1: DO statement needs a ',' after the initial value "
-            "(blank-insensitive assignment to a DO... variable is not "
-            "supported)");
-  EXPECT_EQ(error_of(source({"DO10I = 1, 10", "   10 CONTINUE", "END"})),
-            "line 1: blank-insensitive DO statement 'DO10I = ...' is not "
-            "supported; write DO label var = ...");
+// Blanks are insignificant (F77 3.1.6, ADR-043): DO 10 I = 1.10 assigns
+// DO10I, as in gfortran; with a ',' after the initial value it is a DO loop
+// however it is spaced.
+TEST_F(ParserTest, BlankInsensitiveDoStatements) {
+  auto tu = parse(source({"DO 10 I = 1.10", "DO 1 0 I = F(1,2)",
+                          "DO10I = 1, 10", "   10 CONTINUE", "END"}));
+  const CmpStmt& b = body(*tu);
+  ASSERT_EQ(b.stmts.size(), 3u);
+  EXPECT_EQ(sexpr(dynamic_cast<Assign*>(b.stmts[0])->variable), "DO10I");
+  EXPECT_EQ(sexpr(dynamic_cast<Assign*>(b.stmts[1])->variable), "DO10I");
+  EXPECT_NE(dynamic_cast<Do*>(b.stmts[2]), nullptr);
+  EXPECT_EQ(error_of(source({"DO 10, I = 1.10", "   10 CONTINUE", "END"})),
+            "line 1: DO statement needs a ',' after the initial value");
+}
+
+// Keywords glued to names and names spread over blanks and continuation
+// lines (resource/subroutine_4.f), as gfortran reads them (ADR-043).
+TEST_F(ParserTest, BlankInsensitiveStatements) {
+  auto tu = parse(
+      "      SUBROUTINESUB(I)\n"
+      "      INTEGER*4 int9\n"
+      "     +          int10\n"
+      "      L O G I C A L L\n"
+      "      ASSIGN10TOK\n"
+      "      IF(L)GOTO10\n"
+      "      CALLOTHER(1)\n"
+      "      G O T O 1 0\n"
+      "   10 CONTINUE\n"
+      "      INT9INT10 = 1 000\n"
+      "      E N D\n");
+  auto* sub = dynamic_cast<Sub*>(tu->units.at(0));
+  ASSERT_NE(sub, nullptr);
+  EXPECT_EQ(sub->name, "SUB");
+  EXPECT_EQ(sub->symbols.type_of("INT9INT10").type, TY::INTEGER);
+  EXPECT_EQ(sub->symbols.type_of("L").type, TY::LOGICAL);
+  const CmpStmt& b = sub->body;
+  ASSERT_EQ(b.stmts.size(), 8u);
+  EXPECT_NE(dynamic_cast<AssignLabel*>(b.stmts[2]), nullptr);
+  EXPECT_NE(dynamic_cast<If*>(b.stmts[3]), nullptr);
+  EXPECT_EQ(dynamic_cast<Call*>(b.stmts[4])->name, "OTHER");
+  EXPECT_NE(dynamic_cast<Goto*>(b.stmts[5]), nullptr);
+  EXPECT_EQ(sexpr(dynamic_cast<Assign*>(b.stmts[7])->expr), "1000");
+  // error messages show the joined name
+  EXPECT_EQ(error_of(source({"I N T = 1 2 3 J K L", "END"})),
+            "line 1: unexpected 'JKL'");
+  EXPECT_EQ(error_of("      X = A\n     +B C +\n      END\n"),
+            "line 2: unexpected end of statement");
 }
 
 TEST_F(ParserTest, UnsupportedStatementsThrow) {
@@ -459,8 +497,9 @@ TEST_F(ParserTest, UnsupportedStatementsThrow) {
 }
 
 TEST_F(ParserTest, UnrecognizedStatementThrows) {
+  // blanks are insignificant: the statement starts with FOOBAR
   EXPECT_EQ(error_of(source({"FOO BAR", "END"})),
-            "line 1: unrecognized statement starting with 'FOO'");
+            "line 1: unrecognized statement starting with 'FOOBAR'");
   EXPECT_EQ(error_of(source({"= 3", "END"})), "line 1: unexpected '='");
 }
 
@@ -720,8 +759,8 @@ TEST_F(ParserTest, SyntaxErrorsCarryLineNumbers) {
   std::string err = error_of(source({"PROGRAM P", "X = 1", "Y = (2 + ",
                                      "END"}));
   EXPECT_EQ(err, "line 3: unexpected end of statement");
-  err = error_of(source({"X = 1 2", "END"}));
-  EXPECT_EQ(err, "line 1: unexpected '2'");
+  err = error_of(source({"X = 1 Y", "END"}));
+  EXPECT_EQ(err, "line 1: unexpected 'Y'");
   err = error_of("      X = 1 +\n     +  * 2\n      END\n");
   EXPECT_EQ(err, "line 2: unexpected '*'");
 }

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <utility>
 
 #include <exception.h>
 #include <namelookup.h>
@@ -173,57 +174,157 @@ bool complex_literal_allowed(const s::vector<Token>& tokens) {
   }
 }
 
-bool at_statement_start(const s::vector<Token>& tokens) {
-  return tokens.empty() or tokens.back().type == TT::NEWLINE or
-         tokens.back().type == TT::LABEL;
+// Keywords that start a statement, glued to the name or number after them
+// once blanks are removed (ADR-043): INTEGERX, GOTO10, CALLSUB.
+constexpr s::pair<s::string_view, TT> STATEMENT_KEYWORDS[] = {
+  {"assign",      TT::ASSIGN},
+  {"backspace",   TT::BACKSPACE},
+  {"blockdata",   TT::BLOCKDATA},
+  {"call",        TT::CALL},
+  {"character",   TT::CHARACTER},
+  {"close",       TT::CLOSE},
+  {"common",      TT::COMMON},
+  {"complex",     TT::COMPLEX},
+  {"continue",    TT::CONTINUE},
+  {"data",        TT::DATA},
+  {"dimension",   TT::DIMENSION},
+  {"do",          TT::DO},
+  {"double",      TT::DOUBLE},
+  {"doubleprecision", TT::DBLPREC},
+  {"else",        TT::ELSE},
+  {"elseif",      TT::ELSEIF},
+  {"end",         TT::END},
+  {"enddo",       TT::ENDDO},
+  {"endfile",     TT::ENDFILE},
+  {"endif",       TT::ENDIF},
+  {"entry",       TT::ENTRY},
+  {"equivalence", TT::EQUIVALENCE},
+  {"external",    TT::EXTERNAL},
+  {"format",      TT::FORMAT},
+  {"function",    TT::FUNCTION},
+  {"goto",        TT::GOTO},
+  {"if",          TT::IF},
+  {"implicit",    TT::IMPLICIT},
+  {"include",     TT::INCLUDE},
+  {"inquire",     TT::INQUIRE},
+  {"integer",     TT::INTEGER},
+  {"interface",   TT::INTERFACE},
+  {"intrinsic",   TT::INTRINSIC},
+  {"logical",     TT::LOGICAL},
+  {"open",        TT::OPEN},
+  {"parameter",   TT::PARAMETER},
+  {"pause",       TT::PAUSE},
+  {"print",       TT::PRINT},
+  {"program",     TT::PROGRAM},
+  {"read",        TT::READ},
+  {"real",        TT::REAL},
+  {"return",      TT::RETURN},
+  {"rewind",      TT::REWIND},
+  {"save",        TT::SAVE},
+  {"stop",        TT::STOP},
+  {"subroutine",  TT::SUBROUTINE},
+  {"type",        TT::TYPE},
+  {"write",       TT::WRITE},
+};
+
+// Unit keywords END may be glued to (END INTERFACE, Fortran 90 END
+// SUBROUTINE, ...).
+constexpr s::pair<s::string_view, TT> END_KEYWORDS[] = {
+  {"interface",   TT::INTERFACE},
+  {"program",     TT::PROGRAM},
+  {"subroutine",  TT::SUBROUTINE},
+  {"function",    TT::FUNCTION},
+  {"blockdata",   TT::BLOCKDATA},
+};
+
+// Case-insensitive: value starts with the lowercase word.
+bool starts_with_word(s::string_view value, s::string_view word) {
+  return value.size() >= word.size() and
+         is_word(value.substr(0, word.size()), word);
 }
 
-// Token type of the two-word keyword first + second (GO TO, END IF, ...),
-// or UNKNOWN when the pair is not a compound keyword.
-TT compound_keyword(const Token& first, const Token& second) {
-  switch (first.type) {
-    case TT::END:
-      if (second.type == TT::IF) return TT::ENDIF;
-      if (second.type == TT::DO) return TT::ENDDO;
-      if (second.type == TT::IDENTIFIER and is_word(second.value, "file"))
-        return TT::ENDFILE;
-      return TT::UNKNOWN;
+// The longest of keywords that value starts with and is longer than;
+// UNKNOWN when there is none.
+template <s::size_t N>
+s::pair<s::string_view, TT> keyword_prefix(
+    s::string_view value, const s::pair<s::string_view, TT> (&keywords)[N])
+{
+  s::pair<s::string_view, TT> best{s::string_view(), TT::UNKNOWN};
+  for (const auto& kw : keywords)
+    if (kw.first.size() < value.size() and
+        kw.first.size() > best.first.size() and
+        starts_with_word(value, kw.first))
+      best = kw;
+  return best;
+}
 
-    case TT::ELSE:
-      return second.type == TT::IF ? TT::ELSEIF : TT::UNKNOWN;
+// An identifier or a keyword token: a name once blanks are removed.
+bool is_word_token(TT type) {
+  return type == TT::IDENTIFIER or
+         (static_cast<int>(type) >= static_cast<int>(TT::INTEGER) and
+          static_cast<int>(type) <= static_cast<int>(TT::PRECISION));
+}
 
-    case TT::DOUBLE:
-      return second.type == TT::PRECISION ? TT::DBLPREC : TT::UNKNOWN;
-
-    case TT::IDENTIFIER:
-      if (is_word(first.value, "go") and second.type == TT::TO)
-        return TT::GOTO;
-      if (is_word(first.value, "block") and second.type == TT::DATA)
-        return TT::BLOCKDATA;
-      return TT::UNKNOWN;
-
+bool is_type_keyword(TT type) {
+  switch (type) {
+    case TT::INTEGER: case TT::REAL: case TT::DOUBLE: case TT::DBLPREC:
+    case TT::COMPLEX: case TT::LOGICAL: case TT::CHARACTER:
+      return true;
     default:
-      return TT::UNKNOWN;
+      return false;
   }
 }
 
-// Merges the last two tokens when they form a compound keyword.  On one
-// physical line the merged value spans both words; across a continuation
-// line it keeps the first word's view.
-void merge_compound_keyword(s::vector<Token>& tokens) {
-  s::size_t n = tokens.size();
-  if (n < 2) return;
-  Token& first = tokens[n - 2];
-  const Token& second = tokens[n - 1];
-  TT merged = compound_keyword(first, second);
-  if (merged == TT::UNKNOWN) return;
-  if (first.lno == second.lno) {
-    const char* begin = first.value.data();
-    const char* end = second.value.data() + second.value.size();
-    first.value = s::string_view(begin, static_cast<s::size_t>(end - begin));
+// Index of the RPAREN matching the LPAREN at i, or tokens.size().
+s::size_t matching_paren(const s::vector<Token>& tokens, s::size_t i) {
+  int depth = 0;
+  for (; i < tokens.size(); i++) {
+    if (tokens[i].type == TT::LPAREN) depth++;
+    if (tokens[i].type == TT::RPAREN and --depth == 0) return i;
   }
-  first.type = merged;
-  tokens.pop_back();
+  return tokens.size();
+}
+
+// A name, up to two parenthesized groups and '=': an assignment or a
+// statement function (IF(I) = 1, REALX = 1, DO10I = 1.10).
+bool is_assignment(const s::vector<Token>& tokens, s::size_t i) {
+  if (not is_word_token(tokens[i].type)) return false;
+  s::size_t j = i + 1;
+  for (int group = 0; group < 2 and j < tokens.size() and
+                      tokens[j].type == TT::LPAREN; group++)
+    j = matching_paren(tokens, j) + 1;
+  return j < tokens.size() and tokens[j].type == TT::EQUALS;
+}
+
+// A name starting with DO, then a top-level '=' and a top-level ',' after
+// it: DO10I=1,10 (F77 11.10.1).
+bool is_do_loop(const s::vector<Token>& tokens, s::size_t i) {
+  if (not is_word_token(tokens[i].type) or
+      not starts_with_word(tokens[i].value, "do"))
+    return false;
+  int depth = 0;
+  bool equals = false;
+  for (s::size_t j = i + 1; j < tokens.size(); j++) {
+    TT type = tokens[j].type;
+    if (type == TT::LPAREN) depth++;
+    if (type == TT::RPAREN) depth--;
+    if (depth != 0) continue;
+    if (type == TT::EQUALS) {
+      if (equals) return false;
+      equals = true;
+    }
+    if (type == TT::COMMA and equals) return true;
+  }
+  return false;
+}
+
+// Gives each constant of st.lits added since the last call its blank in
+// st.text.
+void place(Squeezed& st) {
+  for (; st.placed < st.lits.size(); st.placed++) {
+    st.text += ' ';
+    st.lnos.push_back(st.lits[st.placed].lno);
+  }
 }
 
 // Byte end of a character constant whose text starts at j, just after an
@@ -316,6 +417,30 @@ s::vector<s::string_view> split_lines(s::string_view source) {
   return lines;
 }
 
+// Start of the digits ending text that count the characters of a
+// Hollerith constant whose H comes next, or npos: digits that end a name
+// (DO10H, X2H), the fraction of a real constant (1.2H) or the length in a
+// type statement (REAL*8 H, CHARACTER*8 HX) are no count.
+s::size_t hollerith_digits(s::string_view text) {
+  s::size_t k = text.size();
+  while (k > 0 and is_digit(text[k - 1])) k--;
+  if (k == text.size()) return s::string_view::npos;
+  if (k == 0) return k;
+  char prev = text[k - 1];
+  // after a dotted operator (.EQ.2H) it is a count
+  bool dot_op = k >= 2 and s::isalpha(static_cast<unsigned char>(text[k - 2]));
+  if (is_name_char(prev) or (prev == '.' and not dot_op))
+    return s::string_view::npos;
+  // only the length right after the statement's type keyword is exempt
+  // (the tokens are not known yet, so the keyword is matched as text);
+  // an entity length (CHARACTER C*4 HXY, invalid anyway) is not
+  if (prev == '*')
+    for (s::string_view word :
+         {"integer", "real", "complex", "logical", "character"})
+      if (is_word(text.substr(0, k - 1), word)) return s::string_view::npos;
+  return k;
+}
+
 } // anonymous namespace
 
 s::size_t Lexer::tryParseSignedNumber(s::string_view code, s::size_t i) const {
@@ -369,31 +494,14 @@ s::size_t Lexer::tryParseSignedNumber(s::string_view code, s::size_t i) const {
   return j;
 }
 
+// At the '(' of squeezed text, which has no blanks.
 s::size_t Lexer::tryParseComplexLiteral(s::string_view code, s::size_t i) const {
   s::size_t n = code.size();
-  s::size_t j = i + 1; // skip '('
-
-  while (j < n and code[j] == ' ') j++;
-
-  s::size_t end1 = tryParseSignedNumber(code, j);
-  if (end1 == j) return i;
-  j = end1;
-
-  while (j < n and code[j] == ' ') j++;
-  if (j >= n or code[j] != ',') return i;
-  j++;
-
-  while (j < n and code[j] == ' ') j++;
-
-  s::size_t end2 = tryParseSignedNumber(code, j);
-  if (end2 == j) return i;
-  j = end2;
-
-  while (j < n and code[j] == ' ') j++;
-  if (j >= n or code[j] != ')') return i;
-  j++;
-
-  return j;
+  s::size_t end1 = tryParseSignedNumber(code, i + 1);
+  if (end1 == i + 1 or end1 >= n or code[end1] != ',') return i;
+  s::size_t end2 = tryParseSignedNumber(code, end1 + 1);
+  if (end2 == end1 + 1 or end2 >= n or code[end2] != ')') return i;
+  return end2 + 1;
 }
 
 TT Lexer::parseDotToken(
@@ -535,41 +643,33 @@ void Lexer::check_postfix_boz(
       code[i] + " uses the nonstandard postfix form"));
 }
 
-// Tokenizes one code-field fragment.  Returns the byte offset of the '(' that
-// opens a FORMAT statement's specification (left to tokenize_format_spec), or
-// code.size() when the whole fragment was tokenized.  A character or
-// Hollerith constant open at the end of code is left in open.
-s::size_t Lexer::tokenizeCode(
-    s::vector<Token>& tokens,
+// Reads one code-field fragment into st, its blanks dropped outside
+// character, Hollerith and BOZ constants, which go to st.lits as written.
+// Returns the byte offset of the '(' that opens a FORMAT statement's
+// specification (left to tokenize_format_spec), or code.size() when the
+// whole fragment was read.  A character or Hollerith constant open at the
+// end of code is left in open.
+s::size_t Lexer::squeeze(
+    Squeezed& st,
     s::string_view code,
     int lno,
-    int llno,
     OpenLiteral& open)
 {
   s::size_t n = code.size();
   s::size_t i = 0;
-  Codepoint cp = mConf.codepoint;
+  int llno = st.llno;
 
   if (open.type != TT::UNKNOWN) {
-    i = resume_literal(tokens, code, open);
+    i = resume_literal(st.lits, code, open);
+    place(st);
     if (open.type != TT::UNKNOWN) return n;
-    if (tokens.back().type == TT::CHR_LITERAL)
-      check_postfix_boz(tokens.back().value, code, i, lno);
-  }
-
-  // FORMAT at statement start whose '(' opens this continuation line
-  s::size_t t = tokens.size();
-  if (i == 0 and t >= 1 and tokens[t - 1].type == TT::FORMAT and
-      (t == 1 or tokens[t - 2].type == TT::NEWLINE or
-       tokens[t - 2].type == TT::LABEL)) {
-    s::size_t k = code.find_first_not_of(" \t");
-    if (k != s::string_view::npos and code[k] == '(') return k;
+    if (st.lits.back().type == TT::CHR_LITERAL)
+      check_postfix_boz(st.lits.back().value, code, i, lno);
   }
 
   while (i < n) {
-    unsigned char c = static_cast<unsigned char>(code[i]);
+    char c = code[i];
 
-    // skip whitespace
     if (c == ' ' or c == '\t') {
       i++;
       continue;
@@ -578,105 +678,8 @@ s::size_t Lexer::tokenizeCode(
     // inline comment
     if (c == '!') break;
 
-    // opening paren: complex literal where an operand may start
-    if (c == '(') {
-      s::size_t end = complex_literal_allowed(tokens)
-          ? tryParseComplexLiteral(code, i) : i;
-      if (end > i) {
-        tokens.push_back(Token{
-            TT::CMPX_LITERAL, lno, llno, code.substr(i, end - i)});
-        i = end;
-      } else {
-        tokens.push_back(Token{TT::LPAREN, lno, llno, code.substr(i, 1)});
-        i++;
-      }
-      continue;
-    }
-
-    if (c == ')') {
-      tokens.push_back(Token{TT::RPAREN, lno, llno, code.substr(i, 1)});
-      i++;
-      continue;
-    }
-    if (c == ',') {
-      tokens.push_back(Token{TT::COMMA, lno, llno, code.substr(i, 1)});
-      i++;
-      continue;
-    }
-    if (c == ':') {
-      tokens.push_back(Token{TT::COLON, lno, llno, code.substr(i, 1)});
-      i++;
-      continue;
-    }
-    if (c == ';') {
-      tokens.push_back(Token{TT::SEMICOLON, lno, llno, code.substr(i, 1)});
-      i++;
-      continue;
-    }
-    if (c == '=') {
-      tokens.push_back(Token{TT::EQUALS, lno, llno, code.substr(i, 1)});
-      i++;
-      continue;
-    }
-    if (c == '+') {
-      tokens.push_back(Token{TT::PLUS, lno, llno, code.substr(i, 1)});
-      i++;
-      continue;
-    }
-    if (c == '-') {
-      tokens.push_back(Token{TT::MINUS, lno, llno, code.substr(i, 1)});
-      i++;
-      continue;
-    }
-
-    if (c == '*') {
-      if (i + 1 < n and code[i + 1] == '*') {
-        tokens.push_back(Token{TT::DSTAR, lno, llno, code.substr(i, 2)});
-        i += 2;
-      } else {
-        tokens.push_back(Token{TT::STAR, lno, llno, code.substr(i, 1)});
-        i++;
-      }
-      continue;
-    }
-
-    if (c == '/') {
-      if (i + 1 < n and code[i + 1] == '/') {
-        tokens.push_back(Token{TT::DSLASH, lno, llno, code.substr(i, 2)});
-        i += 2;
-      } else {
-        tokens.push_back(Token{TT::SLASH, lno, llno, code.substr(i, 1)});
-        i++;
-      }
-      continue;
-    }
-
-    // dot: dotted operator or real literal starting with '.'
-    if (c == '.') {
-      if (i + 1 < n and s::isdigit(static_cast<unsigned char>(code[i + 1]))) {
-        // real/double literal starting with '.'
-        s::size_t j = i + 1;
-        while (j < n and s::isdigit(static_cast<unsigned char>(code[j]))) j++;
-        TT tt = TT::RL_LITERAL;
-        if (j < n and is_exponent_letter(code[j])) {
-          s::size_t k = exponent_end(code, j);
-          if (k == s::string_view::npos)
-            throw syntax_error(line_msg(lno, "malformed exponent in '" +
-                s::string(code.substr(i)) + "'"));
-          if (s::tolower(static_cast<unsigned char>(code[j])) == 'd')
-            tt = TT::DBL_LITERAL;
-          j = k;
-        }
-        tokens.push_back(Token{tt, lno, llno, code.substr(i, j - i)});
-        i = j;
-      } else {
-        s::size_t out_end = i + 1;
-        TT tt = parseDotToken(out_end, code, i);
-        tokens.push_back(Token{tt, lno, llno, code.substr(i, out_end - i)});
-        i = out_end;
-      }
-      continue;
-    }
+    // FORMAT, its letters possibly spread over blanks and lines
+    if (c == '(' and is_word(st.text, "format")) return i;
 
     // string literals; one open at the end of the line, or closed by its
     // last column, may go on on a continuation line
@@ -689,128 +692,418 @@ s::size_t Lexer::tokenizeCode(
           open.text.append(padding(code), ' ');
         return n;
       }
-      tokens.push_back(Token{
+      st.lits.push_back(Token{
           TT::CHR_LITERAL, lno, llno, code.substr(i, j - i)});
-      check_postfix_boz(tokens.back().value, code, j, lno);
+      place(st);
+      check_postfix_boz(st.lits.back().value, code, j, lno);
       i = j;
+      continue;
+    }
+
+    // Hollerith constant: nH, blanks allowed in and after the count n
+    if (c == 'H' or c == 'h') {
+      s::size_t digits = hollerith_digits(st.text);
+      if (digits != s::string_view::npos) {
+        i = start_hollerith(st, code, i, digits, open);
+        if (open.type != TT::UNKNOWN) return n;
+        continue;
+      }
+    }
+
+    // BOZ constant Z'1F', O'17', B'101' where a name may start
+    if (s::isalpha(static_cast<unsigned char>(c)) and
+        (st.text.empty() or not is_name_char(st.text.back()))) {
+      s::size_t j = boz_end(code, i, lno);
+      if (j != s::string_view::npos) {
+        st.lits.push_back(Token{
+            TT::BOZ_LITERAL, lno, llno, code.substr(i, j - i)});
+        place(st);
+        i = j;
+        continue;
+      }
+    }
+
+    s::size_t size = s::min(codepointSize(static_cast<unsigned char>(c),
+                                          mConf.codepoint), n - i);
+    st.text.append(code.substr(i, size));
+    st.lnos.insert(st.lnos.end(), size, lno);
+    i += size;
+  }
+  return n;
+}
+
+// The Hollerith constant whose count is st.text from digits on and whose H
+// is code[h]: its n characters are taken verbatim, past the end of the
+// line from its padding and continuation lines.  Returns the byte offset
+// after what it took of code.
+s::size_t Lexer::start_hollerith(
+    Squeezed& st,
+    s::string_view code,
+    s::size_t h,
+    s::size_t digits,
+    OpenLiteral& open)
+{
+  Codepoint cp = mConf.codepoint;
+  s::string count_text = st.text.substr(digits);
+  int lno = st.lnos[digits];
+  st.text.resize(digits);
+  st.lnos.resize(digits);
+  s::size_t count = hollerith_count(count_text, 0, count_text.size());
+  if (count == 0)
+    throw syntax_error(line_msg(lno, "invalid Hollerith constant '" +
+        count_text + s::string(code.substr(h)) + "'"));
+  s::size_t end = hollerith_end(code, h, count, cp);
+  if (end != s::string_view::npos) {
+    // written nH on one line: a view of the source
+    s::size_t from = h - s::min(h, count_text.size());
+    s::string_view value = code.substr(from, h - from) == count_text
+        ? code.substr(from, end - from)
+        : keep(count_text + s::string(code.substr(h, end - h)));
+    st.lits.push_back(Token{TT::HOLLERITH, lno, st.llno, value});
+    place(st);
+    return end;
+  }
+  s::string text = count_text + s::string(code.substr(h));
+  s::size_t shown = text.size();
+  open = OpenLiteral{s::move(text), shown, count, TT::HOLLERITH, lno,
+                     st.llno, '\'', false};
+  HollerithTake take =
+      take_hollerith(open.left, code.substr(h + 1), padding(code), cp);
+  open.left = take.left;
+  open.text.append(take.blanks, ' ');
+  if (open.left == 0) {
+    emit(st.lits, open);
+    place(st);
+  }
+  return code.size();
+}
+
+// Tokenizes the squeezed statement text from byte from on, a blank being
+// the next of st.lits.  With int_only a number at from is its digits only
+// (REAL*8E1 declares E1, DO10D1=1,2 runs D1).
+void Lexer::scan(
+    s::vector<Token>& tokens,
+    const Squeezed& st,
+    s::string_view text,
+    s::size_t from,
+    bool int_only) const
+{
+  s::size_t n = text.size();
+  s::size_t i = from;
+  s::size_t lit = static_cast<s::size_t>(
+      s::count(text.begin(), text.begin() + from, ' '));
+  Codepoint cp = mConf.codepoint;
+  int llno = st.llno;
+  // the text of a malformed constant, up to the next constant
+  auto rest = [&](s::size_t at) {
+    return s::string(text.substr(at, text.find(' ', at) - at));
+  };
+
+  while (i < n) {
+    unsigned char c = static_cast<unsigned char>(text[i]);
+    int lno = st.lnos[i];
+
+    if (c == ' ') {
+      tokens.push_back(st.lits[lit++]);
+      i++;
+      continue;
+    }
+
+    // opening paren: complex literal where an operand may start
+    if (c == '(') {
+      s::size_t end = complex_literal_allowed(tokens)
+          ? tryParseComplexLiteral(text, i) : i;
+      if (end > i) {
+        tokens.push_back(Token{
+            TT::CMPX_LITERAL, lno, llno, text.substr(i, end - i)});
+        i = end;
+      } else {
+        tokens.push_back(Token{TT::LPAREN, lno, llno, text.substr(i, 1)});
+        i++;
+      }
+      continue;
+    }
+
+    TT single = c == ')' ? TT::RPAREN : c == ',' ? TT::COMMA
+              : c == ':' ? TT::COLON : c == ';' ? TT::SEMICOLON
+              : c == '=' ? TT::EQUALS : c == '+' ? TT::PLUS
+              : c == '-' ? TT::MINUS : TT::UNKNOWN;
+    if (single != TT::UNKNOWN) {
+      tokens.push_back(Token{single, lno, llno, text.substr(i, 1)});
+      i++;
+      continue;
+    }
+
+    if (c == '*' or c == '/') {
+      bool twice = i + 1 < n and text[i + 1] == text[i];
+      TT tt = c == '*' ? (twice ? TT::DSTAR : TT::STAR)
+                       : (twice ? TT::DSLASH : TT::SLASH);
+      tokens.push_back(Token{tt, lno, llno, text.substr(i, twice ? 2 : 1)});
+      i += twice ? 2 : 1;
+      continue;
+    }
+
+    // dot: dotted operator or real literal starting with '.'
+    if (c == '.') {
+      if (i + 1 < n and is_digit(text[i + 1])) {
+        s::size_t j = i + 1;
+        while (j < n and is_digit(text[j])) j++;
+        TT tt = TT::RL_LITERAL;
+        if (j < n and is_exponent_letter(text[j])) {
+          s::size_t k = exponent_end(text, j);
+          if (k == s::string_view::npos)
+            throw syntax_error(line_msg(lno, "malformed exponent in '" +
+                rest(i) + "'"));
+          if (lower(text[j]) == 'd') tt = TT::DBL_LITERAL;
+          j = k;
+        }
+        tokens.push_back(Token{tt, lno, llno, text.substr(i, j - i)});
+        i = j;
+      } else {
+        s::size_t out_end = i + 1;
+        TT tt = parseDotToken(out_end, text, i);
+        tokens.push_back(Token{tt, lno, llno, text.substr(i, out_end - i)});
+        i = out_end;
+      }
       continue;
     }
 
     // number literal starting with digit
     if (s::isdigit(c)) {
       s::size_t j = i;
-      while (j < n and s::isdigit(static_cast<unsigned char>(code[j]))) j++;
-
-      // Hollerith constant: nH followed by n characters taken verbatim,
-      // past the end of the line from its padding and continuation lines
-      if (j < n and (code[j] == 'H' or code[j] == 'h')) {
-        s::size_t count = hollerith_count(code, i, j);
-        if (count == 0)
-          throw syntax_error(line_msg(lno, "invalid Hollerith constant '" +
-              s::string(code.substr(i)) + "'"));
-        s::size_t end = hollerith_end(code, j, count, cp);
-        if (end != s::string_view::npos) {
-          tokens.push_back(Token{
-              TT::HOLLERITH, lno, llno, code.substr(i, end - i)});
-          i = end;
-          continue;
-        }
-        open = OpenLiteral{s::string(code.substr(i)), n - i, count,
-                           TT::HOLLERITH, lno, llno, '\'', false};
-        HollerithTake take =
-            take_hollerith(open.left, code.substr(j + 1), padding(code), cp);
-        open.left = take.left;
-        open.text.append(take.blanks, ' ');
-        if (open.left == 0) emit(tokens, open);
-        return n;
-      }
-
+      while (j < n and is_digit(text[j])) j++;
       TT tt = TT::INT_LITERAL;
 
-      // check for decimal point
-      if (j < n and code[j] == '.') {
-        char after_dot = (j + 1 < n) ? code[j + 1] : '\0';
-        bool is_exp_letter = is_exponent_letter(after_dot);
-        // a dotted operator (1.EQ.2) wins over an exponent (1.E5)
-        s::size_t op_end = j;
-        bool is_dot_op = parseDotToken(op_end, code, j) != TT::UNKNOWN;
-        if (not is_dot_op
-            and ((not s::isalpha(static_cast<unsigned char>(after_dot))
-                  and after_dot != '_')
-                 or is_exp_letter)) {
-          // consume decimal point
-          j++;
-          while (j < n and s::isdigit(static_cast<unsigned char>(code[j]))) j++;
-          tt = TT::RL_LITERAL;
+      if (int_only and i == from) {
+        // the digits only
+      } else {
+        // check for decimal point
+        if (j < n and text[j] == '.') {
+          char after_dot = (j + 1 < n) ? text[j + 1] : '\0';
+          bool is_exp_letter = is_exponent_letter(after_dot);
+          // a dotted operator (1.EQ.2) wins over an exponent (1.E5)
+          s::size_t op_end = j;
+          bool is_dot_op = parseDotToken(op_end, text, j) != TT::UNKNOWN;
+          if (not is_dot_op
+              and ((not s::isalpha(static_cast<unsigned char>(after_dot))
+                    and after_dot != '_')
+                   or is_exp_letter)) {
+            j++;
+            while (j < n and is_digit(text[j])) j++;
+            tt = TT::RL_LITERAL;
+          }
+          // else: '.' starts a dotted operator, don't consume it
         }
-        // else: '.' starts a dotted operator, don't consume it
+
+        // check for exponent
+        if (j < n and is_exponent_letter(text[j])) {
+          s::size_t k = exponent_end(text, j);
+          if (k != s::string_view::npos) {
+            tt = lower(text[j]) == 'd' ? TT::DBL_LITERAL : TT::RL_LITERAL;
+            j = k;
+          } else if (tt == TT::RL_LITERAL) {
+            throw syntax_error(line_msg(lno, "malformed exponent in '" +
+                rest(i) + "'"));
+          }
+          // else: integer followed by E/D is not an exponent (8DESC),
+          // leave the letter for the next token
+        }
       }
 
-      // check for exponent
-      if (j < n and is_exponent_letter(code[j])) {
-        s::size_t k = exponent_end(code, j);
-        if (k != s::string_view::npos) {
-          bool dbl = s::tolower(static_cast<unsigned char>(code[j])) == 'd';
-          tt = dbl ? TT::DBL_LITERAL : TT::RL_LITERAL;
-          j = k;
-        } else if (tt == TT::RL_LITERAL) {
-          throw syntax_error(line_msg(lno, "malformed exponent in '" +
-              s::string(code.substr(i)) + "'"));
-        }
-        // else: integer followed by E/D is not an exponent (8DESC), leave
-        // the letter for the next token
-      }
-
-      tokens.push_back(Token{tt, lno, llno, code.substr(i, j - i)});
+      tokens.push_back(Token{tt, lno, llno, text.substr(i, j - i)});
       i = j;
       continue;
-    }
-
-    // BOZ constant Z'1F', O'17', B'101'
-    if (s::isalpha(c)) {
-      s::size_t j = boz_end(code, i, lno);
-      if (j != s::string_view::npos) {
-        tokens.push_back(Token{
-            TT::BOZ_LITERAL, lno, llno, code.substr(i, j - i)});
-        i = j;
-        continue;
-      }
     }
 
     // identifier or keyword (ASCII only: alpha or '_')
     if (s::isalpha(c) or c == '_') {
       s::size_t j = i;
-      while (j < n) {
-        unsigned char ch = static_cast<unsigned char>(code[j]);
-        if (s::isalnum(ch) or ch == '_' or ch == '$')
-          j++;
-        else
-          break;
-      }
-      s::string_view raw = code.substr(i, j - i);
+      while (j < n and is_name_char(text[j])) j++;
+      s::string_view raw = text.substr(i, j - i);
       auto kw_result = namelookup(raw, kKeywords);
-      TT tt = kw_result ? *kw_result : TT::IDENTIFIER;
-      bool stmt_start = at_statement_start(tokens);
-      tokens.push_back(Token{tt, lno, llno, raw});
+      tokens.push_back(Token{
+          kw_result ? *kw_result : TT::IDENTIFIER, lno, llno, raw});
       i = j;
-      if (tt == TT::FORMAT and stmt_start) {
-        while (j < n and (code[j] == ' ' or code[j] == '\t')) j++;
-        if (j < n and code[j] == '(') return j;
-      }
-      merge_compound_keyword(tokens);
       continue;
     }
 
     // unknown: greedily consume consecutive unknown codepoints
-    {
-      s::size_t j = i + codepointSize(c, cp);
-      while (j < n and isUnknownStart(code[j]))
-        j += codepointSize(static_cast<unsigned char>(code[j]), cp);
-      tokens.push_back(Token{TT::UNKNOWN, lno, llno, code.substr(i, j - i)});
-      i = j;
-    }
+    s::size_t j = i + codepointSize(c, cp);
+    while (j < n and text[j] != ' ' and isUnknownStart(text[j]))
+      j += codepointSize(static_cast<unsigned char>(text[j]), cp);
+    tokens.push_back(Token{TT::UNKNOWN, lno, llno, text.substr(i, j - i)});
+    i = j;
   }
-  return n;
+}
+
+// Tokenizes the statement read into st and empties st.
+void Lexer::flush(s::vector<Token>& tokens, Squeezed& st) {
+  if (not st.text.empty()) {
+    s::string_view text = keep(s::move(st.text));
+    s::size_t first = tokens.size();
+    scan(tokens, st, text, 0, false);
+    split_statement(tokens, first, st, text);
+    // a typed FUNCTION header may follow END (also END FUNCTION ... of an
+    // interface body) and INTERFACE, not END INTERFACE
+    st.unit_start = tokens[first].type == TT::INTERFACE or
+        (tokens[first].type == TT::END and
+         (tokens.size() == first + 1 or
+          tokens[first + 1].type != TT::INTERFACE));
+  }
+  st.text.clear();
+  st.lits.clear();
+  st.lnos.clear();
+  st.placed = 0;
+}
+
+// Token at becomes its first length bytes, of type type; what followed is
+// tokenized again, with int_only a number right after it taking digits
+// only.
+void Lexer::split(
+    s::vector<Token>& tokens,
+    s::size_t at,
+    s::size_t length,
+    TT type,
+    const Squeezed& st,
+    s::string_view text,
+    bool int_only) const
+{
+  Token& t = tokens[at];
+  s::size_t from = static_cast<s::size_t>(t.value.data() - text.data()) +
+                   length;
+  t.type = type;
+  t.value = t.value.substr(0, length);
+  tokens.resize(at + 1);
+  scan(tokens, st, text, from, int_only);
+}
+
+// Tokenizes the text from token at on again, a number there taking digits
+// only.
+void Lexer::rescan(
+    s::vector<Token>& tokens,
+    s::size_t at,
+    const Squeezed& st,
+    s::string_view text) const
+{
+  s::size_t from = static_cast<s::size_t>(tokens[at].value.data() -
+                                          text.data());
+  tokens.resize(at);
+  scan(tokens, st, text, from, true);
+}
+
+// Without blanks a statement keyword is glued to the name or number after
+// it (INTEGERX, GOTO10, DO10I=1,10, IF(X)CALLS): classifies the statement
+// whose tokens start at first, as F77 compilers do, and splits the
+// keywords off (ADR-043).  An assignment keeps its target whole (DO10I =
+// 1.10 assigns DO10I).
+void Lexer::split_statement(
+    s::vector<Token>& tokens,
+    s::size_t first,
+    const Squeezed& st,
+    s::string_view text) const
+{
+  if (first >= tokens.size()) return;
+  // DO label var: the label is digits only (DO10D1=1,2)
+  if (is_do_loop(tokens, first)) {
+    if (tokens[first].value.size() > 2)
+      split(tokens, first, 2, TT::DO, st, text, true);
+    return;
+  }
+  if (is_assignment(tokens, first)) return;
+  TT type = tokens[first].type;
+  if (type == TT::IDENTIFIER) {
+    auto [word, kw] = keyword_prefix(tokens[first].value, STATEMENT_KEYWORDS);
+    if (kw == TT::UNKNOWN) return;
+    split(tokens, first, word.size(), kw, st, text, kw == TT::DO);
+    type = kw;
+  }
+  s::size_t next = first + 1;
+  bool word_next = next < tokens.size() and
+                   tokens[next].type == TT::IDENTIFIER;
+
+  if (is_type_keyword(type)) {
+    split_type(tokens, first, st, text);
+
+  } else if (type == TT::IMPLICIT) {
+    // IMPLICIT DOUBLE COMPLEX (Z), ..., at the start of each type
+    for (s::size_t i = next; i < tokens.size(); i++) {
+      if (i != next and tokens[i - 1].type != TT::COMMA) continue;
+      if (tokens[i].type == TT::IDENTIFIER and
+          starts_with_word(tokens[i].value, "double"))
+        split(tokens, i, 6, TT::DOUBLE, st, text);
+    }
+
+  } else if (type == TT::IF) {
+    // the statement of a logical IF
+    if (next >= tokens.size() or tokens[next].type != TT::LPAREN) return;
+    s::size_t stmt = matching_paren(tokens, next) + 1;
+    if (stmt < tokens.size() and tokens[stmt].type != TT::THEN)
+      split_statement(tokens, stmt, st, text);
+
+  } else if (type == TT::ASSIGN) {
+    // ASSIGN 10 TO I
+    s::size_t to = next + 1;
+    if (to < tokens.size() and tokens[next].type == TT::INT_LITERAL and
+        tokens[to].type == TT::IDENTIFIER and
+        starts_with_word(tokens[to].value, "to"))
+      split(tokens, to, 2, TT::TO, st, text);
+
+  } else if (type == TT::DO) {
+    // DO [label [,]] WHILE (e)
+    s::size_t i = next;
+    if (i < tokens.size() and tokens[i].type == TT::INT_LITERAL) i++;
+    if (i < tokens.size() and tokens[i].type == TT::COMMA) i++;
+    if (i < tokens.size() and tokens[i].type == TT::IDENTIFIER and
+        starts_with_word(tokens[i].value, "while"))
+      split(tokens, i, 5, TT::WHILE, st, text);
+
+  } else if (type == TT::END and word_next) {
+    auto [word, kw] = keyword_prefix(tokens[next].value, END_KEYWORDS);
+    if (kw != TT::UNKNOWN) split(tokens, next, word.size(), kw, st, text);
+  }
+}
+
+// After the keyword of a type statement at first: DOUBLE COMPLEX, a length
+// of digits only (REAL*8E1 declares E1) and, where a unit may start, a
+// FUNCTION header (REALFUNCTIONF(X)); elsewhere REAL FUNCTIONF(10) declares
+// the array FUNCTIONF, as in gfortran.
+void Lexer::split_type(
+    s::vector<Token>& tokens,
+    s::size_t first,
+    const Squeezed& st,
+    s::string_view text) const
+{
+  s::size_t i = first + 1;
+  auto at = [&](s::size_t k, TT type) {
+    return k < tokens.size() and tokens[k].type == type;
+  };
+  if (tokens[first].type == TT::DOUBLE and at(i, TT::IDENTIFIER) and
+      starts_with_word(tokens[i].value, "complex")) {
+    split(tokens, i, 7, TT::COMPLEX, st, text);
+    i++;
+  } else if (tokens[first].type == TT::DOUBLE and at(i, TT::COMPLEX)) {
+    i++;
+  }
+  if (at(i, TT::STAR)) {
+    i++;
+    if (at(i, TT::RL_LITERAL) or at(i, TT::DBL_LITERAL))
+      rescan(tokens, i, st, text);
+    if (at(i, TT::LPAREN)) i = matching_paren(tokens, i);
+    i++;
+    if (at(i, TT::COMMA)) i++;
+  }
+  if (not st.unit_start or not at(i, TT::IDENTIFIER) or
+      not at(i + 1, TT::LPAREN) or tokens[i].value.size() <= 8 or
+      not starts_with_word(tokens[i].value, "function"))
+    return;
+  // a dummy argument list: names, '*' and commas (INTEGER FUNCTIONG(3)
+  // declares an array, as in gfortran)
+  s::size_t close = matching_paren(tokens, i + 1);
+  for (s::size_t k = i + 2; k < close; k++)
+    if (not is_word_token(tokens[k].type) and tokens[k].type != TT::COMMA and
+        tokens[k].type != TT::STAR)
+      return;
+  split(tokens, i, 8, TT::FUNCTION, st, text);
 }
 
 // Emits the raw FORMAT specification starting at i as FORMAT_SPEC tokens,
@@ -1041,6 +1334,7 @@ s::vector<Token> Lexer::tokenize(s::string_view source_code, int start_lno) {
   int llno = start_lno;
   int fmt_depth = 0; // FORMAT spec state, see tokenize_format_spec
   OpenLiteral open;  // a constant going on on the next line
+  Squeezed st;       // the statement being read
 
   for (int idx = 0; idx < n; idx++) {
     s::string_view line = lines[idx];
@@ -1106,17 +1400,20 @@ s::vector<Token> Lexer::tokenize(s::string_view source_code, int start_lno) {
     }
     byte_max = s::min(byte_max, line.size());
 
-    // Inline '!' comments end tokenization inside tokenizeCode and
+    // Inline '!' comments end tokenization inside squeeze and
     // tokenize_format_spec, which skip over quoted and Hollerith text.  A
     // constant open on the previous line goes on even in an empty field.
     s::string_view code = byte_src < byte_max
         ? line.substr(byte_src, byte_max - byte_src) : s::string_view();
+    st.llno = llno;
     if (not code.empty() or open.type != TT::UNKNOWN) {
       s::size_t spec = 0;
-      if (fmt_depth == 0) spec = tokenizeCode(tokens, code, lno, llno, open);
-      if (fmt_depth != 0 or spec < code.size())
+      if (fmt_depth == 0) spec = squeeze(st, code, lno, open);
+      if (fmt_depth != 0 or spec < code.size()) {
         fmt_depth = tokenize_format_spec(
-            tokens, code, spec, fmt_depth, lno, llno, open);
+            st.lits, code, spec, fmt_depth, lno, llno, open);
+        place(st);
+      }
     }
 
     // Peek ahead: is the next effective (non-comment, non-empty) line a continuation?
@@ -1130,11 +1427,15 @@ s::vector<Token> Lexer::tokenize(s::string_view source_code, int start_lno) {
     }
 
     if (not next_is_cont) {
-      if (open.type != TT::UNKNOWN) close_literal(tokens, open);
+      if (open.type != TT::UNKNOWN) {
+        close_literal(st.lits, open);
+        place(st);
+      }
       if (fmt_depth > 0)
         throw syntax_error(line_msg(lno,
             "unbalanced parentheses in FORMAT specification"));
       fmt_depth = 0;
+      flush(tokens, st);
       tokens.push_back(Token{TT::NEWLINE, lno, llno, s::string_view{}});
       llno++;
     }

@@ -376,6 +376,12 @@ s::optional<long long> Parser::fold_intrinsic(
   }
   if (name == "INT" or name == "IFIX" or name == "IDINT" or name == "NINT" or
       name == "IDNINT") {
+    // a BOZ value folds only with the default KIND: INT(Z'100000001', 8)
+    // is not the low 32 bits, and its INTEGER*8 type is not modeled
+    // (ADR-041); INT(3, 8) folds to 3
+    if (args.size() > 1 and is_boz(args[0]) and
+        const_int(args[1], at, env) != default_size(TY::INTEGER))
+      return s::nullopt;
     if (s::optional<long long> n = const_int(args[0], at, env)) return n;
     s::optional<double> r = const_real(args[0], at);
     if (not r) return s::nullopt;

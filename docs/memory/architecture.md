@@ -54,6 +54,14 @@ classDiagram
             +int lno
             +int llno
         }
+        class Squeezed {
+            +string text
+            +vector~Token~ lits
+            +vector~int~ lnos
+            +size_t placed
+            +int llno
+            +bool unit_start
+        }
         class Lexer {
             -Config mConf
             -const SourceMap* mMap
@@ -68,7 +76,14 @@ classDiagram
             #isCommentLine(line string) bool
             #isContinuationLine(line string) bool
             #label_tab_pos(line string) size_t
-            #tokenizeCode(tokens vector~Token~, code string, lno int, llno int, open OpenLiteral) size_t
+            #squeeze(st Squeezed, code string_view, lno int, open OpenLiteral) size_t
+            #start_hollerith(st Squeezed, code string_view, h size_t, digits size_t, open OpenLiteral) size_t
+            #flush(tokens vector~Token~, st Squeezed) void
+            #scan(tokens vector~Token~, st Squeezed, text string_view, from size_t, int_only bool) void
+            #split_statement(tokens vector~Token~, first size_t, st Squeezed, text string_view) void
+            #split_type(tokens vector~Token~, first size_t, st Squeezed, text string_view) void
+            #split(tokens vector~Token~, at size_t, length size_t, type TT, st Squeezed, text string_view, int_only bool) void
+            #rescan(tokens vector~Token~, at size_t, st Squeezed, text string_view) void
             #tokenize_format_spec(tokens vector~Token~, code string, i size_t, depth int, lno int, llno int, open OpenLiteral) int
             #resume_literal(tokens vector~Token~, code string_view, open OpenLiteral) size_t
             #close_literal(tokens vector~Token~, open OpenLiteral) void
@@ -991,6 +1006,7 @@ classDiagram
     Lexer --> Config : owns
     Lexer --> Token : produces
     Lexer --> OpenLiteral : carries across lines
+    Lexer --> Squeezed : reads a statement without blanks
     SourceBase --> Config : references
     SourceBase --> Token : owns
     SourceFile --|> SourceBase : extends

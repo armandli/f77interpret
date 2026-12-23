@@ -659,7 +659,7 @@ TEST_F(LexerTest, TokenCMPX_LITERAL) {
   // IDENTIFIER EQUALS CMPX_LITERAL NEWLINE EOF
   ASSERT_GE(toks.size(), 3u);
   EXPECT_EQ(toks[2].type, TT::CMPX_LITERAL);
-  EXPECT_EQ(toks[2].value, "(1.5, -2.0)");
+  EXPECT_EQ(toks[2].value, "(1.5,-2.0)"); // blanks removed (ADR-043)
 }
 
 TEST_F(LexerTest, TokenCHR_LITERAL) {
@@ -928,7 +928,7 @@ TEST_F(LexerTest, ComplexLiteralSignedComponents) {
   auto toks = lex.tokenize(src);
   ASSERT_GE(toks.size(), 3u);
   EXPECT_EQ(toks[2].type, TT::CMPX_LITERAL);
-  EXPECT_EQ(toks[2].value, "(-1.0, +2.5D3)");
+  EXPECT_EQ(toks[2].value, "(-1.0,+2.5D3)");
 }
 
 TEST_F(LexerTest, ParenExprNotComplexLiteral) {
@@ -1052,7 +1052,7 @@ TEST_F(LexerTest, ComplexAfterEquals) {
   auto toks = lex.tokenize(src);
   ASSERT_GE(toks.size(), 3u);
   EXPECT_EQ(toks[2].type, TT::CMPX_LITERAL);
-  EXPECT_EQ(toks[2].value, "(1.0, 2.0)");
+  EXPECT_EQ(toks[2].value, "(1.0,2.0)");
 }
 
 TEST_F(LexerTest, ComplexInsideCallParens) {
@@ -1063,7 +1063,7 @@ TEST_F(LexerTest, ComplexInsideCallParens) {
       TT::CALL, TT::IDENTIFIER, TT::LPAREN, TT::CMPX_LITERAL, TT::RPAREN,
       TT::NEWLINE};
   EXPECT_EQ(types(toks), expect);
-  EXPECT_EQ(toks[3].value, "(1.0, -2.0)");
+  EXPECT_EQ(toks[3].value, "(1.0,-2.0)");
 }
 
 TEST_F(LexerTest, ComplexAfterCommaInPrint) {
@@ -1238,7 +1238,7 @@ TEST_F(LexerTest, CompoundGoTo) {
   auto toks = lex.tokenize(src);
   std::vector<TT> expect = {TT::GOTO, TT::INT_LITERAL, TT::NEWLINE};
   EXPECT_EQ(types(toks), expect);
-  EXPECT_EQ(toks[0].value, "GO TO");
+  EXPECT_EQ(toks[0].value, "GOTO"); // blanks removed (ADR-043)
 }
 
 TEST_F(LexerTest, CompoundGoToManyBlanks) {
@@ -1247,7 +1247,7 @@ TEST_F(LexerTest, CompoundGoToManyBlanks) {
   auto toks = lex.tokenize(src);
   ASSERT_GE(toks.size(), 1u);
   EXPECT_EQ(toks[0].type, TT::GOTO);
-  EXPECT_EQ(toks[0].value, "go   to");
+  EXPECT_EQ(toks[0].value, "goto");
 }
 
 TEST_F(LexerTest, CompoundGoToAcrossContinuation) {
@@ -1256,8 +1256,8 @@ TEST_F(LexerTest, CompoundGoToAcrossContinuation) {
   auto toks = lex.tokenize(src);
   std::vector<TT> expect = {TT::GOTO, TT::INT_LITERAL, TT::NEWLINE};
   EXPECT_EQ(types(toks), expect);
-  // across a continuation line the value is the first word's view
-  EXPECT_EQ(toks[0].value, "GO");
+  // the words joined across the continuation line (ADR-043)
+  EXPECT_EQ(toks[0].value, "GOTO");
 }
 
 TEST_F(LexerTest, SingleWordGotoStillWorks) {
@@ -1284,7 +1284,7 @@ TEST_F(LexerTest, CompoundEndIf) {
   auto toks = lex.tokenize(src);
   std::vector<TT> expect = {TT::ENDIF, TT::NEWLINE};
   EXPECT_EQ(types(toks), expect);
-  EXPECT_EQ(toks[0].value, "END IF");
+  EXPECT_EQ(toks[0].value, "ENDIF");
 }
 
 TEST_F(LexerTest, CompoundElseIf) {
@@ -1293,7 +1293,7 @@ TEST_F(LexerTest, CompoundElseIf) {
   auto toks = lex.tokenize(src);
   ASSERT_GE(toks.size(), 2u);
   EXPECT_EQ(toks[0].type, TT::ELSEIF);
-  EXPECT_EQ(toks[0].value, "ELSE IF");
+  EXPECT_EQ(toks[0].value, "ELSEIF");
   EXPECT_EQ(toks[1].type, TT::LPAREN);
 }
 
@@ -1311,7 +1311,7 @@ TEST_F(LexerTest, CompoundEndFile) {
   auto toks = lex.tokenize(src);
   std::vector<TT> expect = {TT::ENDFILE, TT::INT_LITERAL, TT::NEWLINE};
   EXPECT_EQ(types(toks), expect);
-  EXPECT_EQ(toks[0].value, "END FILE");
+  EXPECT_EQ(toks[0].value, "ENDFILE");
 }
 
 TEST_F(LexerTest, CompoundDoublePrecision) {
@@ -1320,7 +1320,7 @@ TEST_F(LexerTest, CompoundDoublePrecision) {
   auto toks = lex.tokenize(src);
   std::vector<TT> expect = {TT::DBLPREC, TT::IDENTIFIER, TT::NEWLINE};
   EXPECT_EQ(types(toks), expect);
-  EXPECT_EQ(toks[0].value, "DOUBLE PRECISION");
+  EXPECT_EQ(toks[0].value, "DOUBLEPRECISION");
 }
 
 TEST_F(LexerTest, SingleWordDoublePrecision) {
@@ -1346,7 +1346,7 @@ TEST_F(LexerTest, CompoundBlockData) {
   auto toks = lex.tokenize(src);
   std::vector<TT> expect = {TT::BLOCKDATA, TT::IDENTIFIER, TT::NEWLINE};
   EXPECT_EQ(types(toks), expect);
-  EXPECT_EQ(toks[0].value, "BLOCK DATA");
+  EXPECT_EQ(toks[0].value, "BLOCKDATA");
 }
 
 TEST_F(LexerTest, SingleWordBlockData) {
@@ -1678,8 +1678,9 @@ TEST_F(LexerTest, ContinuedCharConstantPaddedToMaxCol) {
   EXPECT_EQ(toks[2].lno, 0);
   EXPECT_EQ(toks[3].lno, 1);
   // the text outlives a copy of the tokens as long as the lexer's texts
+  // (the constant, then the statement's squeezed code, ADR-043)
   std::list<std::string> texts = lex.take_texts();
-  ASSERT_EQ(texts.size(), 1u);
+  ASSERT_EQ(texts.size(), 2u);
   EXPECT_EQ(texts.front().data(), toks[2].value.data());
 }
 
@@ -1836,4 +1837,208 @@ TEST_F(LexerTest, BozLettersStayNames) {
   EXPECT_EQ(toks[0].type, TT::IDENTIFIER);
   EXPECT_EQ(toks[2].type, TT::IDENTIFIER);
   EXPECT_EQ(toks[3].type, TT::LPAREN);
+}
+
+// ============================================================
+// Bug: lexer-blank-policy (F77 3.1.6: blanks are insignificant, ADR-043)
+// ============================================================
+
+// The token values of src joined by '|', the statement ends dropped.
+static std::string values(Lexer& lex, const std::string& src) {
+  std::string out;
+  for (const Token& t : lex.tokenize(src)) {
+    if (t.type == TT::NEWLINE) continue;
+    if (not out.empty()) out += '|';
+    out += std::string(t.value);
+  }
+  return out;
+}
+
+TEST_F(LexerTest, BlanksDoNotSplitNamesOrNumbers) {
+  Lexer lex(cfg);
+  EXPECT_EQ(values(lex, fmtLine("I N T 9 = 1 000")), "INT9|=|1000");
+  EXPECT_EQ(values(lex, fmtLine("X = 1.5 E 3 + 3. 14 + 1 0 . 5")),
+            "X|=|1.5E3|+|3.14|+|10.5");
+  EXPECT_EQ(values(lex, fmtLine("X = 1.0 D 0 + .5 E 2")),
+            "X|=|1.0D0|+|.5E2");
+  auto toks = lex.tokenize(fmtLine("X = 1.5 E 3 + 1 . 0 D 0"));
+  EXPECT_EQ(toks[2].type, TT::RL_LITERAL);
+  EXPECT_EQ(toks[4].type, TT::DBL_LITERAL);
+  // operators: . EQ . is .EQ., * * is **, / / is //
+  toks = lex.tokenize(
+      fmtLine("L = X . EQ . 2 * * 3 . AND . C / / 'A' . N E ."));
+  std::vector<TT> expect = {
+      TT::IDENTIFIER, TT::EQUALS, TT::IDENTIFIER, TT::EQ, TT::INT_LITERAL,
+      TT::DSTAR, TT::INT_LITERAL, TT::AND, TT::IDENTIFIER, TT::DSLASH,
+      TT::CHR_LITERAL, TT::NE, TT::NEWLINE};
+  EXPECT_EQ(types(toks), expect);
+  // constants keep their blanks
+  EXPECT_EQ(values(lex, fmtLine("C = 'A B' // 3HX Y")), "C|=|'A B'|//|3HX Y");
+}
+
+TEST_F(LexerTest, NamesJoinAcrossContinuationLines) {
+  Lexer lex(cfg);
+  // resource/subroutine_4.f and function_1.f: one name each
+  std::string src = fmtLine("INTEGER*4 int8, int9") +
+                    "     +          int10\n" + fmtLine("integer*4 a") +
+                    "     .          b\n" + "     .          c\n";
+  EXPECT_EQ(values(lex, src),
+            "INTEGER|*|4|int8|,|int9int10|integer|*|4|abc");
+  auto toks = lex.tokenize(src);
+  EXPECT_EQ(toks[5].lno, 0); // a joined name is on its first line
+  EXPECT_EQ(toks[5].llno, 0);
+  EXPECT_EQ(toks[10].lno, 2);
+  // numbers and keywords as well
+  EXPECT_EQ(values(lex, fmtLine("GO") + "     $TO 1\n" + "     $0\n"),
+            "GOTO|10");
+}
+
+TEST_F(LexerTest, KeywordsGluedToNamesAreSplit) {
+  Lexer lex(cfg);
+  EXPECT_EQ(values(lex, fmtLine("INTEGERX, Y")), "INTEGER|X|,|Y");
+  EXPECT_EQ(values(lex, fmtLine("CALLSUB(1)")), "CALL|SUB|(|1|)");
+  EXPECT_EQ(values(lex, fmtLine("GOTO10")), "GOTO|10");
+  EXPECT_EQ(values(lex, fmtLine("G O T O 1 0")), "GOTO|10");
+  EXPECT_EQ(values(lex, fmtLine("PRINT*,X")), "PRINT|*|,|X");
+  EXPECT_EQ(values(lex, fmtLine("PRINT10,X")), "PRINT|10|,|X");
+  EXPECT_EQ(values(lex, fmtLine("READ(5,*)X")), "READ|(|5|,|*|)|X");
+  EXPECT_EQ(values(lex, fmtLine("GOTO(10,20)I")), "GOTO|(|10|,|20|)|I");
+  EXPECT_EQ(values(lex, fmtLine("REWIND 10 20")), "REWIND|1020");
+  EXPECT_EQ(values(lex, fmtLine("SUBROUTINESUB(I)")),
+            "SUBROUTINE|SUB|(|I|)");
+  EXPECT_EQ(values(lex, fmtLine("BLOCK DATA B D")), "BLOCKDATA|BD");
+  EXPECT_EQ(values(lex, fmtLine("COMMON / B L K / X")), "COMMON|/|BLK|/|X");
+  EXPECT_EQ(values(lex, fmtLine("IMPLICITREAL*8(A-H),DOUBLECOMPLEX(Z)")),
+            "IMPLICIT|REAL|*|8|(|A|-|H|)|,|DOUBLE|COMPLEX|(|Z|)");
+  EXPECT_EQ(values(lex, fmtLine("END INTERFACE G")), "END|INTERFACE|G");
+  auto toks = lex.tokenize(fmtLine("ASSIGN10TOTOTAL"));
+  std::vector<TT> expect = {TT::ASSIGN, TT::INT_LITERAL, TT::TO,
+                            TT::IDENTIFIER, TT::NEWLINE};
+  EXPECT_EQ(types(toks), expect);
+  EXPECT_EQ(toks[3].value, "TOTAL");
+  // the statement of a logical IF, and IF THEN
+  toks = lex.tokenize(fmtLine("IF(X)GOTO10") + fmtLine("IF(X)THEN") +
+                      fmtLine("E L S E I F (X) T H E N") +
+                      fmtLine("E N D I F"));
+  expect = {TT::IF, TT::LPAREN, TT::IDENTIFIER, TT::RPAREN, TT::GOTO,
+            TT::INT_LITERAL, TT::NEWLINE,
+            TT::IF, TT::LPAREN, TT::IDENTIFIER, TT::RPAREN, TT::THEN,
+            TT::NEWLINE,
+            TT::ELSEIF, TT::LPAREN, TT::IDENTIFIER, TT::RPAREN, TT::THEN,
+            TT::NEWLINE, TT::ENDIF, TT::NEWLINE};
+  EXPECT_EQ(types(toks), expect);
+  toks = lex.tokenize(fmtLine("D O U B L E P R E C I S I O N X") +
+                      fmtLine("DOUBLE COMPLEX Z") + fmtLine("DOWHILE(L)") +
+                      fmtLine("DO 10, WHILE (L)"));
+  expect = {TT::DBLPREC, TT::IDENTIFIER, TT::NEWLINE,
+            TT::DOUBLE, TT::COMPLEX, TT::IDENTIFIER, TT::NEWLINE,
+            TT::DO, TT::WHILE, TT::LPAREN, TT::IDENTIFIER, TT::RPAREN,
+            TT::NEWLINE,
+            TT::DO, TT::INT_LITERAL, TT::COMMA, TT::WHILE, TT::LPAREN,
+            TT::IDENTIFIER, TT::RPAREN, TT::NEWLINE};
+  EXPECT_EQ(types(toks), expect);
+}
+
+// An assignment keeps its target whole: DO 10 I = 1.10 assigns DO10I;
+// with a ',' after the '=' it is a DO loop (F77 11.10.1, gfortran).
+TEST_F(LexerTest, DoLoopOrAssignment) {
+  Lexer lex(cfg);
+  EXPECT_EQ(values(lex, fmtLine("DO 10 I = 1.10")), "DO10I|=|1.10");
+  EXPECT_EQ(values(lex, fmtLine("DO 10 I = F(1, 2)")),
+            "DO10I|=|F|(|1|,|2|)");
+  EXPECT_EQ(values(lex, fmtLine("DO10I=1,10")), "DO|10|I|=|1|,|10");
+  EXPECT_EQ(values(lex, fmtLine("DO 10, I = 1, 10")),
+            "DO|10|,|I|=|1|,|10");
+  EXPECT_EQ(values(lex, fmtLine("DO I = 1, 10")), "DO|I|=|1|,|10");
+  // the label is digits only
+  EXPECT_EQ(values(lex, fmtLine("DO 10 D1 = 1, 2")), "DO|10|D1|=|1|,|2");
+  EXPECT_EQ(values(lex, fmtLine("DO 10 E5 = 1, 2")), "DO|10|E5|=|1|,|2");
+  // names that look like keywords stay assignment targets
+  auto toks = lex.tokenize(fmtLine("IF(I) = 1") + fmtLine("REAL = 2.0") +
+                           fmtLine("DO = 1") + fmtLine("REAL X = 1") +
+                           fmtLine("CALL S (1) = 2"));
+  std::vector<TT> expect = {
+      TT::IF, TT::LPAREN, TT::IDENTIFIER, TT::RPAREN, TT::EQUALS,
+      TT::INT_LITERAL, TT::NEWLINE,
+      TT::REAL, TT::EQUALS, TT::RL_LITERAL, TT::NEWLINE,
+      TT::DO, TT::EQUALS, TT::INT_LITERAL, TT::NEWLINE,
+      TT::IDENTIFIER, TT::EQUALS, TT::INT_LITERAL, TT::NEWLINE,
+      TT::IDENTIFIER, TT::LPAREN, TT::INT_LITERAL, TT::RPAREN, TT::EQUALS,
+      TT::INT_LITERAL, TT::NEWLINE};
+  EXPECT_EQ(types(toks), expect);
+  EXPECT_EQ(toks[15].value, "REALX");
+  EXPECT_EQ(toks[19].value, "CALLS");
+}
+
+TEST_F(LexerTest, TypeStatementLengthAndFunctionHeader) {
+  Lexer lex(cfg);
+  // the length is digits only: REAL*8E1 declares E1 (gfortran)
+  EXPECT_EQ(values(lex, fmtLine("REAL*8 E1, D2")), "REAL|*|8|E1|,|D2");
+  EXPECT_EQ(values(lex, fmtLine("CHARACTER*8 D1E2")), "CHARACTER|*|8|D1E2");
+  EXPECT_EQ(values(lex, fmtLine("X = REAL*8E1")), "X|=|REAL|*|8E1");
+  // a typed FUNCTION header where a unit may start, else a declaration
+  EXPECT_EQ(values(lex, fmtLine("REAL FUNCTION F(X)") + fmtLine("END") +
+                        fmtLine("INTEGER*4 FUNCTION G(A, B)") +
+                        fmtLine("REAL FUNCTION H(10)")),
+            "REAL|FUNCTION|F|(|X|)|END|INTEGER|*|4|FUNCTION|G|(|A|,|B|)|"
+            "REAL|FUNCTIONH|(|10|)");
+  EXPECT_EQ(values(lex, fmtLine("INTEGER FUNCTION G(3)")),
+            "INTEGER|FUNCTIONG|(|3|)");
+  EXPECT_EQ(values(lex, fmtLine("REAL FUNCTION Q")), "REAL|FUNCTIONQ");
+  EXPECT_EQ(values(lex, fmtLine("INTERFACE") +
+                        fmtLine("DOUBLE PRECISION FUNCTION F(X)") +
+                        fmtLine("END FUNCTION") +
+                        fmtLine("CHARACTER*(*) FUNCTION G()")),
+            "INTERFACE|DOUBLEPRECISION|FUNCTION|F|(|X|)|END|FUNCTION|"
+            "CHARACTER|*|(|*|)|FUNCTION|G|(|)");
+}
+
+TEST_F(LexerTest, HollerithCountWithBlanks) {
+  Lexer lex(cfg);
+  std::string src = fmtLine("DATA C /1 0HABCDEFGHIJ/, D /2 HX Y/");
+  auto toks = lex.tokenize(src);
+  ASSERT_GE(toks.size(), 9u);
+  EXPECT_EQ(toks[3].type, TT::HOLLERITH);
+  EXPECT_EQ(toks[3].value, "10HABCDEFGHIJ");
+  EXPECT_EQ(toks[8].type, TT::HOLLERITH);
+  EXPECT_EQ(toks[8].value, "2HX ");
+  // the count on the line before the H
+  src = fmtLine("CALL S(1") + "     +2HABCDEFGHIJKL)\n";
+  toks = lex.tokenize(src);
+  EXPECT_EQ(toks[3].value, "12HABCDEFGHIJKL");
+  EXPECT_EQ(toks[3].lno, 0);
+  // no count: the end of a name, the fraction of a real, a type length
+  EXPECT_EQ(values(lex, fmtLine("DO 10 H = 1, 2")), "DO|10|H|=|1|,|2");
+  EXPECT_EQ(values(lex, fmtLine("CHARACTER*8 HX")), "CHARACTER|*|8|HX");
+  EXPECT_EQ(values(lex, fmtLine("REAL*8 H")), "REAL|*|8|H");
+  EXPECT_EQ(values(lex, fmtLine("X = A2 H")), "X|=|A2H");
+  // after a dotted operator it is one
+  toks = lex.tokenize(fmtLine("IF (C .EQ. 2HAB) STOP"));
+  EXPECT_EQ(toks[4].type, TT::HOLLERITH);
+  EXPECT_EQ(lex_error(lex, fmtLine("X = 0 HABC")),
+            "line 1: invalid Hollerith constant '0HABC'");
+}
+
+TEST_F(LexerTest, FormatAndBozWithBlanks) {
+  Lexer lex(cfg);
+  // FORMAT spelled with blanks or over a line keeps its text
+  std::string src = fmtLabel("100", "F O R M A T (I 5, 2H A)") +
+                    fmtLabel("200", "FOR") + "     $MAT (I5)\n";
+  auto toks = lex.tokenize(src);
+  std::vector<TT> expect = {TT::LABEL, TT::FORMAT, TT::FORMAT_SPEC,
+                            TT::NEWLINE, TT::LABEL, TT::FORMAT,
+                            TT::FORMAT_SPEC, TT::NEWLINE};
+  EXPECT_EQ(types(toks), expect);
+  EXPECT_EQ(toks[2].value, "(I 5, 2H A)");
+  EXPECT_EQ(toks[5].value, "FORMAT");
+  EXPECT_EQ(values(lex, fmtLine("DATA I, J /Z '1 F', B'1'/")),
+            "DATA|I|,|J|/|Z '1 F'|,|B'1'|/");
+}
+
+TEST_F(LexerTest, BlankJoinedErrorsShowTheJoinedText) {
+  Lexer lex(cfg);
+  EXPECT_EQ(lex_error(lex, fmtLine("X = 1.0 E") + "     +X\n"),
+            "line 1: malformed exponent in '1.0EX'");
+  EXPECT_EQ(lex_error(lex, fmtLine("X = 1") + "     +.0E + Y\n"),
+            "line 1: malformed exponent in '1.0E+Y'");
 }

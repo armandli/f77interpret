@@ -166,4 +166,16 @@ TEST(ReplTest, ParseBlockReturnsTheNewStatements) {
   EXPECT_TRUE(parser.parse_block(isf.tokens().size()).empty());
 }
 
+// The fixed-form blank rules apply to input lines too (ADR-043)
+TEST(ReplTest, BlanksAreInsignificant) {
+  ReplRun r = run("INTEGER I N T 9\nINT9 = 1 000\nDO 10 I = 1.10\n\n"
+                  "REAL FUNCTION F(X)\nF = X\nEND\n\nGO TO 2 0\n20 CONTINUE\n");
+  EXPECT_EQ(r.err, "");
+  EXPECT_TRUE(has(r.out, "Decl { type=INTEGER, name=\"INT9\" }")) << r.out;
+  EXPECT_TRUE(has(r.out, "Lit { type=INTEGER, value=\"1000\" }")) << r.out;
+  EXPECT_TRUE(has(r.out, "Var { name=\"DO10I\", type=REAL }")) << r.out;
+  EXPECT_TRUE(has(r.out, "Function { name=\"F\", params=[X], "
+                         "return_type=REAL }")) << r.out;
+}
+
 } // namespace f77i

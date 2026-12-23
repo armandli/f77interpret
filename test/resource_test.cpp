@@ -41,20 +41,21 @@ const std::map<std::string, Expected>& expectations() {
     // fix-resource-fib kanban item
     {"fib_fun.f", {"line 11: 'FIB' cannot be called recursively from its "
                    "own unit (RECURSIVE is not supported)", "recursion"}},
-    // continuation lines starting with '.' join "b" and "c" to "a" as
-    // "integer*4 a b c"; gfortran accepts it: blanks are insignificant, so
-    // it declares the name ABC (lexer-blank-policy, not supported)
-    {"function_1.f", {"line 3: unexpected 'b'", "blank policy"}},
+    // continuation lines starting with '.' join "b" and "c" to "a"; blanks
+    // are insignificant, so "integer*4 a b c" declares the name ABC, as in
+    // gfortran (ADR-043)
+    {"function_1.f", {nullptr, "blank-insensitive names"}},
     {"function_2.f", {nullptr, "valid"}},
     // an include fragment: an INTERFACE block (ADR-036) without END, parsed
     // through test/include_host.f (ADR-038; gfortran accepts the host)
     {"interface_1.f", {nullptr, "include fragment", "include_host.f"}},
     // lexer errors (gfortran: unterminated constant, bad label and
-    // continuation fields)
+    // continuation fields); the misplaced END is a continuation line whose
+    // code joins the name (ADR-043)
     {"invalid_1.f", {"line 2: exceeds maximum column 72", "lexer"}},
-    {"invalid_2.f", {"unrecognized statement starting with 'BROUTINE'",
+    {"invalid_2.f", {"unrecognized statement starting with 'BROUTINEsubD'",
                      "label field"}},
-    {"invalid_3.f", {"unrecognized statement starting with 'UBROUTINE'",
+    {"invalid_3.f", {"unrecognized statement starting with 'UBROUTINEsubND'",
                      "continuation"}},
     {"invalid_4.f", {"line 3: missing END statement", "continuation"}},
     {"invalid_5.f", {"unrecognized statement starting with 'NTEGER'",
@@ -69,9 +70,9 @@ const std::map<std::string, Expected>& expectations() {
     {"subroutine_1.f", {nullptr, "valid"}},
     {"subroutine_2.f", {nullptr, "valid"}},
     {"subroutine_3.f", {nullptr, "valid"}},
-    // gfortran accepts it: blanks are insignificant, so int9 and the
-    // continued int10 form one name (lexer-blank-policy, not supported)
-    {"subroutine_4.f", {"line 3: unexpected 'int10'", "blank policy"}},
+    // blanks are insignificant, so int9 and the continued int10 form the
+    // one name INT9INT10, as in gfortran (ADR-043)
+    {"subroutine_4.f", {nullptr, "blank-insensitive names"}},
     {"subroutine_5.f", {nullptr, "valid"}},
     {"subroutine_6.f", {nullptr, "valid"}},
     // GET_PNUM and GET_UUID are declared INTEGER*4 in SUB1

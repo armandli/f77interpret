@@ -268,9 +268,7 @@ void Parser::parse_do_while() {
   accept(TT::COMMA);
   if (not accept(TT::WHILE)) {
     if (has_top_level(TT::EQUALS, mPos))
-      error(start, "DO statement needs a ',' after the initial value "
-            "(blank-insensitive assignment to a DO... variable is not "
-            "supported)");
+      error(start, "DO statement needs a ',' after the initial value");
     unexpected(peek());
   }
   if (terminal != kInvalidLabel and terminal == mLabel)

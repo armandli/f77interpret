@@ -180,7 +180,7 @@ TEST_F(ParserIoTest, WriteAndPrintForms) {
   w = &io("WRITE (6, *), X");
   EXPECT_EQ(items(*w), "X");
   w = &io("WRITE (6, *) X+1, 'abc', 2*3, SIN(X), (1.0, 2.0), .TRUE.");
-  EXPECT_EQ(items(*w), "(+ X 1) 'abc' (* 2 3) SIN(X) (1.0, 2.0) .TRUE.");
+  EXPECT_EQ(items(*w), "(+ X 1) 'abc' (* 2 3) SIN(X) (1.0,2.0) .TRUE.");
   const IoStmt* p = &io("PRINT *, X");
   EXPECT_NE(dynamic_cast<const Print*>(p), nullptr);
   EXPECT_EQ(specs(*p), "FMT:*");
@@ -412,14 +412,14 @@ TEST_F(ParserIoTest, InputItems) {
 
 TEST_F(ParserIoTest, OutputItemsAndParenthesisAmbiguity) {
   const IoStmt* w = &io("WRITE (6, *) (X+1)*2, (X), (1.0, 2.0), (1, 2)");
-  EXPECT_EQ(items(*w), "(* (+ X 1) 2) X (1.0, 2.0) (1, 2)");
+  EXPECT_EQ(items(*w), "(* (+ X 1) 2) X (1.0,2.0) (1,2)");
   w = &io("WRITE (6, *) ((A(I,J), I=1,3), J=1,3), (A(1,K), B(K), K=1,3,2)",
           {"DIMENSION A(3,3), B(3)"});
   EXPECT_EQ(items(*w),
             "((A[I,J],I=1,3),J=1,3) (A[1,K],B[K],K=1,3,2)");
   // an implied DO whose first items look like a complex constant
   w = &io("PRINT *, (1, 2, I=1,2), (1.0, I=1,2), ((1.0, 2.0), I=1,2)");
-  EXPECT_EQ(items(*w), "(1,2,I=1,2) (1.0,I=1,2) ((1.0, 2.0),I=1,2)");
+  EXPECT_EQ(items(*w), "(1,2,I=1,2) (1.0,I=1,2) ((1.0,2.0),I=1,2)");
   w = &io("PRINT *, ((A(I)+1)*2, I .EQ. 1, I=1,3)", {"DIMENSION A(3)"});
   EXPECT_EQ(items(*w), "((* (+ A[I] 1) 2),(eq I 1),I=1,3)");
   expect_errors({

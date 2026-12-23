@@ -84,13 +84,6 @@ s::size_t char_literal_length(s::string_view text) {
   return len;
 }
 
-bool starts_with_do_label(s::string_view name) {
-  return name.size() > 2 and
-         s::toupper(static_cast<unsigned char>(name[0])) == 'D' and
-         s::toupper(static_cast<unsigned char>(name[1])) == 'O' and
-         s::isdigit(static_cast<unsigned char>(name[2]));
-}
-
 Expr make_binary(BOP op, Expr left, Expr right, FunType type) {
   auto node = s::make_unique<BinaryOp>(
       op, left.node.get(), right.node.get(), type);
@@ -1166,9 +1159,6 @@ s::unique_ptr<ASTNode> Parser::parse_assignment() {
   expect(TT::EQUALS, "'='");
   note_use(name);
   Expr value = parse_expr();
-  if (at(TT::COMMA) and starts_with_do_label(name))
-    error(peek(), "blank-insensitive DO statement '" + s::string(name) +
-          " = ...' is not supported; write DO label var = ...");
   auto node = s::make_unique<Assign>(
       target.node.get(), value.node.get(), mLabel);
   target.node.release();
