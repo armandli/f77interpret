@@ -45,11 +45,22 @@ enum class IR : int {
   PART,   // REAL, AIMAG: COMPLEX*n gives REAL*(n/2), others default REAL
 };
 
+// No upper bound on the argument count (MAX, MIN and their specific names).
+constexpr s::uint8_t MANY_ARGS = UINT8_MAX;
+
 struct IntrinsicInfo {
   FunType fixed;
   IR rule;
   s::uint8_t domain;  // bit per TY the arguments may have, for non-FIXED
+  // argument counts gfortran accepts, a KIND argument included
+  // (INT(A, KIND), CMPLX(X, Y, KIND))
+  s::uint8_t min_args;
+  s::uint8_t max_args;
+  // position of the KIND argument (INT(A, KIND): 1), 0 for none; it gives
+  // the kind of the fixed type, or of REAL for REAL, AINT and ANINT
+  s::uint8_t kind_index;
 };
+static_assert(sizeof(IntrinsicInfo) <= 24);
 
 // The F77 intrinsic functions (table 5) and the double complex extensions
 // DCMPLX, DCONJG, DIMAG and DREAL, looked up case-insensitively.

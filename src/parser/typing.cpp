@@ -27,67 +27,99 @@ int type_class(TY type) {
   return is_real(type) ? static_cast<int>(TY::REAL) : static_cast<int>(type);
 }
 
-IntrinsicInfo fixed(FunType type) { return IntrinsicInfo{type, IR::FIXED, 0}; }
-
-IntrinsicInfo fixed(TY type) { return fixed(FunType(type)); }
-
-IntrinsicInfo generic(IR rule, s::uint8_t domain) {
-  return IntrinsicInfo{FunType(TY::UNKNOWN), rule, domain};
+IntrinsicInfo fixed(
+    FunType type,
+    s::uint8_t min_args = 1,
+    s::uint8_t max_args = 1,
+    s::uint8_t kind_index = 0)
+{
+  return IntrinsicInfo{type, IR::FIXED, 0, min_args, max_args, kind_index};
 }
 
+IntrinsicInfo fixed(
+    TY type,
+    s::uint8_t min_args = 1,
+    s::uint8_t max_args = 1,
+    s::uint8_t kind_index = 0)
+{
+  return fixed(FunType(type), min_args, max_args, kind_index);
+}
+
+IntrinsicInfo generic(
+    IR rule,
+    s::uint8_t domain,
+    s::uint8_t min_args = 1,
+    s::uint8_t max_args = 1,
+    s::uint8_t kind_index = 0)
+{
+  return IntrinsicInfo{
+    FunType(TY::UNKNOWN), rule, domain, min_args, max_args, kind_index,
+  };
+}
+
+// Argument counts as gfortran -std=legacy checks them: the F77 ones plus
+// the KIND argument of INT, NINT, ICHAR, LEN, INDEX, REAL, AINT, ANINT,
+// CHAR and CMPLX, the BACK argument of INDEX and ATAN(Y, X) (Fortran 90 and
+// 2008); the specific names take none (IFIX(2.0, 8): Too many arguments).
 const umap<s::string, IntrinsicInfo>& intrinsic_table() {
+  constexpr s::uint8_t N = MANY_ARGS;
   static const umap<s::string, IntrinsicInfo> table = {
-    {"INT", fixed(TY::INTEGER)}, {"IFIX", fixed(TY::INTEGER)},
-    {"IDINT", fixed(TY::INTEGER)}, {"NINT", fixed(TY::INTEGER)},
-    {"IDNINT", fixed(TY::INTEGER)}, {"ICHAR", fixed(TY::INTEGER)},
-    {"LEN", fixed(TY::INTEGER)}, {"INDEX", fixed(TY::INTEGER)},
-    {"IABS", fixed(TY::INTEGER)}, {"ISIGN", fixed(TY::INTEGER)},
-    {"IDIM", fixed(TY::INTEGER)}, {"MAX0", fixed(TY::INTEGER)},
-    {"MIN0", fixed(TY::INTEGER)}, {"MAX1", fixed(TY::INTEGER)},
-    {"MIN1", fixed(TY::INTEGER)},
+    {"INT", fixed(TY::INTEGER, 1, 2, 1)}, {"IFIX", fixed(TY::INTEGER)},
+    {"IDINT", fixed(TY::INTEGER)}, {"NINT", fixed(TY::INTEGER, 1, 2, 1)},
+    {"IDNINT", fixed(TY::INTEGER)}, {"ICHAR", fixed(TY::INTEGER, 1, 2, 1)},
+    {"LEN", fixed(TY::INTEGER, 1, 2, 1)},
+    {"INDEX", fixed(TY::INTEGER, 2, 4, 3)},
+    {"IABS", fixed(TY::INTEGER)}, {"ISIGN", fixed(TY::INTEGER, 2, 2)},
+    {"IDIM", fixed(TY::INTEGER, 2, 2)}, {"MAX0", fixed(TY::INTEGER, 2, N)},
+    {"MIN0", fixed(TY::INTEGER, 2, N)}, {"MAX1", fixed(TY::INTEGER, 2, N)},
+    {"MIN1", fixed(TY::INTEGER, 2, N)},
     {"FLOAT", fixed(TY::REAL)}, {"SNGL", fixed(TY::REAL)},
-    {"AMAX0", fixed(TY::REAL)}, {"AMIN0", fixed(TY::REAL)},
-    {"AMAX1", fixed(TY::REAL)}, {"AMIN1", fixed(TY::REAL)},
+    {"AMAX0", fixed(TY::REAL, 2, N)}, {"AMIN0", fixed(TY::REAL, 2, N)},
+    {"AMAX1", fixed(TY::REAL, 2, N)}, {"AMIN1", fixed(TY::REAL, 2, N)},
     {"ALOG", fixed(TY::REAL)}, {"ALOG10", fixed(TY::REAL)},
-    {"AMOD", fixed(TY::REAL)}, {"CABS", fixed(TY::REAL)},
-    {"DBLE", fixed(TY::DOUBLE)}, {"DPROD", fixed(TY::DOUBLE)},
+    {"AMOD", fixed(TY::REAL, 2, 2)}, {"CABS", fixed(TY::REAL)},
+    {"DBLE", fixed(TY::DOUBLE)}, {"DPROD", fixed(TY::DOUBLE, 2, 2)},
     {"DABS", fixed(TY::DOUBLE)}, {"DSQRT", fixed(TY::DOUBLE)},
     {"DEXP", fixed(TY::DOUBLE)}, {"DLOG", fixed(TY::DOUBLE)},
     {"DLOG10", fixed(TY::DOUBLE)}, {"DSIN", fixed(TY::DOUBLE)},
     {"DCOS", fixed(TY::DOUBLE)}, {"DTAN", fixed(TY::DOUBLE)},
     {"DASIN", fixed(TY::DOUBLE)}, {"DACOS", fixed(TY::DOUBLE)},
-    {"DATAN", fixed(TY::DOUBLE)}, {"DATAN2", fixed(TY::DOUBLE)},
+    {"DATAN", fixed(TY::DOUBLE)}, {"DATAN2", fixed(TY::DOUBLE, 2, 2)},
     {"DSINH", fixed(TY::DOUBLE)}, {"DCOSH", fixed(TY::DOUBLE)},
-    {"DTANH", fixed(TY::DOUBLE)}, {"DMOD", fixed(TY::DOUBLE)},
-    {"DSIGN", fixed(TY::DOUBLE)}, {"DDIM", fixed(TY::DOUBLE)},
+    {"DTANH", fixed(TY::DOUBLE)}, {"DMOD", fixed(TY::DOUBLE, 2, 2)},
+    {"DSIGN", fixed(TY::DOUBLE, 2, 2)}, {"DDIM", fixed(TY::DOUBLE, 2, 2)},
     {"DINT", fixed(TY::DOUBLE)}, {"DNINT", fixed(TY::DOUBLE)},
-    {"DMAX1", fixed(TY::DOUBLE)}, {"DMIN1", fixed(TY::DOUBLE)},
+    {"DMAX1", fixed(TY::DOUBLE, 2, N)}, {"DMIN1", fixed(TY::DOUBLE, 2, N)},
     {"DIMAG", fixed(TY::DOUBLE)}, {"DREAL", fixed(TY::DOUBLE)},
-    {"CMPLX", fixed(TY::COMPLEX)}, {"CSQRT", fixed(TY::COMPLEX)},
+    {"CMPLX", fixed(TY::COMPLEX, 1, 3, 2)}, {"CSQRT", fixed(TY::COMPLEX)},
     {"CEXP", fixed(TY::COMPLEX)}, {"CLOG", fixed(TY::COMPLEX)},
     {"CSIN", fixed(TY::COMPLEX)}, {"CCOS", fixed(TY::COMPLEX)},
-    {"DCMPLX", fixed(FunType(TY::COMPLEX, 16))},
+    {"DCMPLX", fixed(FunType(TY::COMPLEX, 16), 1, 2)},
     {"DCONJG", fixed(FunType(TY::COMPLEX, 16))},
-    {"CHAR", fixed(TY::CHARACTER)},
-    {"LGE", fixed(TY::LOGICAL)}, {"LGT", fixed(TY::LOGICAL)},
-    {"LLE", fixed(TY::LOGICAL)}, {"LLT", fixed(TY::LOGICAL)},
+    {"CHAR", fixed(TY::CHARACTER, 1, 2)},
+    {"LGE", fixed(TY::LOGICAL, 2, 2)}, {"LGT", fixed(TY::LOGICAL, 2, 2)},
+    {"LLE", fixed(TY::LOGICAL, 2, 2)}, {"LLT", fixed(TY::LOGICAL, 2, 2)},
     {"ABS", generic(IR::ABS, NUMERIC)},
-    {"MOD", generic(IR::SAME, INT_REAL)}, {"SIGN", generic(IR::SAME, INT_REAL)},
-    {"DIM", generic(IR::SAME, INT_REAL)}, {"MAX", generic(IR::SAME, INT_REAL)},
-    {"MIN", generic(IR::SAME, INT_REAL)},
-    {"AINT", generic(IR::SAME, REAL_ONLY)},
-    {"ANINT", generic(IR::SAME, REAL_ONLY)},
+    {"MOD", generic(IR::SAME, INT_REAL, 2, 2)},
+    {"SIGN", generic(IR::SAME, INT_REAL, 2, 2)},
+    {"DIM", generic(IR::SAME, INT_REAL, 2, 2)},
+    {"MAX", generic(IR::SAME, INT_REAL, 2, N)},
+    {"MIN", generic(IR::SAME, INT_REAL, 2, N)},
+    {"AINT", generic(IR::SAME, REAL_ONLY, 1, 2, 1)},
+    {"ANINT", generic(IR::SAME, REAL_ONLY, 1, 2, 1)},
     {"LOG10", generic(IR::SAME, REAL_ONLY)},
-    {"ATAN2", generic(IR::SAME, REAL_ONLY)},
+    {"ATAN2", generic(IR::SAME, REAL_ONLY, 2, 2)},
     // gfortran accepts COMPLEX arguments for these (Fortran 2008)
     {"SQRT", generic(IR::SAME, FLOAT)}, {"EXP", generic(IR::SAME, FLOAT)},
     {"LOG", generic(IR::SAME, FLOAT)}, {"SIN", generic(IR::SAME, FLOAT)},
     {"COS", generic(IR::SAME, FLOAT)}, {"TAN", generic(IR::SAME, FLOAT)},
     {"ASIN", generic(IR::SAME, FLOAT)}, {"ACOS", generic(IR::SAME, FLOAT)},
-    {"ATAN", generic(IR::SAME, FLOAT)}, {"SINH", generic(IR::SAME, FLOAT)},
-    {"COSH", generic(IR::SAME, FLOAT)}, {"TANH", generic(IR::SAME, FLOAT)},
+    {"ATAN", generic(IR::SAME, FLOAT, 1, 2)},
+    {"SINH", generic(IR::SAME, FLOAT)}, {"COSH", generic(IR::SAME, FLOAT)},
+    {"TANH", generic(IR::SAME, FLOAT)},
     {"CONJG", generic(IR::SAME, CPLX)},
-    {"REAL", generic(IR::PART, NUMERIC)}, {"AIMAG", generic(IR::PART, CPLX)},
+    {"REAL", generic(IR::PART, NUMERIC, 1, 2, 1)},
+    {"AIMAG", generic(IR::PART, CPLX)},
   };
   return table;
 }

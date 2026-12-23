@@ -52,7 +52,12 @@ struct Squeezed {
   s::vector<int>   lnos;
   s::size_t        placed = 0;        // lits with their blank in text
   int              llno = 0;
+  // line of the first quote when the statement starts like a Hollerith
+  // STOP or PAUSE code (STOP 2HA'), else -1; decided at its end
+  int              stop_quote_lno = -1;
   bool             unit_start = true; // a typed FUNCTION header may follow
+  bool             quote_seen = false;
+  bool             stop_quote_inside = false; // among the Hollerith chars
 };
 
 struct Lexer {
@@ -133,7 +138,10 @@ protected:
       s::vector<Token>& tokens, s::string_view code, OpenLiteral& open);
   void close_literal(s::vector<Token>& tokens, OpenLiteral& open);
   void check_boz(s::string_view text, int lno) const;
-  void check_postfix_boz(s::string_view literal, s::string_view code,
+  void note_stop_quote(Squeezed& st, s::string_view code, s::size_t i,
+                       int lno) const;
+  void check_stop_code(const Squeezed& st, const OpenLiteral& open) const;
+  void check_postfix_boz(const Squeezed& st, s::string_view code,
                          s::size_t i, int lno) const;
   s::size_t padding(s::string_view code) const;
   s::string_view keep(s::string text) {

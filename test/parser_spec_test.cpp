@@ -488,6 +488,8 @@ TEST_F(ParserSpecTest, ParameterErrors) {
      "line 1: PARAMETER 'X' of type REAL cannot have a CHARACTER value"},
     {{"PARAMETER (R = .TRUE.)"},
      "line 1: PARAMETER 'R' of type REAL cannot have a LOGICAL value"},
+    {{"CHARACTER*2 C", "PARAMETER (C = 1)"},
+     "line 2: PARAMETER 'C' of type CHARACTER cannot have an INTEGER value"},
     {{"IMPLICIT NONE", "PARAMETER (N = 1)"},
      "line 2: PARAMETER 'N' has no type"},
     {{"DATA X /1.0/", "PARAMETER (X = 1.0)"},
@@ -974,9 +976,126 @@ TEST_F(ParserSpecTest, IntKindResults) {
     // gfortran accepts INTEGER*16, unsupported here like its declaration
     {{"X = INT(3, 16)"}, "line 1: unsupported kind INTEGER*16 in INT"},
   });
-  // a KIND not known statically leaves default INTEGER (gfortran: must be
-  // a constant)
-  EXPECT_EQ(expr_type(parse_expr("INT(3, K)")).size, 4u);
+  // a KIND argument must be a constant (gfortran: "'kind' argument of
+  // 'int' intrinsic at (1) must be a constant"; before parser-type-followups
+  // it left default INTEGER)
+  expect_errors({
+    {{"K = 4", "I = INT(3.5, K)"},
+     "line 2: KIND argument of INT must be a constant"},
+    {{"K = 4", "I = NINT(3.5, K + 1)"},
+     "line 2: KIND argument of NINT must be a constant"},
+  });
+  EXPECT_EQ(expr_type(parse_expr("INT(3, K)", {"PARAMETER (K = 2)"})).size,
+            2u);
+}
+
+// parser-type-followups, gfortran -std=legacy (checked with KIND()): a
+// KIND argument types REAL, AINT, ANINT (REAL*KIND), CMPLX (COMPLEX of
+// twice KIND bytes), ICHAR, LEN and INDEX (INTEGER*KIND).
+TEST_F(ParserSpecTest, KindArgumentResults) {
+  struct Case { const char* expr; TY type; std::size_t size; };
+  const Case kinds[] = {
+    {"REAL(1, 8)", TY::DOUBLE, 8}, {"REAL(1, 4)", TY::REAL, 4},
+    {"REAL(1, 16)", TY::REAL, 16}, {"REAL((1D0, 1D0), 4)", TY::REAL, 4},
+    {"REAL(Z'3F800000', 8)", TY::DOUBLE, 8},
+    {"CMPLX(1.0, 2.0, 8)", TY::COMPLEX, 16},
+    {"CMPLX(1.0, 2.0, 16)", TY::COMPLEX, 32},
+    {"CMPLX(1.0, 2.0, 4)", TY::COMPLEX, 8},
+    {"AINT(1D0, 4)", TY::REAL, 4}, {"ANINT(1.5, 8)", TY::DOUBLE, 8},
+    {"ICHAR('A', 2)", TY::INTEGER, 2}, {"LEN('AB', 1)", TY::INTEGER, 1},
+    {"INDEX('A', 'B', .FALSE., 8)", TY::INTEGER, 8},
+    {"INDEX('A', 'B', .FALSE.)", TY::INTEGER, 4},
+    {"REAL(1)", TY::REAL, 4}, {"CMPLX(1.0, 2.0)", TY::COMPLEX, 8},
+  };
+  for (const Case& c : kinds) {
+    FunType t = expr_type(parse_expr(c.expr, {}, "COMPLEX*32"));
+    EXPECT_EQ(t.type, c.type) << c.expr;
+    EXPECT_EQ(t.size, c.size) << c.expr;
+  }
+  expect_errors({
+    // gfortran: Invalid kind for REAL at (1)
+    {{"X = REAL(1, 3)"}, "line 1: invalid kind 3 for REAL in REAL"},
+    {{"X = REAL(1, 10)"}, "line 1: invalid kind 10 for REAL in REAL"},
+    {{"X = AINT(1.5, 2)"}, "line 1: invalid kind 2 for REAL in AINT"},
+    {{"Z = CMPLX(1.0, 2.0, 3)"},
+     "line 1: invalid kind 3 for COMPLEX in CMPLX"},
+    {{"I = ICHAR('A', 3)"}, "line 1: invalid kind 3 for INTEGER in ICHAR"},
+    {{"X = REAL(1, 2.0)"},
+     "line 1: KIND argument of REAL must be INTEGER, not REAL"},
+    {{"Z = CMPLX(1.0, 2.0, 2.0)"},
+     "line 1: KIND argument of CMPLX must be INTEGER, not REAL"},
+    {{"K = 4", "X = REAL(1, K)"},
+     "line 2: KIND argument of REAL must be a constant"},
+    {{"K = 8", "Z = CMPLX(1.0, 2.0, K)"},
+     "line 2: KIND argument of CMPLX must be a constant"},
+  });
+}
+
+// gfortran -std=legacy argument counts: "Too many arguments in call to
+// 'ifix'" (the specific names take no KIND), "Missing actual argument 'p'
+// in call to 'mod'", "Intrinsic 'max' at (1) must have at least two
+// arguments".
+TEST_F(ParserSpecTest, IntrinsicArgumentCounts) {
+  expect_errors({
+    {{"I = IFIX(2.0, 8)"}, "line 1: too many arguments in call to 'IFIX'"},
+    {{"I = IDINT(2.0D0, 8)"},
+     "line 1: too many arguments in call to 'IDINT'"},
+    {{"X = FLOAT(2, 8)"}, "line 1: too many arguments in call to 'FLOAT'"},
+    {{"X = SNGL(2.0D0, 8)"}, "line 1: too many arguments in call to 'SNGL'"},
+    {{"X = DBLE(1.0, 8)"}, "line 1: too many arguments in call to 'DBLE'"},
+    {{"X = DINT(1D0, 8)"}, "line 1: too many arguments in call to 'DINT'"},
+    {{"X = ABS(1.0, 8)"}, "line 1: too many arguments in call to 'ABS'"},
+    {{"X = SQRT(1.0, 2.0)"}, "line 1: too many arguments in call to 'SQRT'"},
+    {{"I = INT(1.5, 8, 2)"}, "line 1: too many arguments in call to 'INT'"},
+    {{"Z = CMPLX(1.0, 2.0, 8, 1)"},
+     "line 1: too many arguments in call to 'CMPLX'"},
+    {{"I = INDEX('A', 'B', .TRUE., 8, 1)"},
+     "line 1: too many arguments in call to 'INDEX'"},
+    {{"L = LGE('A', 'B', 1)"}, "line 1: too many arguments in call to 'LGE'"},
+    {{"I = INT()"}, "line 1: missing actual argument in call to 'INT'"},
+    {{"X = MOD(1.0)"}, "line 1: missing actual argument in call to 'MOD'"},
+    {{"X = SIN()"}, "line 1: missing actual argument in call to 'SIN'"},
+    {{"I = MAX(1)"},
+     "line 1: intrinsic 'MAX' must have at least two arguments"},
+    {{"X = AMAX0(1)"},
+     "line 1: intrinsic 'AMAX0' must have at least two arguments"},
+  });
+  EXPECT_EQ(error_of(source({
+                "CHARACTER C",
+                "X = ATAN(1.0, 2.0) + MAX(1.0, 2.0, 3.0, 4.0) + AINT(1.5, 8)",
+                "I = MIN0(1, 2, 3) + INDEX('A', 'B') + LEN('A', 8)",
+                "C = CHAR(65, 1)", "END"})),
+            "");
+}
+
+// gfortran -std=legacy takes a Hollerith PARAMETER value for any type, its
+// characters the value's bytes (little endian, blank padded): PARAMETER (I
+// = 2HAB) is 538985025, INTEGER*2 K = 1HA 8257, REAL X = 4HABCD 781.035217
+// (before parser-type-followups: cannot have a CHARACTER value).
+TEST_F(ParserSpecTest, HollerithParameterValues) {
+  mTree = parse(source({
+    "INTEGER*2 K", "LOGICAL L", "CHARACTER*2 C", "DOUBLE PRECISION D",
+    "PARAMETER (I = 2HAB, J = 6HABCDEF, K = 1HA, X = 4HABCD, L = (1HA))",
+    "PARAMETER (C = 2HAB, D = 8HABCDEFGH)", "END",
+  }));
+  auto params = nodes_of<Param>(body(*mTree));
+  ASSERT_EQ(params.size(), 7u);
+  EXPECT_EQ(params[0]->int_value, 538985025);
+  EXPECT_EQ(params[1]->int_value, 1145258561);
+  EXPECT_EQ(params[2]->int_value, 8257);
+  ASSERT_TRUE(params[3]->real_value.has_value());
+  EXPECT_FLOAT_EQ(static_cast<float>(*params[3]->real_value), 781.035217f);
+  EXPECT_EQ(params[3]->type.type, TY::REAL);
+  EXPECT_EQ(params[4]->type.type, TY::LOGICAL);
+  EXPECT_EQ(params[5]->type.type, TY::CHARACTER);
+  ASSERT_TRUE(params[6]->real_value.has_value());
+  // the folded value bounds arrays
+  EXPECT_EQ(error_of(source({"INTEGER*2 K", "PARAMETER (K = 1HA)",
+                             "INTEGER A(K)", "DATA A(8257) /1/", "END"})),
+            "");
+  EXPECT_EQ(error_of(source({"INTEGER*2 K", "PARAMETER (K = 1HA)",
+                             "INTEGER A(K)", "DATA A(8258) /1/", "END"})),
+            "line 4: DATA element of 'A' above the array upper bound");
 }
 
 TEST_F(ParserSpecTest, BozConstantErrors) {

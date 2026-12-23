@@ -1831,6 +1831,26 @@ TEST_F(LexerTest, BozErrors) {
             "line 1: BOZ constant '17'o uses the nonstandard postfix form");
 }
 
+// parser-type-followups: gfortran -std=legacy reports the postfix form also
+// with blanks or a line end between the constant and its letter (before:
+// expected '/', found 'X'); a name after a constant is no BOZ letter.
+TEST_F(LexerTest, PostfixBozAfterBlanksOrLineEnd) {
+  Lexer lex(cfg);
+  const char* postfix =
+      "BOZ constant '1F'X uses the nonstandard postfix form";
+  EXPECT_EQ(lex_error(lex, fmtLine("DATA I /'1F' X/")),
+            std::string("line 1: ") + postfix);
+  EXPECT_EQ(lex_error(lex, fmtLine("DATA I /'1F'") + "     $X/\n"),
+            std::string("line 2: ") + postfix);
+  EXPECT_EQ(lex_error(lex, fmtLine("DATA I /'1F'") + "     $  X /\n"),
+            std::string("line 2: ") + postfix);
+  EXPECT_EQ(lex_error(lex, fmtLine("DATA I /'1F' Z'1'/")),
+            "line 1: BOZ constant '1F'Z uses the nonstandard postfix form");
+  auto toks = lex.tokenize(fmtLine("DATA C /'1F'/ X /1/") +
+                           fmtLine("C = 'A'") + "     $//X\n");
+  EXPECT_FALSE(hasType(toks, TT::BOZ_LITERAL));
+}
+
 TEST_F(LexerTest, BozLettersStayNames) {
   Lexer lex(cfg);
   std::string src = fmtLine("Z = B(1) + O + X") + fmtLine("CALL B('A')") +

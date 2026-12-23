@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <optional>
+#include <string>
 #include <utility>
 
 #include <exception.h>
@@ -454,6 +456,34 @@ s::size_t hollerith_digits(s::string_view text) {
   return k;
 }
 
+// The start of a STOP or PAUSE statement with a Hollerith code, as
+// squeezed text: STOP2HA.  h is the index of the H.
+struct StopHollerith {
+  s::string_view stmt;  // "STOP" or "PAUSE"
+  s::size_t h;
+  s::size_t count;
+};
+
+s::optional<StopHollerith> stop_hollerith(s::string_view text) {
+  s::string_view stmt = starts_with_word(text, "stop") ? "STOP"
+                      : starts_with_word(text, "pause") ? "PAUSE"
+                      : "";
+  if (stmt.empty()) return s::nullopt;
+  s::size_t h = stmt.size();
+  while (h < text.size() and is_digit(text[h])) h++;
+  if (h == stmt.size() or h == text.size() or lower(text[h]) != 'h')
+    return s::nullopt;
+  return StopHollerith{stmt, h, hollerith_count(text, stmt.size(), h)};
+}
+
+// gfortran: "STOP code at (1) must be either INTEGER or CHARACTER type"
+// for a quote among the Hollerith characters, "Syntax error in STOP
+// statement" for one after them.
+s::string stop_code_error(const StopHollerith& sh, bool inside) {
+  return inside ? s::string(sh.stmt) + " code must be INTEGER or CHARACTER"
+                : "syntax error in " + s::string(sh.stmt) + " statement";
+}
+
 } // anonymous namespace
 
 s::size_t Lexer::tryParseSignedNumber(s::string_view code, s::size_t i) const {
@@ -643,19 +673,90 @@ void Lexer::check_boz(s::string_view text, int lno) const {
         " has no digits"));
 }
 
-// The character constant literal, ending just before code[i], followed by
-// a lone B, O, Z or X is the postfix BOZ form '1F'X, which gfortran
-// -std=legacy rejects.
+// The BOZ letter code[i] after the character constant that st ends with,
+// also past blanks or a line end ('1F' X, '1F' + $X), is the postfix BOZ
+// form '1F'X, which gfortran -std=legacy rejects; a name char after the
+// letter makes it a name. INCLUDE 'k.inc' X is no expression (gfortran:
+// Unclassifiable statement).
 void Lexer::check_postfix_boz(
-    s::string_view literal,
+    const Squeezed& st,
     s::string_view code,
     s::size_t i,
     int lno) const
 {
-  if (i >= code.size() or not is_boz_letter(code[i])) return;
-  if (i + 1 < code.size() and is_name_char(code[i + 1])) return;
-  throw syntax_error(line_msg(lno, "BOZ constant " + s::string(literal) +
-      code[i] + " uses the nonstandard postfix form"));
+  if (not is_boz_letter(code[i]) or st.text.empty() or
+      st.text.back() != ' ' or st.lits.empty() or
+      st.lits.back().type != TT::CHR_LITERAL or
+      is_word(s::string_view(st.text).substr(0, st.text.size() - 1),
+              "include"))
+    return;
+  s::size_t k = code.find_first_not_of(" \t", i + 1);
+  if (k != s::string_view::npos and is_name_char(code[k])) return;
+  throw syntax_error(line_msg(lno, "BOZ constant " +
+      s::string(st.lits.back().value) + code[i] +
+      " uses the nonstandard postfix form"));
+}
+
+// The first quote of a statement, at code[i]: in one that starts like a
+// Hollerith STOP or PAUSE code (STOP 2HA', STOP 2HA 'X') st records its
+// line and whether it is among the Hollerith characters, counted as
+// written, blanks included, and nothing follows them; one whose H ends an
+// earlier line took that line's pad blanks, so the quote comes after it.
+void Lexer::note_stop_quote(
+    Squeezed& st,
+    s::string_view code,
+    s::size_t i,
+    int lno) const
+{
+  if (st.quote_seen) return;
+  st.quote_seen = true;
+  s::optional<StopHollerith> sh = stop_hollerith(st.text);
+  if (not sh) return;
+  st.stop_quote_lno = lno;
+  if (st.lnos[sh->h] != lno) return;
+  // the H in code: as many non-blanks before it as st.text has from this
+  // line (letters and digits only)
+  s::size_t before = static_cast<s::size_t>(
+      s::count(st.lnos.begin(), st.lnos.begin() + sh->h, lno));
+  s::size_t h = code.find_first_not_of(" \t");
+  for (; before > 0; before--)
+    h = code.find_first_not_of(" \t", h + 1);
+  s::size_t chars = static_cast<s::size_t>(codepointCount(
+      code.substr(h + 1, i - h - 1), mConf.codepoint));
+  // more after the Hollerith characters (STOP 2HA'B') is a syntax error
+  s::size_t end = hollerith_end(code, h, sh->count, mConf.codepoint);
+  st.stop_quote_inside = chars < sh->count and
+      (end == s::string_view::npos or
+       code.find_first_not_of(" \t", end) == s::string_view::npos);
+}
+
+// At the end of a statement that starts like a Hollerith STOP or PAUSE code
+// and has a quote: without a top-level '=' it is no assignment
+// (STOP2HA(ICHAR('A')) = 'X' is one), so never valid; both reject it, the
+// message is gfortran's.  An assignment ending in an unterminated
+// character constant (STOP 3HA=') gets it too, counted on the squeezed
+// text.
+void Lexer::check_stop_code(
+    const Squeezed& st,
+    const OpenLiteral& open) const
+{
+  if (st.stop_quote_lno < 0) return;
+  s::optional<StopHollerith> sh = stop_hollerith(st.text);
+  int depth = 0;
+  bool assignment = false;
+  for (char c : st.text) {
+    if (c == '(') depth++;
+    else if (c == ')') depth--;
+    else if (c == '=' and depth == 0) assignment = true;
+  }
+  if (not assignment)
+    throw syntax_error(line_msg(st.stop_quote_lno,
+        stop_code_error(*sh, st.stop_quote_inside)));
+  if (open.type != TT::CHR_LITERAL or
+      char_constant_end(open.text, 0) != s::string_view::npos)
+    return;
+  bool inside = st.text.size() - sh->h - 1 < sh->count;
+  throw syntax_error(line_msg(open.lno, stop_code_error(*sh, inside)));
 }
 
 // Reads one code-field fragment into st, its blanks dropped outside
@@ -678,8 +779,6 @@ s::size_t Lexer::squeeze(
     i = resume_literal(st.lits, code, open);
     place(st);
     if (open.type != TT::UNKNOWN) return n;
-    if (st.lits.back().type == TT::CHR_LITERAL)
-      check_postfix_boz(st.lits.back().value, code, i, lno);
   }
 
   while (i < n) {
@@ -709,6 +808,7 @@ s::size_t Lexer::squeeze(
     // string literals; one open at the end of the line, or closed by its
     // last column, may go on on a continuation line
     if (c == '\'' or c == '"') {
+      note_stop_quote(st, code, i, lno);
       s::size_t j = char_constant_end(code, i);
       if (j == s::string_view::npos or (j == n and padding(code) == 0)) {
         open = OpenLiteral{s::string(code.substr(i)), n - i, 0,
@@ -720,7 +820,6 @@ s::size_t Lexer::squeeze(
       st.lits.push_back(Token{
           TT::CHR_LITERAL, lno, llno, code.substr(i, j - i)});
       place(st);
-      check_postfix_boz(st.lits.back().value, code, j, lno);
       i = j;
       continue;
     }
@@ -735,6 +834,7 @@ s::size_t Lexer::squeeze(
       }
     }
 
+    check_postfix_boz(st, code, i, lno);
     s::size_t size = s::min(codepointSize(static_cast<unsigned char>(c),
                                           mConf.codepoint), n - i);
     st.text.append(code.substr(i, size));
@@ -994,6 +1094,9 @@ void Lexer::flush(s::vector<Token>& tokens, Squeezed& st) {
   st.lits.clear();
   st.lnos.clear();
   st.placed = 0;
+  st.stop_quote_lno = -1;
+  st.quote_seen = false;
+  st.stop_quote_inside = false;
 }
 
 // Token at becomes its first length bytes, of type type; what followed is
@@ -1522,6 +1625,7 @@ s::vector<Token> Lexer::tokenize(
     }
 
     if (not next_is_cont) {
+      check_stop_code(st, open);
       if (open.type != TT::UNKNOWN) {
         close_literal(st.lits, open);
         place(st);

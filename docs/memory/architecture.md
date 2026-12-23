@@ -60,7 +60,10 @@ classDiagram
             +vector~int~ lnos
             +size_t placed
             +int llno
+            +int stop_quote_lno
             +bool unit_start
+            +bool quote_seen
+            +bool stop_quote_inside
         }
         class FormatScan {
             +size_t count
@@ -96,7 +99,9 @@ classDiagram
             #resume_literal(tokens vector~Token~, code string_view, open OpenLiteral) size_t
             #close_literal(tokens vector~Token~, open OpenLiteral) void
             #check_boz(text string_view, lno int) void
-            #check_postfix_boz(literal string_view, code string_view, i size_t, lno int) void
+            #check_postfix_boz(st Squeezed, code string_view, i size_t, lno int) void
+            #note_stop_quote(st Squeezed, code string_view, i size_t, lno int) void
+            #check_stop_code(st Squeezed, open OpenLiteral) void
             #padding(code string_view) size_t
             #keep(text string) string_view
             #emit(tokens vector~Token~, open OpenLiteral) void
@@ -677,6 +682,7 @@ classDiagram
             +uset~string~ do_vars
             +umap~int,int~ do_terminals
             +umap~int,LabelDef~ labels
+            +umap~string,const StmtFunc*~ stmt_funcs
             +string_view name
             +string_view function
             +CmpStmt* body
@@ -712,6 +718,9 @@ classDiagram
             +FunType fixed
             +IR rule
             +uint8_t domain
+            +uint8_t min_args
+            +uint8_t max_args
+            +uint8_t kind_index
         }
         class parser_util_h {
             <<free functions>>
@@ -732,6 +741,8 @@ classDiagram
             +is_hollerith(node ASTNode*) bool
             +is_boz(node ASTNode*) bool
             +boz_bits(text string_view) unsigned long long
+            +hollerith_bits(text string_view, size size_t) unsigned long long
+            +sign_extended(bits unsigned long long, size size_t) long long
             +boz_arguments(name string_view) size_t
             +node_type(node ASTNode*) FunType
         }
@@ -914,6 +925,7 @@ classDiagram
             #parse_not() Expr
             #logical_operands(op_tok Token, op BOP, left Expr, right Expr) FunType
             #parse_relational() Expr
+            #check_comparison(op_tok Token, op BOP, left Expr, right Expr) void
             #parse_concat() Expr
             #parse_additive() Expr
             #parse_signed_term() Expr
@@ -926,8 +938,9 @@ classDiagram
             #parse_array_element(name string_view, type FunType) Expr
             #parse_substring(target Expr) Expr
             #parse_arg_list(alt_returns bool, boz size_t) vector~Expr~
+            #check_stmt_func_args(name Token, args vector~Expr~) void
             #call_type(name Token, info NameInfo, intrinsic optional~reference_wrapper~const IntrinsicInfo~~, args vector~Expr~) FunType
-            #integer_kind_result(name Token, kind Expr) FunType
+            #kind_result(name Token, kind Expr, type TY, result FunType) FunType
         }
         class ASTPrinter {
             +print(out ostream, root ASTNode*) ostream

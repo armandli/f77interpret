@@ -623,6 +623,49 @@ TEST_F(ParserControlTest, StopAndPauseCodes) {
   });
 }
 
+// parser-type-followups, gfortran -std=legacy messages: a Hollerith code
+// with more after it is "Syntax error in STOP statement", a quote among
+// its characters is part of it ("STOP code at (1) must be either INTEGER
+// or CHARACTER type"; before: unterminated character constant).
+TEST_F(ParserControlTest, MalformedHollerithStopCodes) {
+  expect_errors({
+    {{"STOP 2HABCD"}, "line 1: syntax error in STOP statement"},
+    {{"STOP 1HA, 2"}, "line 1: syntax error in STOP statement"},
+    {{"PAUSE 2HABCD"}, "line 1: syntax error in PAUSE statement"},
+    {{"STOP 2HA'"}, "line 1: STOP code must be INTEGER or CHARACTER"},
+    {{"STOP 3H'AB"}, "line 1: STOP code must be INTEGER or CHARACTER"},
+    {{"PAUSE 2HA'"}, "line 1: PAUSE code must be INTEGER or CHARACTER"},
+    {{"STOP 2HAB"}, "line 1: STOP code must be INTEGER or CHARACTER"},
+    {{"STOP (2HAB)"}, "line 1: STOP code must be INTEGER or CHARACTER"},
+    // the Hollerith characters are counted as written, blanks included
+    {{"STOP 2HA 'X'"}, "line 1: syntax error in STOP statement"},
+    {{"STOP 2HA 'X"}, "line 1: syntax error in STOP statement"},
+    {{"STOP 4HA'B'"}, "line 1: STOP code must be INTEGER or CHARACTER"},
+    {{"STOP 3HA='"}, "line 1: STOP code must be INTEGER or CHARACTER"},
+    // more after the Hollerith characters that took the quote
+    {{"STOP 2HA'B'"}, "line 1: syntax error in STOP statement"},
+    {{"PAUSE 1H'X"}, "line 1: syntax error in PAUSE statement"},
+    {{"STOP 3HA'B "}, "line 1: STOP code must be INTEGER or CHARACTER"},
+  });
+  // an H ending a line takes its pad blanks: the quote comes after them
+  EXPECT_EQ(error_of(source({"STOP 2H"}) + "     $A'\n" + source({"END"})),
+            "line 2: syntax error in STOP statement");
+  // names that start like a Hollerith STOP code
+  EXPECT_EQ(error_of(source({"CHARACTER*1 STOP2H, STOP9H(2)",
+                             "STOP2H = 'X'", "STOP9H(1) = 'Y'", "END"})),
+            "");
+  // a quote before the '=' of an assignment (gfortran accepts these)
+  EXPECT_EQ(error_of(source({
+                "CHARACTER*4 STOP2HA(100), STOP2HB", "INTEGER PAUSE1HA(5)",
+                "STOP2HA(ICHAR('A')) = 'X'", "PAUSE1HA(INDEX('AB','B')) = 1",
+                "STOP2HB(1:LEN('AB')) = 'X'", "STOP2HA(ICHAR("}) +
+                "     $'A')) = 'Y'\n" + source({"END"})),
+            "");
+  std::string tabs = "\tCHARACTER*4 STOP3H(100)\n\tSTOP3H(ICHAR(\n"
+                     "\t1'A')) = 'X'\n\tEND\n";
+  EXPECT_EQ(error_of(tabs), "");
+}
+
 // ============================================================
 // Alternate returns
 // ============================================================

@@ -380,14 +380,8 @@ s::optional<long long> Parser::fold_intrinsic(
     // takes the low 16 bits, -1; INT(Z'100000001', 8) all 64 (ADR-041)
     s::size_t kind = integer_kind(call.rtype);
     if (is_boz(args[0])) {
-      unsigned long long bits =
-          boz_bits(static_cast<const Lit*>(args[0])->value);
-      s::size_t width = 8 * kind;
-      if (width < 64) {
-        bits &= (1ULL << width) - 1;
-        if (bits >> (width - 1) != 0) bits |= ~0ULL << width;
-      }
-      return static_cast<long long>(bits);
+      return sign_extended(
+          boz_bits(static_cast<const Lit*>(args[0])->value), kind);
     }
     auto overflow = [&]() {
       error(at, "constant expression exceeds the range of INTEGER*" +

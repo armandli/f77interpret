@@ -181,6 +181,9 @@ protected:
     uset<s::string> do_vars;        // SymbolTable keys of active DO variables
     umap<int, int> do_terminals;    // open labelled DO loops per terminal
     umap<int, LabelDef> labels;     // statement labels of the unit
+    // SymbolTable keys of statement functions: references check their
+    // arguments against the dummies
+    umap<s::string, const StmtFunc*> stmt_funcs;
     s::string_view name;            // name of the unit, empty for main
     s::string_view function;        // result variable of a FUNCTION
     CmpStmt* body = nullptr;
@@ -560,6 +563,11 @@ protected:
       const Expr& left,
       const Expr& right) const;
   Expr parse_relational();
+  void check_comparison(
+      const Token& op_tok,
+      BOP op,
+      const Expr& left,
+      const Expr& right) const;
   Expr parse_concat();
   Expr parse_additive();
   Expr parse_signed_term();
@@ -572,12 +580,19 @@ protected:
   Expr parse_array_element(s::string_view name, FunType type);
   Expr parse_substring(Expr target);
   s::vector<Expr> parse_arg_list(bool alt_returns, s::size_t boz = 0);
+  void check_stmt_func_args(
+      const Token& name,
+      const s::vector<Expr>& args) const;
   FunType call_type(
       const Token& name,
       const NameInfo& info,
       s::optional<s::reference_wrapper<const IntrinsicInfo>> intrinsic,
       const s::vector<Expr>& args) const;
-  FunType integer_kind_result(const Token& name, const Expr& kind) const;
+  FunType kind_result(
+      const Token& name,
+      const Expr& kind,
+      TY type,
+      FunType result) const;
 
 private:
   const s::vector<Token>& mTokens;

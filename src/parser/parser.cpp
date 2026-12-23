@@ -1211,18 +1211,23 @@ s::unique_ptr<ASTNode> Parser::parse_stmt_func(
       error(open, "statement function dummy argument '" + s::string(p) +
             "' must not be an array or statement function name");
   }
-  expect(TT::EQUALS, "'='");
+  const Token& equals = expect(TT::EQUALS, "'='");
   mStmtArgs = s::move(params);
   mStmtName = name;
   Expr value = parse_expr();
   params = s::move(mStmtArgs);
   mStmtArgs.clear();
   mStmtName = {};
+  // gfortran: "Cannot convert LOGICAL(4) to REAL(4)", as in an assignment
+  if (not assignable(type, value))
+    error(equals, "cannot convert " + operand_text(value) + " to " +
+          type_text(type));
   auto node = s::make_unique<StmtFunc>(
       name, s::move(params), value.node.get(), type, mLabel);
   value.node.release();
   // later references must not take an intrinsic's type (CHAR(X) = X + 1.0)
   mSymbols->declare(name).stmt_func = true;
+  mUnit.stmt_funcs[SymbolTable::key(name)] = node.get();
   return node;
 }
 
@@ -1307,17 +1312,48 @@ Expr Parser::parse_relational() {
   const Token& op_tok = peek();
   ++mPos;
   Expr right = parse_concat();
-  // gfortran: "Operands of comparison operator '.eq.' at (1) are
-  // CHARACTER(2)/HOLLERITH", whatever the other operand
-  if (is_hollerith(left.node.get()) or is_hollerith(right.node.get()))
-    error(op_tok, s::string("operands of comparison operator '") +
-          relational_name(*op) + "' are " + operand_text(left) + "/" +
-          operand_text(right));
+  check_comparison(op_tok, *op, left, right);
   left = make_binary(
       *op, s::move(left), s::move(right), FunType(TY::LOGICAL));
   if (mPos < mEnd and relational_op(peek().type))
     error(peek(), "relational operators do not associate; use parentheses");
   return left;
+}
+
+// gfortran -std=legacy: numeric operands compare with each other (COMPLEX
+// only by .EQ. and .NE.), CHARACTER with CHARACTER, LOGICALs not at all
+// (.EQV. and .NEQV. do that); a Hollerith operand matches nothing.
+void Parser::check_comparison(
+    const Token& op_tok,
+    BOP op,
+    const Expr& left,
+    const Expr& right) const
+{
+  TY l = left.type.type;
+  TY r = right.type.type;
+  bool hollerith =
+      is_hollerith(left.node.get()) or is_hollerith(right.node.get());
+  if (not hollerith and (l == TY::UNKNOWN or r == TY::UNKNOWN)) return;
+  bool ordering = op != BOP::EQ and op != BOP::NE;
+  // gfortran: "Logicals at (1) must be compared with .eqv. instead of
+  // .eq." (.neqv. for any other operator)
+  if (not hollerith and l == TY::LOGICAL and r == TY::LOGICAL)
+    error(op_tok, s::string("LOGICAL operands must be compared with ") +
+          (op == BOP::EQ ? ".EQV." : ".NEQV.") + " instead of " +
+          relational_name(op));
+  if (not hollerith and is_numeric(l) and is_numeric(r)) {
+    // gfortran: "COMPLEX quantities cannot be compared at (1)"
+    if (ordering and (l == TY::COMPLEX or r == TY::COMPLEX))
+      error(op_tok, s::string("COMPLEX operands cannot be compared with ") +
+            relational_name(op));
+    return;
+  }
+  if (not hollerith and l == TY::CHARACTER and r == TY::CHARACTER) return;
+  // gfortran: "Operands of comparison operator '.eq.' at (1) are
+  // CHARACTER(2)/INTEGER(4)"
+  error(op_tok, s::string("operands of comparison operator '") +
+        relational_name(op) + "' are " + operand_text(left) + "/" +
+        operand_text(right));
 }
 
 Expr Parser::parse_concat() {
@@ -1497,6 +1533,7 @@ Expr Parser::parse_name_ref() {
   if (not intrinsic and not info.stmt_func) note_call(name_tok);
   s::vector<Expr> args =
       parse_arg_list(false, intrinsic ? boz_arguments(name) : 0);
+  if (info.stmt_func) check_stmt_func_args(name_tok, args);
   type = call_type(name_tok, info, intrinsic, args);
   if (not intrinsic and not info.stmt_func)
     add_global_ref(name_tok, type, false);
@@ -1506,8 +1543,48 @@ Expr Parser::parse_name_ref() {
   };
 }
 
+// The actual arguments of a statement function reference match its dummies
+// in number and type, kind included (gfortran: "Type mismatch in argument
+// 'x' at (1); passed INTEGER(4) to REAL(4)"); a Hollerith constant matches
+// any dummy, a CHARACTER value one of any length; an array none.
+void Parser::check_stmt_func_args(
+    const Token& name,
+    const s::vector<Expr>& args) const
+{
+  auto it = mUnit.stmt_funcs.find(SymbolTable::key(name.value));
+  if (it == mUnit.stmt_funcs.end()) return;
+  const s::vector<s::string_view>& dummies = it->second->parameters;
+  if (args.size() > dummies.size())
+    error(name, "more actual than formal arguments in reference to "
+          "statement function " + quoted(name.value));
+  if (args.size() < dummies.size())
+    error(name, "missing actual argument for argument " +
+          quoted(dummies[args.size()]) + " of statement function " +
+          quoted(name.value));
+  for (s::size_t i = 0; i < args.size(); ++i) {
+    // gfortran: "Rank mismatch in argument 'x' at (1) (scalar and rank-1)"
+    if (auto* v = dynamic_cast<const Var*>(args[i].node.get());
+        v != nullptr and resolve(v->name).is_array)
+      error(name, "rank mismatch in argument " + quoted(dummies[i]) +
+            " of statement function " + quoted(name.value) +
+            ": passed the array " + quoted(v->name) + " to a scalar");
+    FunType dummy = mSymbols->type_of(dummies[i]);
+    FunType actual = args[i].type;
+    if (dummy.type == TY::UNKNOWN or actual.type == TY::UNKNOWN or
+        is_hollerith(args[i].node.get()))
+      continue;
+    if (dummy.type == actual.type and
+        (dummy.type == TY::CHARACTER or dummy.size == actual.size))
+      continue;
+    error(name, "type mismatch in argument " + quoted(dummies[i]) +
+          " of statement function " + quoted(name.value) + ": passed " +
+          type_text(actual) + " to " + type_text(dummy));
+  }
+}
+
 // An intrinsic's result type follows from its arguments (ABS(I2) is
-// INTEGER*2); any other function has the type of its name.
+// INTEGER*2), or from its KIND argument; any other function has the type
+// of its name.
 FunType Parser::call_type(
     const Token& name,
     const NameInfo& info,
@@ -1515,41 +1592,63 @@ FunType Parser::call_type(
     const s::vector<Expr>& args) const
 {
   if (not intrinsic) return info.type;
+  const IntrinsicInfo& in = *intrinsic;
+  // gfortran: "Too many arguments in call to 'ifix'", "Missing actual
+  // argument 'p' in call to 'mod'", "Intrinsic 'max' must have at least
+  // two arguments"
+  if (args.size() > in.max_args)
+    error(name, "too many arguments in call to " + quoted(name.value));
+  if (args.size() < in.min_args)
+    error(name, in.max_args == MANY_ARGS
+        ? "intrinsic " + quoted(name.value) + " must have at least two "
+          "arguments"
+        : "missing actual argument in call to " + quoted(name.value));
+  // the KIND argument sizes the result instead of typing it
+  s::size_t kind = in.kind_index;
+  s::size_t typed = kind != 0 ? s::min(args.size(), kind) : args.size();
   s::vector<FunType> types;
-  types.reserve(args.size());
-  for (const Expr& arg : args)
-    types.push_back(arg.type);
-  if (not same_type_args(*intrinsic, types))
+  types.reserve(typed);
+  for (s::size_t i = 0; i < typed; ++i)
+    types.push_back(args[i].type);
+  if (not same_type_args(in, types))
     error(name, "arguments of " + s::string(name.value) +
           " must have the same type");
-  if (args.size() == 2 and
-      (same_name(name.value, "INT") or same_name(name.value, "NINT")))
-    return integer_kind_result(name, args[1]);
-  return intrinsic_result(*intrinsic, types);
+  FunType result = intrinsic_result(in, types);
+  if (kind != 0 and kind < args.size())
+    return kind_result(name, args[kind],
+                       in.rule == IR::FIXED ? in.fixed.type : TY::REAL,
+                       result);
+  return result;
 }
 
-// INT(A, KIND) and NINT(A, KIND): a constant KIND gives INTEGER*KIND
-// (INT(Z'100000001', 8) is INTEGER*8, gfortran); one not known statically
-// leaves the default INTEGER (ADR-041).
-FunType Parser::integer_kind_result(
+// A KIND argument sizes the result: INT(Z'100000001', 8) is INTEGER*8,
+// REAL(1, 8) DOUBLE PRECISION, CMPLX(X, Y, 8) COMPLEX*16 (gfortran). It
+// must be a constant; one whose value is not folded leaves result.
+FunType Parser::kind_result(
     const Token& name,
-    const Expr& kind) const
+    const Expr& kind,
+    TY type,
+    FunType result) const
 {
-  TY type = kind.type.type;
-  if (type != TY::INTEGER and type != TY::UNKNOWN)
-    error(name, "KIND argument of " + s::string(name.value) +
-          " must be INTEGER, not " + type_text(kind.type));
+  s::string intrinsic(name.value);
+  // gfortran: "'kind' argument of 'int' intrinsic at (1) must be INTEGER"
+  if (kind.type.type != TY::INTEGER and kind.type.type != TY::UNKNOWN)
+    error(name, "KIND argument of " + intrinsic + " must be INTEGER, not " +
+          type_text(kind.type));
+  if (non_constant(kind.node.get()) != nullptr)
+    error(name, "KIND argument of " + intrinsic + " must be a constant");
   s::optional<long long> k = const_int(kind.node.get(), name);
-  if (not k) return FunType(TY::INTEGER);
-  s::optional<FunType> sized =
-      *k > 0 ? sized_type(TY::INTEGER, static_cast<s::size_t>(*k))
-             : s::nullopt;
+  if (not k) return result;
   // gfortran also has INTEGER*16, unsupported like its declaration
-  if (*k == 16)
-    error(name, "unsupported kind INTEGER*16 in " + s::string(name.value));
+  if (type == TY::INTEGER and *k == 16)
+    error(name, "unsupported kind INTEGER*16 in " + intrinsic);
+  s::size_t factor = type == TY::COMPLEX ? 2 : 1;
+  s::optional<FunType> sized =
+      *k > 0 ? sized_type(type, factor * static_cast<s::size_t>(*k))
+             : s::nullopt;
   if (not sized)
-    error(name, "invalid kind " + s::to_string(*k) + " for INTEGER in " +
-          s::string(name.value));
+    error(name, "invalid kind " + s::to_string(*k) + " for " +
+          type_keyword(type) + " in " + intrinsic);
   return *sized;
 }
 

@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include <algorithm>
+#include <bit>
 #include <memory>
 #include <optional>
 #include <string>
@@ -548,10 +549,16 @@ void Parser::parse_parameter(CmpStmt& body) {
     FunType type = sym.typed ? sym.type : mSymbols->implicit_type(name);
     if (type.type == TY::UNKNOWN)
       error(name_tok, "PARAMETER " + quoted(name) + " has no type");
-    if (not constant_convertible(value.type.type, type.type))
+    // gfortran takes a Hollerith constant for any type (PARAMETER (I =
+    // 2HAB)), as in an assignment
+    bool hollerith = is_hollerith(value.node.get());
+    if (not hollerith and
+        not constant_convertible(value.type.type, type.type)) {
+      s::string from = type_keyword(value.type.type);
       error(name_tok, "PARAMETER " + quoted(name) + " of type " +
-            type_keyword(type.type) + " cannot have a " +
-            type_keyword(value.type.type) + " value");
+            type_keyword(type.type) + " cannot have " +
+            (from.front() == 'I' ? "an " : "a ") + from + " value");
+    }
     if (type.varlen and value.type.type == TY::CHARACTER and
         not value.type.varlen)
       type = value.type;
@@ -559,7 +566,18 @@ void Parser::parse_parameter(CmpStmt& body) {
     // use the cached value
     s::optional<long long> int_value;
     s::optional<double> real_value;
-    if (type.type == TY::INTEGER) {
+    if (hollerith and type.type != TY::CHARACTER) {
+      // its characters as the bytes of the value, blank padded
+      unsigned long long bits = hollerith_bits(
+          static_cast<const Lit*>(value.node.get())->value,
+          s::min<s::size_t>(type.size, 8));
+      if (type.type == TY::INTEGER)
+        int_value = sign_extended(bits, type.size);
+      else if (type.type == TY::REAL and type.size == 4)
+        real_value = s::bit_cast<float>(static_cast<s::uint32_t>(bits));
+      else if (type.type == TY::DOUBLE)
+        real_value = s::bit_cast<double>(bits);
+    } else if (type.type == TY::INTEGER) {
       s::string range = " exceeds the range of INTEGER*" +
                         s::to_string(type.size);
       int_value = const_int(value.node.get(), name_tok);

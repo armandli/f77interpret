@@ -79,6 +79,28 @@ inline unsigned long long boz_bits(s::string_view text) {
   return bits;
 }
 
+// The first size characters of the Hollerith constant text (nH...) as a
+// little-endian value, blank padded: 2HAB is 538985025 as INTEGER
+// (gfortran); size is at most 8.
+inline unsigned long long hollerith_bits(s::string_view text, s::size_t size) {
+  s::string_view chars = text.substr(text.find_first_of("Hh") + 1);
+  unsigned long long bits = 0;
+  for (s::size_t i = size; i-- > 0;)
+    bits = bits << 8 |
+           static_cast<unsigned char>(i < chars.size() ? chars[i] : ' ');
+  return bits;
+}
+
+// The low 8 * size bits of bits as a signed value: INT(Z'FFFF', 2) is -1.
+inline long long sign_extended(unsigned long long bits, s::size_t size) {
+  s::size_t width = 8 * size;
+  if (width < 64) {
+    bits &= (1ULL << width) - 1;
+    if (bits >> (width - 1) != 0) bits |= ~0ULL << width;
+  }
+  return static_cast<long long>(bits);
+}
+
 // Value of the leading digit run: a length, or the n of an nH constant;
 // SIZE_MAX when it does not fit, which every caller rejects as too big.
 inline s::size_t leading_number(s::string_view text) {

@@ -534,7 +534,13 @@ s::unique_ptr<ASTNode> Parser::parse_stop() {
   Expr code{nullptr, FunType(TY::VOID)};
   if (mPos < mEnd) {
     bool hollerith = at(TT::HOLLERITH);
+    // gfortran reads STOP 2HABCD and STOP 1HA, 2 as a Hollerith code with
+    // more after it: "Syntax error in STOP statement"
+    if (hollerith and mPos + 1 < mEnd)
+      error(start, "syntax error in " + s::string(stmt) + " statement");
     code = parse_expr();
+    // STOP (2HAB): parentheses leave no node
+    hollerith = hollerith or is_hollerith(code.node.get());
     TY type = code.type.type;
     if (hollerith or (type != TY::INTEGER and type != TY::CHARACTER and
                       type != TY::UNKNOWN))
