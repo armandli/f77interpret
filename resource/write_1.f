@@ -8,6 +8,7 @@
       END
       SUBROUTINE SUB1
       INTEGER*4 UUID, PNUM
+      INTEGER*4 GET_PNUM, GET_UUID
       WRITE (8,*) 'TARIFF ', GET_PNUM(), ' ', GET_UUID()
       RETURN
       END

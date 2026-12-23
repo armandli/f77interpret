@@ -1,8 +1,8 @@
-      SUBROUTINE SUB1(A, B, C, D)
+      FUNCTION SUB1(A, B, C, D)
       IMPLICIT NONE
       INTEGER*4 A, B, C, D
-      INTEGER*4 SUB1
-      SUB1 = A .AND. B + C .OR. D
+      LOGICAL SUB1
+      SUB1 = A .EQ. B + C .AND. C .LT. D .OR. D .EQ. 0
 
       RETURN
       END
