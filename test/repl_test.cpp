@@ -1,0 +1,140 @@
+#include <cstddef>
+
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <ast.h>
+#include <config.h>
+#include <exception.h>
+#include <interactive_source_file.h>
+#include <parser.h>
+#include <repl.h>
+
+// Interactive mode with --debug-parser (ADR-037): blocks of one session.
+
+namespace f77i {
+
+namespace {
+
+struct ReplRun {
+  std::string out;
+  std::string err;
+};
+
+ReplRun run(const std::string& input) {
+  Config config;
+  config.debug_parser = true;
+  std::istringstream in(input);
+  std::ostringstream out;
+  std::ostringstream err;
+  run_repl(in, out, err, config);
+  return ReplRun{out.str(), err.str()};
+}
+
+bool has(const std::string& text, const std::string& part) {
+  return text.find(part) != std::string::npos;
+}
+
+} // namespace
+
+TEST(ReplTest, LinesBecomeFixedForm) {
+  EXPECT_EQ(repl_line("X = 1"), "      X = 1");
+  EXPECT_EQ(repl_line("   X = 1"), "      X = 1");
+  EXPECT_EQ(repl_line("10 CONTINUE"), "   10 CONTINUE");
+  EXPECT_EQ(repl_line(" 12345   X = 1"), "12345 X = 1");
+  EXPECT_EQ(repl_line("10"), "   10 ");
+  // not a label: six digits, or digits without a blank after them
+  EXPECT_EQ(repl_line("123456 X"), "      123456 X");
+  EXPECT_EQ(repl_line("1.5"), "      1.5");
+}
+
+TEST(ReplTest, BlocksParseAsOneSession) {
+  ReplRun r = run("INTEGER N\nN = 3\n\nDO 10 I = 1, N\nPRINT *, I\n"
+                  "10 CONTINUE\n\nGO TO 20\n20 CONTINUE\n");
+  EXPECT_EQ(r.err, "");
+  EXPECT_TRUE(has(r.out, "Decl { type=INTEGER, name=\"N\" }")) << r.out;
+  EXPECT_TRUE(has(r.out, "Do { terminal=10 }")) << r.out;
+  // N keeps its type in later blocks
+  EXPECT_TRUE(has(r.out, "Var { name=\"N\", type=INTEGER }")) << r.out;
+  EXPECT_TRUE(has(r.out, "Goto { labels=[20] }")) << r.out;
+}
+
+TEST(ReplTest, ErrorsDiscardTheBlockAndKeepTheSession) {
+  ReplRun r = run(
+      "INTEGER K\nX = (\n\n"          // discarded: K is not declared
+      "REAL K\nK = 1.5\n\n"           // so K can be REAL now
+      "30 CONTINUE\nY = )\n\n"        // discarded: label 30 is free again
+      "30 CONTINUE\n\n"
+      "GO TO 40\n\n"                  // labels resolve within the block
+      "DO 50 I = 1, 2\n\n"            // constructs close within the block
+      "END\n\n"
+      "Z = 2\n");
+  EXPECT_EQ(r.err,
+            "error: line 2: unexpected end of statement\n"
+            "error: line 8: unexpected ')'\n"
+            "error: line 12: label 40 is never defined\n"
+            "error: line 14: the DO loop at line 14 is not closed at the end "
+            "of the block\n"
+            "error: line 16: END statement in an interactive session (the "
+            "session ends with the input)\n");
+  EXPECT_TRUE(has(r.out, "Var { name=\"K\", type=REAL }")) << r.out;
+  EXPECT_TRUE(has(r.out, "Continue { label=30 }")) << r.out;
+  EXPECT_TRUE(has(r.out, "Var { name=\"Z\", type=REAL }")) << r.out;
+  EXPECT_FALSE(has(r.out, "Decl { type=INTEGER, name=\"K\" }")) << r.out;
+}
+
+TEST(ReplTest, OrderRulesSpanBlocks) {
+  ReplRun r = run("X = 1\n\nINTEGER I\n\nDATA Y /2.0/\n");
+  EXPECT_EQ(r.err, "error: line 3: type statement cannot follow executable "
+            "statements\n");
+  EXPECT_TRUE(has(r.out, "Data")) << r.out;
+}
+
+TEST(ReplTest, UnitsInTheirOwnBlocks) {
+  ReplRun r = run("SUBROUTINE S(A)\nA = 1\nEND\n\nCALL S(X)\n\n"
+                  "FUNCTION F(X)\nF = X\nEND\nY = 1\n\n"
+                  "PROGRAM P\nEND\n\nSUBROUTINE T\n");
+  EXPECT_TRUE(has(r.out, "Sub { name=\"S\", params=[A] }")) << r.out;
+  EXPECT_TRUE(has(r.out, "Call { name=\"S\", rtype=VOID }")) << r.out;
+  EXPECT_FALSE(has(r.out, "Function { name=\"F\"")) << r.out;
+  EXPECT_EQ(r.err,
+            "error: line 10: statements after a program unit must start a "
+            "new block\n"
+            "error: line 12: PROGRAM statement in an interactive session "
+            "(enter the main program's statements directly)\n"
+            "error: line 15: missing END statement\n");
+}
+
+TEST(ReplTest, LexerErrorsAreReported) {
+  ReplRun r = run("X = 'abc\n\nY = 1\n");
+  EXPECT_TRUE(has(r.err, "unterminated character constant")) << r.err;
+  EXPECT_TRUE(has(r.out, "Var { name=\"Y\", type=REAL }")) << r.out;
+}
+
+TEST(ReplTest, ParseBlockReturnsTheNewStatements) {
+  Config config;
+  InteractiveSourceFile isf(config);
+  Parser parser(isf.tokens());
+  isf.append("      INTEGER N\n      N = 1\n");
+  std::vector<const ASTNode*> first = parser.parse_block(0);
+  ASSERT_EQ(first.size(), 2u);
+  EXPECT_NE(dynamic_cast<const Decl*>(first[0]), nullptr);
+  std::size_t mark = isf.tokens().size();
+  isf.append("      N = N + 1\n");
+  std::vector<const ASTNode*> second = parser.parse_block(mark);
+  ASSERT_EQ(second.size(), 1u);
+  EXPECT_NE(dynamic_cast<const Assign*>(second[0]), nullptr);
+  ASSERT_NE(parser.session(), nullptr);
+  EXPECT_EQ(parser.session()->body.stmts.size(), 3u);
+  mark = isf.tokens().size();
+  isf.append("      M = 2\n      N = (\n");
+  EXPECT_THROW(parser.parse_block(mark), syntax_error);
+  EXPECT_EQ(parser.session()->body.stmts.size(), 3u);
+  // an empty block adds nothing
+  EXPECT_TRUE(parser.parse_block(isf.tokens().size()).empty());
+}
+
+} // namespace f77i

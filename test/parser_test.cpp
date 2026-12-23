@@ -185,14 +185,14 @@ TEST_F(ParserTest, UnitsOwnSymbolTables) {
 // ============================================================
 
 TEST_F(ParserTest, LabelsAreCaptured) {
-  auto tu = parse(source({"   10 CONTINUE", "1 0   X = 1", "   20 END"}));
+  auto tu = parse(source({"   10 CONTINUE", "2 0   X = 1", "   30 END"}));
   const CmpStmt& b = body(*tu);
   ASSERT_EQ(b.stmts.size(), 3u);
   EXPECT_EQ(b.stmts[0]->label, 10);
-  EXPECT_EQ(b.stmts[1]->label, 10);
+  EXPECT_EQ(b.stmts[1]->label, 20);
   // a labelled END stays a branch target
   EXPECT_NE(dynamic_cast<Continue*>(b.stmts[2]), nullptr);
-  EXPECT_EQ(b.stmts[2]->label, 20);
+  EXPECT_EQ(b.stmts[2]->label, 30);
 }
 
 TEST_F(ParserTest, LabelWithoutStatementThrows) {
@@ -451,8 +451,7 @@ TEST_F(ParserTest, BlankInsensitiveDoThrowsClearly) {
 
 TEST_F(ParserTest, UnsupportedStatementsThrow) {
   // every F77 statement is parsed; keyword statements outside F77 are not
-  EXPECT_EQ(error_of(source({"INTERFACE", "END"})),
-            "line 1: unsupported statement 'INTERFACE'");
+  // (INTERFACE blocks are a supported extension, ADR-036)
   EXPECT_EQ(error_of(source({"INCLUDE 'x.f'", "END"})),
             "line 1: unsupported statement 'INCLUDE'");
   EXPECT_EQ(error_of(source({"TYPE *, X", "END"})),

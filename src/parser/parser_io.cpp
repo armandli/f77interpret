@@ -278,7 +278,8 @@ void Parser::parse_spec(IoStmt& node, IOK stmt, IOS kind, const Token& at) {
     return;
   }
   if (info.type == TY::VOID) {
-    add_spec(node, nullptr, parse_label_ref(), kind);
+    LR ref = kind == IOS::END ? LR::END : LR::ERR;
+    add_spec(node, nullptr, parse_label_ref(ref), kind);
     return;
   }
   const Token& start = peek();
@@ -341,7 +342,7 @@ void Parser::parse_format_id(IoStmt& node) {
   TT next = tok(mPos + 1).type;
   bool alone = mPos + 1 >= mEnd or next == TT::COMMA or next == TT::RPAREN;
   if (at(TT::INT_LITERAL) and alone) {
-    add_spec(node, nullptr, parse_label_ref(), IOS::FMT);
+    add_spec(node, nullptr, parse_label_ref(LR::FMT), IOS::FMT);
     return;
   }
   if (at(TT::HOLLERITH) and alone)

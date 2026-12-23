@@ -449,13 +449,21 @@ struct Entry : ASTNode {
   ~Entry() override = default;
 };
 
+// INTERFACE [name] ... END INTERFACE [name], a Fortran 90 extension
+// (ADR-036): bodies are Function and Sub nodes, each with its own symbol
+// table and only specification statements. name is the generic name,
+// empty when absent.
 struct Interface : ASTNode {
   s::string_view name;
-  s::vector<s::string_view> parameters;
+  s::vector<ASTNode*> bodies;
 
-  Interface(s::string_view name, s::vector<s::string_view> parameters, int label = kInvalidLabel)
-    : ASTNode(label), name(name), parameters(s::move(parameters)) {}
-  ~Interface() override = default;
+  explicit Interface(s::string_view name, int label = kInvalidLabel)
+    : ASTNode(label), name(name), bodies() {}
+  ~Interface() override {
+    for (ASTNode* node : bodies) {
+      DELETE_IF(node);
+    }
+  }
 };
 
 // One parenthesized group of an EQUIVALENCE statement: Var, Indexing and

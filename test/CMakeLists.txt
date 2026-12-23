@@ -16,7 +16,9 @@ target_link_libraries(f77interpret_test PRIVATE
 )
 
 add_executable(parser_test parser_test.cpp parser_spec_test.cpp
-    parser_control_test.cpp parser_io_test.cpp format_test.cpp)
+    parser_control_test.cpp parser_io_test.cpp format_test.cpp
+    parser_label_test.cpp parser_order_test.cpp resource_test.cpp
+    repl_test.cpp)
 target_include_directories(parser_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(parser_test PRIVATE
     GTest::gtest_main
@@ -44,3 +46,10 @@ add_test(NAME cli_debug_parser_error_message
     COMMAND f77interpret --debug-parser ${CMAKE_SOURCE_DIR}/resource/invalid_6.f)
 set_tests_properties(cli_debug_parser_error_message PROPERTIES
     PASS_REGULAR_EXPRESSION "invalid_6\\.f: error: line 4: unexpected '\\)'")
+
+# REPL with --debug-parser: a script piped in; each block's AST on stdout, a
+# block's error on stderr without ending the session.
+add_test(NAME cli_repl_debug_parser
+    COMMAND sh -c "$<TARGET_FILE:f77interpret> --debug-parser < ${CMAKE_CURRENT_SOURCE_DIR}/repl_session.txt 2>&1")
+set_tests_properties(cli_repl_debug_parser PROPERTIES
+    PASS_REGULAR_EXPRESSION "Do \\{ terminal=10 \\}.*error: line 8: unexpected end of statement.*Sub \\{ name=\"S\", params=\\[A\\] \\}.*Call \\{ name=\"S\", rtype=VOID \\}")

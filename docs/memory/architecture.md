@@ -341,8 +341,8 @@ classDiagram
         }
         class Interface {
             +string_view name
-            +vector~string_view~ parameters
-            +Interface(name string_view, parameters vector~string_view~, label int)
+            +vector~ASTNode*~ bodies
+            +Interface(name string_view, label int)
             +~Interface() override
         }
         class Equivalence {
@@ -493,6 +493,8 @@ classDiagram
             +bool in_common
             +bool saved
             +bool initialized
+            +bool used
+            +bool called
         }
         class SymbolTable {
             -unordered_map~string, Symbol, KeyHash, equal_to~ mSymbols
@@ -534,6 +536,39 @@ classDiagram
         class DK {
             <<enumeration>>
             BOUND_VAR ASSUMED_LENGTH SAVED_BLOCK ASSIGNED_GOTO ASSIGNED_FORMAT
+            BLOCK_DATA_COMMON
+        }
+        class LR {
+            <<enumeration>>
+            BRANCH ERR END FMT ASSIGN DO
+        }
+        class LK {
+            <<enumeration>>
+            TARGET FORMAT ELSE ELSE_IF ENTRY NOT_EXECUTABLE
+        }
+        class Block {
+            +const char* what
+            +int line
+            +int parent
+            +int enter
+            +int exit
+        }
+        class LabelDef {
+            +int line
+            +int block
+            +int shared
+            +LK kind
+        }
+        class LabelRef {
+            +const Token* at
+            +int label
+            +int block
+            +LR kind
+        }
+        class GlobalRef {
+            +const Token* at
+            +FunType type
+            +bool call
         }
         class UK {
             <<enumeration>>
@@ -553,6 +588,8 @@ classDiagram
             +const Token* at
             +string_view var
             +int terminal
+            +int block
+            +int outer
             +CK kind
         }
         class PendingEntry {
@@ -568,21 +605,27 @@ classDiagram
             +vector~Deferred~ deferred
             +vector~Construct~ constructs
             +vector~PendingEntry~ entries
+            +vector~Block~ blocks
+            +vector~LabelRef~ label_refs
+            +vector~Equivalence*~ equivalences
             +vector~string_view~ implicit_params
             +uset~string~ common_blocks
             +uset~string~ entry_names
             +uset~string~ assigned
             +uset~string~ do_vars
             +umap~int,int~ do_terminals
+            +umap~int,LabelDef~ labels
             +string_view name
             +string_view function
             +CmpStmt* body
             +long long data_steps
             +uint32_t implicit_letters
+            +int clock
             +UK kind
             +bool executable
             +bool implicit_open
             +bool implicit_none
+            +bool interface
         }
         class typing_h {
             <<free functions>>
@@ -631,7 +674,11 @@ classDiagram
             -vector~Token~& mTokens
             -SymbolTable* mSymbols
             -UnitState mUnit
+            -unique_ptr~Prog~ mSession
+            -unique_ptr~TransUnit~ mSessionUnits
+            -UnitState mSessionState
             -vector~string_view~ mStmtArgs
+            -vector~GlobalRef~ mGlobalRefs
             -vector~size_t~ mMatch
             -umap~const Param*, optional~string~~ mParamChars
             -string_view mStmtName
@@ -641,10 +688,13 @@ classDiagram
             -Token mEof
             -long long mDataBudget
             -int mLabel
+            -bool mInterface
             -bool mDirectArg
             +Parser(tokens const vector~Token~&)
             +Parser(tokens vector~Token~&&) deleted
             +parse() unique_ptr~TransUnit~
+            +parse_block(first size_t) vector~const ASTNode*~
+            +session() const Prog*
             #tok(i size_t) Token
             #peek() Token
             #at(type TT) bool
@@ -659,8 +709,19 @@ classDiagram
             #unsupported(t Token) void
             #label_value(text string_view)$ int
             #parse_label(t Token) int
-            #parse_label_ref() int
-            #parse_label_list() vector~int~
+            #parse_label_ref(kind LR) int
+            #add_label_ref(t Token, value int, kind LR) void
+            #parse_label_list(kind LR) vector~int~
+            #define_label(label int, line int, block int, shared int, kind LK) void
+            #define_header_label(label int, line int) void
+            #check_labels() void
+            #check_label_ref(ref LabelRef, def LabelDef) void
+            #label_kind_name(kind LK)$ const char*
+            #label_ref_name(kind LR)$ const char*
+            #open_block(what const char*, line int, parent int) int
+            #close_block(block int) void
+            #contains(a int, b int) bool
+            #current_block() int
             #classify() StmtKind
             #subprogram() bool
             #next_statement() bool
@@ -668,14 +729,27 @@ classDiagram
             #end_statement() void
             #begin_unit(table SymbolTable, dummies vector~string_view~, function string_view, kind UK) void
             #finish_unit() void
+            #check_unit() void
             #finish_entries() void
+            #retype_equivalenced() void
+            #equivalent_to_common() uset~string~
+            #at_unit_header() bool
+            #check_unit_name(name Token, what string_view) void
+            #check_order(start Token) void
+            #note_use(name string_view) void
+            #note_call(name Token) void
+            #add_global_ref(name Token, type FunType, call bool) void
+            #check_global_refs(root TransUnit) void
             #parse_unit() unique_ptr~ASTNode~
             #parse_program() unique_ptr~ASTNode~
             #parse_subroutine() unique_ptr~ASTNode~
             #parse_function() unique_ptr~ASTNode~
             #parse_block_data() unique_ptr~ASTNode~
             #parse_implicit_main() unique_ptr~ASTNode~
+            #parse_session_units() vector~const ASTNode*~
+            #parse_session_statements() vector~const ASTNode*~
             #parse_body(body CmpStmt, header bool) void
+            #interface_end() bool
             #parse_dummy_args(alt_returns bool) vector~string_view~
             #is_function_header() bool
             #type_keyword_end(i size_t) size_t
@@ -695,6 +769,8 @@ classDiagram
             #check_bound(bound ASTNode*, name Token, common bool) void
             #set_dims(name Token, dims vector~ASTNode*~) void
             #parse_dimension(body CmpStmt) void
+            #parse_interface(body CmpStmt) void
+            #declare_interface(node Interface, at Token) void
             #parse_common(body CmpStmt) void
             #parse_parameter(body CmpStmt) void
             #parse_equivalence(body CmpStmt) void
@@ -804,9 +880,26 @@ classDiagram
         <<entrypoint>>
         +main(argc int, argv string[]) int
     }
+    class repl_h {
+        <<free functions>>
+        +repl_line(line string_view) string
+        +run_repl(in istream, out ostream, err ostream, config Config) int
+    }
     main --> Config : creates
     main --> Parser : uses (--debug-parser)
     main --> ASTPrinter : uses (--debug-parser)
+    main --> repl_h : interactive mode
+    repl_h --> InteractiveSourceFile : appends blocks
+    repl_h --> Parser : parse_block (--debug-parser)
+    repl_h --> ASTPrinter : prints new nodes
+    repl_h --> TokenDebugPrinter : --debug-tokenizer
+    UnitState --> Block : branch blocks
+    UnitState --> LabelDef : labels
+    UnitState --> LabelRef : checked at END
+    LabelDef --> LK : kind
+    LabelRef --> LR : kind
+    Parser --> GlobalRef : checked after parse
+    Interface --> ASTNode : owns bodies
     Parser --> Token : consumes
     Parser --> TransUnit : produces
     Parser --> SymbolTable : fills

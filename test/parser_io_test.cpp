@@ -1,5 +1,4 @@
 #include <chrono>
-#include <filesystem>
 #include <initializer_list>
 #include <sstream>
 #include <stdexcept>
@@ -12,7 +11,6 @@
 #include <ast_debug_printer.h>
 #include <format.h>
 #include <parser.h>
-#include <source_file.h>
 
 #include <parser_fixture.h>
 
@@ -89,16 +87,30 @@ protected:
   }
 
   // the I/O statement of "decls; stmt; END", the last statement before END
+  // targets: statements after stmt that define the labels it references
   const IoStmt& io(
       const std::string& stmt,
-      std::initializer_list<std::string> decls = {})
+      std::initializer_list<std::string> decls = {},
+      std::initializer_list<std::string> targets = {})
   {
     std::string text;
     for (const std::string& d : decls)
       text += source({d});
-    text += source({stmt, "END"});
+    text += source({stmt});
+    for (const std::string& t : targets)
+      text += source({t});
+    text += source({"END"});
     mTree = parse(text);
-    return *as<IoStmt>(body(*mTree).stmts.back());
+    const CmpStmt& b = body(*mTree);
+    for (std::size_t i = b.stmts.size(); i-- > 0;)
+      if (auto* node = dynamic_cast<const IoStmt*>(b.stmts[i])) return *node;
+    throw std::logic_error("no I/O statement in " + text);
+  }
+
+  // stmt with FORMAT 100 and branch targets 10, 98 and 99 after it
+  const IoStmt& labelled_io(const std::string& stmt) {
+    return io(stmt, {}, {"  100 FORMAT (I5)", "   10 CONTINUE",
+                         "   98 CONTINUE", "   99 CONTINUE"});
   }
 
   std::string printed() {
@@ -125,29 +137,29 @@ TEST_F(ParserIoTest, ReadForms) {
   EXPECT_NE(dynamic_cast<const Read*>(r), nullptr);
   EXPECT_EQ(specs(*r), "UNIT:5 FMT:*");
   EXPECT_EQ(items(*r), "X");
-  r = &io("READ (UNIT=5, FMT=100, END=99, ERR=98, IOSTAT=IOS) I");
+  r = &labelled_io("READ (UNIT=5, FMT=100, END=99, ERR=98, IOSTAT=IOS) I");
   EXPECT_EQ(specs(*r), "UNIT:5 FMT=100 END=99 ERR=98 IOSTAT:IOS");
-  r = &io("READ (FMT=100, UNIT=5) I");
+  r = &labelled_io("READ (FMT=100, UNIT=5) I");
   EXPECT_EQ(specs(*r), "FMT=100 UNIT:5");
-  r = &io("READ (5, FMT=100) I");
+  r = &labelled_io("READ (5, FMT=100) I");
   EXPECT_EQ(specs(*r), "UNIT:5 FMT=100");
   r = &io("READ *, X, Y");
   EXPECT_EQ(specs(*r), "FMT:*");
   EXPECT_EQ(items(*r), "X Y");
-  r = &io("READ 100, I");
+  r = &labelled_io("READ 100, I");
   EXPECT_EQ(specs(*r), "FMT=100");
-  r = &io("READ 100");
+  r = &labelled_io("READ 100");
   EXPECT_TRUE(r->items.empty());
   r = &io("READ *");
   EXPECT_EQ(specs(*r), "FMT:*");
   // unformatted, direct access; the comma after the list is gfortran's
   r = &io("READ (5) X");
   EXPECT_EQ(specs(*r), "UNIT:5");
-  r = &io("READ (5, 100, REC=I+1) I");
+  r = &labelled_io("READ (5, 100, REC=I+1) I");
   EXPECT_EQ(specs(*r), "UNIT:5 FMT=100 REC:(+ I 1)");
   r = &io("READ (5, *), X");
   EXPECT_EQ(items(*r), "X");
-  r = &io("read (unit=5, fmt=*, end=10) x");
+  r = &labelled_io("read (unit=5, fmt=*, end=10) x");
   EXPECT_EQ(specs(*r), "UNIT:5 FMT:* END=10");
   r = &io("READ (*, *) X");
   EXPECT_EQ(specs(*r), "UNIT:* FMT:*");
@@ -159,9 +171,9 @@ TEST_F(ParserIoTest, WriteAndPrintForms) {
   const IoStmt* w = &io("WRITE (6, *)");
   EXPECT_NE(dynamic_cast<const Write*>(w), nullptr);
   EXPECT_TRUE(w->items.empty());
-  w = &io("WRITE (6, 100, ERR=10, IOSTAT=I, REC=2) I");
+  w = &labelled_io("WRITE (6, 100, ERR=10, IOSTAT=I, REC=2) I");
   EXPECT_EQ(specs(*w), "UNIT:6 FMT=100 ERR=10 IOSTAT:I REC:2");
-  w = &io("WRITE (FMT=100, UNIT=6) I");
+  w = &labelled_io("WRITE (FMT=100, UNIT=6) I");
   EXPECT_EQ(specs(*w), "FMT=100 UNIT:6");
   w = &io("WRITE (6) X, Y");
   EXPECT_EQ(specs(*w), "UNIT:6");
@@ -174,10 +186,10 @@ TEST_F(ParserIoTest, WriteAndPrintForms) {
   EXPECT_EQ(specs(*p), "FMT:*");
   p = &io("PRINT *");
   EXPECT_TRUE(p->items.empty());
-  p = &io("PRINT 100, I, J");
+  p = &labelled_io("PRINT 100, I, J");
   EXPECT_EQ(specs(*p), "FMT=100");
   EXPECT_EQ(items(*p), "I J");
-  p = &io("PRINT 100");
+  p = &labelled_io("PRINT 100");
   EXPECT_EQ(specs(*p), "FMT=100");
 }
 
@@ -736,12 +748,16 @@ TEST_F(ParserIoTest, RealisticPrograms) {
   EXPECT_EQ(error_of(internal), "");
 }
 
-TEST_F(ParserIoTest, ResourceSampleWrite1Parses) {
-  const std::filesystem::path dir = F77I_RESOURCE_DIR;
-  SourceFile sf(dir / "write_1.f", mConfig);
-  Parser parser(sf.tokens());
-  auto tu = parser.parse();
-  const IoStmt* w = as<Write>(body(*tu, 2).stmts.at(2));
+// resource/write_1.f with the functions typed in SUB1: gfortran rejects
+// the sample itself for the return type mismatch (resource_test.cpp)
+TEST_F(ParserIoTest, WriteOfFunctionResults) {
+  auto tu = parse(source({
+    "INTEGER*4 FUNCTION GET_PNUM()", "GET_PNUM=567", "RETURN", "END",
+    "INTEGER*4 FUNCTION GET_UUID()", "GET_UUID=123", "RETURN", "END",
+    "SUBROUTINE SUB1", "INTEGER*4 UUID, PNUM, GET_PNUM, GET_UUID",
+    "WRITE (8,*) 'TARIFF ', GET_PNUM(), ' ', GET_UUID()", "RETURN", "END",
+  }));
+  const IoStmt* w = as<Write>(body(*tu, 2).stmts.at(4));
   EXPECT_EQ(specs(*w), "UNIT:8 FMT:*");
   EXPECT_EQ(items(*w), "'TARIFF ' GET_PNUM() ' ' GET_UUID()");
 }

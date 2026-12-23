@@ -111,6 +111,9 @@ bool Parser::parse_specification(CmpStmt& body) {
   break; case TT::SAVE:
     append(body.stmts, parse_save());
 
+  break; case TT::INTERFACE:
+    parse_interface(body);
+
   break; default:
     return false;
   }
@@ -149,12 +152,26 @@ void Parser::parse_type_decl(CmpStmt& body) {
       ++mPos;
       type = parse_length(TY::CHARACTER);
     }
+    check_unit_name(name_tok, "have a type");
     Symbol& sym = mSymbols->declare(name);
     if (sym.is_param() and not same_type(sym.type, type))
       error(name_tok, "PARAMETER " + quoted(name) + " already has type " +
             type_keyword(sym.type.type));
     if (sym.typed and not sym.is_param())
       error(name_tok, quoted(name) + " already has a type");
+    if (mUnit.kind == UK::SUBROUTINE and sym.external and
+        mUnit.entry_names.contains(SymbolTable::key(name)))
+      error(name_tok, "ENTRY name " + quoted(name) + " of a SUBROUTINE "
+            "cannot have a type");
+    // nodes parsed earlier hold the implicit type (gfortran: "already has
+    // basic type"); with no implicit type they hold UNKNOWN
+    FunType implicit = mSymbols->implicit_type(name);
+    if (not sym.typed and implicit.type != TY::UNKNOWN and
+        (sym.used or sym.called or sym.stmt_func or sym.initialized) and
+        not same_type(implicit, type))
+      error(name_tok, quoted(name) + " already has the implicit type " +
+            type_text(implicit) + " from an earlier use; declare it " +
+            type_text(type) + " before that");
     sym.type = type;
     sym.typed = true;
     if (type.varlen)
@@ -171,6 +188,9 @@ void Parser::parse_type_decl(CmpStmt& body) {
     if (accept(TT::SLASH)) {
       check_storage_name(name_tok, "DATA");
       sym.initialized = true;
+      if (mUnit.kind == UK::BLOCK_DATA)
+        mUnit.deferred.push_back(
+            Deferred{&name_tok, name, DK::BLOCK_DATA_COMMON});
       s::vector<s::unique_ptr<ASTNode>> variables;
       variables.push_back(make_var(name, type).node);
       append(body.stmts,
@@ -313,9 +333,14 @@ void Parser::check_bound(
 
 // A name gets its bounds from one statement only.
 void Parser::set_dims(const Token& name, const s::vector<ASTNode*>& dims) {
+  check_unit_name(name, "be an array");
   Symbol& sym = mSymbols->declare(name.value);
   if (sym.is_array())
     error(name, quoted(name.value) + " is already dimensioned");
+  // gfortran: "DATA array must be specified in a previous declaration"
+  if (sym.used or sym.called or sym.stmt_func or sym.initialized)
+    error(name, quoted(name.value) + " is used before as a scalar or "
+          "function; dimension it before its first use");
   if (sym.is_param())
     error(name, "PARAMETER " + quoted(name.value) + " cannot be an array");
   if (sym.external or sym.intrinsic)
@@ -341,6 +366,91 @@ void Parser::parse_dimension(CmpStmt& body) {
   } while (accept(TT::COMMA));
 }
 
+// INTERFACE [name] {body} END INTERFACE [name] (Fortran 90, ADR-036).
+// Each body is a FUNCTION or SUBROUTINE header, specification statements
+// and END [FUNCTION | SUBROUTINE [name]], parsed as a unit of its own; the
+// enclosing unit's state is set aside meanwhile. The statement ends at END
+// INTERFACE, which carries no label.
+void Parser::parse_interface(CmpStmt& body) {
+  const Token& start = peek();
+  int label = mLabel;
+  ++mPos;
+  s::string_view name;
+  if (mPos < mEnd) name = expect_name("generic interface name");
+  end_statement();
+  auto node = s::make_unique<Interface>(name, label);
+  UnitState outer = s::move(mUnit);
+  SymbolTable* outer_symbols = mSymbols;
+  mInterface = true;
+  while (true) {
+    if (not next_statement())
+      error(start, "INTERFACE without END INTERFACE");
+    if (at(TT::END) and mPos + 1 < mEnd and
+        tok(mPos + 1).type == TT::INTERFACE)
+      break;
+    if (not at_unit_header() or at(TT::PROGRAM) or at(TT::BLOCKDATA))
+      error(peek(), "expected a FUNCTION or SUBROUTINE interface body or "
+            "END INTERFACE");
+    append(node->bodies, parse_unit());
+  }
+  mInterface = false;
+  mUnit = s::move(outer);
+  mSymbols = outer_symbols;
+  const Token& end = peek();
+  if (mLabel != kInvalidLabel)
+    error(end, "END INTERFACE cannot have a statement label");
+  mPos += 2;
+  if (mPos < mEnd) {
+    const Token& end_name = peek();
+    s::string_view closing = expect_name("generic interface name");
+    if (not same_name(closing, name))
+      error(end_name, "END INTERFACE " + quoted(closing) + " does not match "
+            "INTERFACE " + (name.empty() ? s::string("without a name")
+                                         : quoted(name)));
+  }
+  mLabel = label;
+  declare_interface(*node, start);
+  append(body.stmts, s::move(node));
+}
+
+// The bodies' names become EXTERNAL procedures of the enclosing unit,
+// functions with their result types, which no type statement may repeat
+// (gfortran: "already has basic type"); a generic name is a procedure too,
+// typed when all its functions agree.
+void Parser::declare_interface(const Interface& node, const Token& at) {
+  s::optional<FunType> generic;
+  bool agree = true;
+  bool generic_is_body = false;
+  auto declare = [&](s::string_view name) -> Symbol& {
+    Symbol& sym = mSymbols->declare(name);
+    if (sym.typed or sym.external or sym.intrinsic or sym.is_array() or
+        sym.is_param() or sym.in_common or sym.stmt_func or sym.used or
+        sym.called)
+      error(at, quoted(name) + " is already declared or used and cannot "
+            "have an interface");
+    sym.external = true;
+    return sym;
+  };
+  for (const ASTNode* unit : node.bodies) {
+    auto* f = dynamic_cast<const Function*>(unit);
+    s::string_view name = f != nullptr ? f->name
+                                       : static_cast<const Sub*>(unit)->name;
+    generic_is_body = generic_is_body or same_name(name, node.name);
+    Symbol& sym = declare(name);
+    if (f == nullptr) continue;
+    sym.type = f->return_type;
+    sym.typed = true;
+    if (generic and not same_type(*generic, f->return_type)) agree = false;
+    generic = f->return_type;
+  }
+  if (node.name.empty() or generic_is_body) return;
+  Symbol& sym = declare(node.name);
+  if (generic and agree) {
+    sym.type = *generic;
+    sym.typed = true;
+  }
+}
+
 // ------------------------------------------------------------------
 // COMMON, PARAMETER, EQUIVALENCE, EXTERNAL, INTRINSIC, SAVE
 // ------------------------------------------------------------------
@@ -348,6 +458,7 @@ void Parser::parse_dimension(CmpStmt& body) {
 // PARAMETERs, dummy arguments and procedures have no storage of their own:
 // they cannot be in DATA, EQUIVALENCE or COMMON.
 void Parser::check_storage_name(const Token& name, s::string_view stmt) const {
+  check_unit_name(name, "appear in " + s::string(stmt));
   auto sym = mSymbols->find(name.value);
   if (not sym) return;
   const Symbol& entry = sym->get();
@@ -419,6 +530,7 @@ void Parser::parse_parameter(CmpStmt& body) {
   do {
     const Token& name_tok = peek();
     s::string_view name = expect_name("constant name");
+    check_unit_name(name_tok, "be a PARAMETER");
     expect(TT::EQUALS, "'='");
     Expr value = parse_expr();
     Symbol& sym = mSymbols->declare(name);
@@ -504,8 +616,9 @@ void Parser::parse_equivalence(CmpStmt& body) {
     expect(TT::RPAREN, "')'");
     if (items.size() < 2)
       error(open, "an EQUIVALENCE group needs at least two items");
-    append(body.stmts,
-           s::make_unique<Equivalence>(release_all(s::move(items)), label));
+    auto node = s::make_unique<Equivalence>(release_all(s::move(items)), label);
+    mUnit.equivalences.push_back(node.get());
+    append(body.stmts, s::move(node));
     label = kInvalidLabel;
   } while (accept(TT::COMMA));
 }
@@ -524,7 +637,12 @@ Expr Parser::parse_designator(bool data) {
     target = parse_array_element(name, info.type);
   }
   if (at(TT::LPAREN)) target = parse_substring(s::move(target));
-  if (data) mSymbols->declare(name).initialized = true;
+  if (data) {
+    mSymbols->declare(name).initialized = true;
+    if (mUnit.kind == UK::BLOCK_DATA)
+      mUnit.deferred.push_back(
+          Deferred{&name_tok, name, DK::BLOCK_DATA_COMMON});
+  }
   return target;
 }
 
@@ -595,6 +713,7 @@ s::unique_ptr<ASTNode> Parser::parse_external() {
   do {
     const Token& name_tok = peek();
     s::string_view name = expect_name("procedure name");
+    check_unit_name(name_tok, "be EXTERNAL");
     Symbol& sym = mSymbols->declare(name);
     if (sym.external) error(name_tok, "duplicate EXTERNAL " + quoted(name));
     if (sym.intrinsic)
@@ -647,6 +766,7 @@ s::unique_ptr<ASTNode> Parser::parse_save() {
     } else {
       const Token& name_tok = peek();
       s::string_view name = expect_name("variable name");
+      check_unit_name(name_tok, "be saved");
       Symbol& sym = mSymbols->declare(name);
       if (sym.dummy or sym.in_common or sym.is_param() or sym.external or
           sym.intrinsic)
@@ -706,7 +826,9 @@ s::unique_ptr<ASTNode> Parser::parse_implied_do(
   if (items.empty()) error(open, "implied DO list without items");
   const Token& var_tok = peek();
   mPos += 2;
+  check_unit_name(var_tok, "be an implied DO variable");
   NameInfo info = resolve(var_tok.value);
+  note_use(var_tok.value);
   FunType type = info.type;
   if (not io and type.type != TY::INTEGER)
     error(var_tok, "implied DO variable " + quoted(var_tok.value) +

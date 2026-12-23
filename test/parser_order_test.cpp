@@ -1,0 +1,470 @@
+#include <initializer_list>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <ast.h>
+#include <ast_debug_printer.h>
+#include <parser.h>
+#include <symbol_table.h>
+
+#include <parser_fixture.h>
+
+// Statement order, BLOCK DATA contents, unit and ENTRY names, INTERFACE
+// blocks and references between the units of a file (parser slice E,
+// ADR-035, ADR-036). Expected acceptance and rejection come from gfortran
+// -std=legacy -fsyntax-only.
+
+namespace f77i {
+
+using parser_test::source;
+
+namespace {
+
+struct ErrorCase {
+  std::initializer_list<std::string> lines;
+  const char* error;
+};
+
+template <typename T>
+const T* as(const ASTNode* node) {
+  const T* out = dynamic_cast<const T*>(node);
+  if (out == nullptr) throw std::runtime_error("unexpected node type");
+  return out;
+}
+
+} // namespace
+
+struct ParserOrderTest : ParserTest {
+protected:
+  // Each case is a unit without its END; "" expects it to parse.
+  void expect_errors(std::initializer_list<ErrorCase> cases) {
+    for (const ErrorCase& c : cases) {
+      std::vector<std::string> lines(c.lines);
+      lines.push_back("END");
+      std::string text;
+      for (const std::string& line : lines)
+        text += source({line});
+      EXPECT_EQ(error_of(text), c.error) << text;
+    }
+  }
+
+  std::string printed() {
+    std::ostringstream out;
+    ASTPrinter().print(out, mTree.get());
+    return out.str();
+  }
+};
+
+// ============================================================
+// Statement order
+// ============================================================
+
+TEST_F(ParserOrderTest, SpecificationAfterExecutableThrows) {
+  expect_errors({
+    {{"X = 1", "INTEGER I"},
+     "line 2: type statement cannot follow executable statements"},
+    {{"X = 1", "DIMENSION A(3)"},
+     "line 2: DIMENSION statement cannot follow executable statements"},
+    {{"X = 1", "COMMON /B/ Y"},
+     "line 2: COMMON statement cannot follow executable statements"},
+    {{"X = 1", "PARAMETER (N = 1)"},
+     "line 2: PARAMETER statement cannot follow executable statements"},
+    {{"X = 1", "EXTERNAL F"},
+     "line 2: EXTERNAL statement cannot follow executable statements"},
+    {{"X = 1", "INTRINSIC SIN"},
+     "line 2: INTRINSIC statement cannot follow executable statements"},
+    {{"X = 1", "SAVE Y"},
+     "line 2: SAVE statement cannot follow executable statements"},
+    {{"X = 1", "EQUIVALENCE (X, Y)"},
+     "line 2: EQUIVALENCE statement cannot follow executable statements"},
+    {{"x = 1", "double precision d"},
+     "line 2: type statement cannot follow executable statements"},
+    {{"SUBROUTINE S", "Y = 1", "ENTRY E", "INTEGER I"},
+     "line 4: type statement cannot follow executable statements"},
+    {{"X = 1", "IMPLICIT INTEGER (A)"},
+     "line 2: IMPLICIT must precede all other specification statements "
+     "except PARAMETER"},
+    {{"PROGRAM P", "X = 1", "INTERFACE", "SUBROUTINE S(A)", "END SUBROUTINE",
+      "END INTERFACE"},
+     "line 3: INTERFACE statement cannot follow executable statements"},
+    // a header inside a unit keeps its own message
+    {{"X = 1", "REAL FUNCTION F(X)"},
+     "line 2: FUNCTION statement inside a program unit (missing END?)"},
+  });
+}
+
+TEST_F(ParserOrderTest, AllowedOrders) {
+  expect_errors({
+    // DATA may follow executable statements and precede specifications
+    {{"X = 1", "DATA Y /1.0/", "Y = X"}, ""},
+    {{"DATA Y /1.0/", "INTEGER I"}, ""},
+    {{"DATA Y /1.0/", "PARAMETER (N = 1)"}, ""},
+    {{"X = 1", "   10 FORMAT (I5)", "DATA Y /1.0/"}, ""},
+    // gfortran accepts specifications after statement functions
+    {{"F(X) = X", "INTEGER I"}, ""},
+    {{"F(X) = X", "DATA Y /1.0/"}, ""},
+    {{"F(X) = X", "PARAMETER (N = 1)"}, ""},
+    // FORMAT and ENTRY anywhere after the header
+    {{"   10 FORMAT (I5)", "IMPLICIT INTEGER (A)"}, ""},
+    {{"   10 FORMAT (I5)", "INTEGER I", "F(X) = X", "   20 FORMAT (I5)",
+      "Y = 1", "   30 FORMAT (I5)"}, ""},
+    {{"SUBROUTINE S", "INTEGER I", "ENTRY E", "REAL Y", "F(X) = X"}, ""},
+    {{"SUBROUTINE S", "ENTRY E", "F(X) = X", "Y = 1"}, ""},
+    {{"PARAMETER (N = 1)", "IMPLICIT INTEGER (A)"}, ""},
+  });
+}
+
+TEST_F(ParserOrderTest, TypeStatementAfterUse) {
+  expect_errors({
+    // gfortran: "Symbol 'x' at (1) already has basic type of REAL"
+    {{"DATA X /1.0/", "INTEGER X"},
+     "line 2: 'X' already has the implicit type REAL from an earlier use; "
+     "declare it INTEGER before that"},
+    {{"DATA I /1/", "REAL I"},
+     "line 2: 'I' already has the implicit type INTEGER from an earlier "
+     "use; declare it REAL before that"},
+    {{"F(X) = X", "INTEGER X"},
+     "line 2: 'X' already has the implicit type REAL from an earlier use; "
+     "declare it INTEGER before that"},
+    {{"F(X) = X + Y", "INTEGER Y"},
+     "line 2: 'Y' already has the implicit type REAL from an earlier use; "
+     "declare it INTEGER before that"},
+    {{"SUBROUTINE S(A, N)", "DIMENSION A(N)", "INTEGER*2 N"},
+     "line 3: 'N' already has the implicit type INTEGER from an earlier "
+     "use; declare it INTEGER*2 before that"},
+    {{"DIMENSION A(3)", "DATA (A(I), I=1,3) /3*1.0/", "REAL I"},
+     "line 3: 'I' already has the implicit type INTEGER from an earlier "
+     "use; declare it REAL before that"},
+    // stricter than gfortran, which accepts these and keeps the type
+    // (ADR-035): the nodes would hold a stale type
+    {{"F(X) = X", "INTEGER F"},
+     "line 2: 'F' already has the implicit type REAL from an earlier use; "
+     "declare it INTEGER before that"},
+    {{"F(X) = G(X)", "INTEGER G"},
+     "line 2: 'G' already has the implicit type REAL from an earlier use; "
+     "declare it INTEGER before that"},
+    // the same type, a later use and IMPLICIT NONE are fine
+    {{"DATA X /1.0/", "REAL X"}, ""},
+    {{"F(X) = X", "REAL F, X"}, ""},
+    {{"SUBROUTINE S(A, N)", "DIMENSION A(N)", "INTEGER N"}, ""},
+    {{"PARAMETER (L = 3)", "CHARACTER*(L) C", "INTEGER L"}, ""},
+    {{"SUBROUTINE S(A, N)", "IMPLICIT NONE", "REAL A", "DIMENSION A(N)",
+      "INTEGER N"}, ""},
+    {{"COMMON /B/ X", "INTEGER X"}, ""},
+    {{"SAVE X", "INTEGER X"}, ""},
+    // gfortran: "DATA array 'x' at (1) must be specified in a previous
+    // declaration"
+    {{"DATA X /1.0/", "DIMENSION X(1)"},
+     "line 2: 'X' is used before as a scalar or function; dimension it "
+     "before its first use"},
+    {{"SUBROUTINE S(A, N)", "DIMENSION A(N)", "DIMENSION N(2)"},
+     "line 3: 'N' is used before as a scalar or function; dimension it "
+     "before its first use"},
+  });
+}
+
+TEST_F(ParserOrderTest, EquivalencedNamesTakeLaterTypes) {
+  mTree = parse(source({
+    "EQUIVALENCE (X, Y), (A(2), B)", "INTEGER X", "DIMENSION A(3)",
+    "DOUBLE PRECISION A", "END",
+  }));
+  const auto* group = as<Equivalence>(body(*mTree).stmts.at(0));
+  EXPECT_EQ(as<Var>(group->items.at(0))->rtype.type, TY::INTEGER);
+  EXPECT_EQ(as<Var>(group->items.at(1))->rtype.type, TY::REAL);
+  group = as<Equivalence>(body(*mTree).stmts.at(1));
+  const auto* element = as<Indexing>(group->items.at(0));
+  EXPECT_EQ(element->rtype.type, TY::DOUBLE);
+  EXPECT_EQ(element->variable->rtype.type, TY::DOUBLE);
+}
+
+// ============================================================
+// BLOCK DATA
+// ============================================================
+
+TEST_F(ParserOrderTest, BlockDataHoldsSpecificationsOnly) {
+  expect_errors({
+    {{"BLOCK DATA", "COMMON /B/ X", "X = 1"},
+     "line 3: assignment statement is not allowed in BLOCK DATA"},
+    {{"BLOCK DATA", "   10 CONTINUE"},
+     "line 2: CONTINUE statement is not allowed in BLOCK DATA"},
+    {{"BLOCK DATA", "GO TO 10"},
+     "line 2: GOTO statement is not allowed in BLOCK DATA"},
+    {{"BLOCK DATA", "STOP"}, "line 2: STOP statement is not allowed in "
+     "BLOCK DATA"},
+    {{"BLOCK DATA", "RETURN"}, "line 2: RETURN statement is not allowed in "
+     "BLOCK DATA"},
+    {{"BLOCK DATA", "IF (.TRUE.) THEN", "END IF"},
+     "line 2: IF statement is not allowed in BLOCK DATA"},
+    {{"BLOCK DATA", "PRINT *, 1"},
+     "line 2: PRINT statement is not allowed in BLOCK DATA"},
+    {{"BLOCK DATA", "CALL S"},
+     "line 2: CALL statement is not allowed in BLOCK DATA"},
+    {{"BLOCK DATA", "DO I = 1, 2", "END DO"},
+     "line 2: DO statement is not allowed in BLOCK DATA"},
+    {{"BLOCK DATA", "DO 10 I = 1, 2"},
+     "line 2: DO statement is not allowed in BLOCK DATA"},
+    {{"BLOCK DATA", "EXTERNAL F"},
+     "line 2: EXTERNAL statement is not allowed in BLOCK DATA"},
+    {{"BLOCK DATA", "F(X) = X"},
+     "line 2: statement function statement is not allowed in BLOCK DATA"},
+    {{"BLOCK DATA", "INTERFACE", "SUBROUTINE S", "END SUBROUTINE",
+      "END INTERFACE"},
+     "line 2: INTERFACE statement is not allowed in BLOCK DATA"},
+    // gfortran: "BLOCK DATA element 'x' at (1) must be in COMMON"
+    {{"BLOCK DATA", "DATA X /1.0/"},
+     "line 2: BLOCK DATA initializes 'X', which is not in COMMON"},
+    {{"BLOCK DATA", "INTEGER N /1/"},
+     "line 2: BLOCK DATA initializes 'N', which is not in COMMON"},
+    {{"BLOCK DATA", "COMMON /C/ X", "EQUIVALENCE (Y, Z), (Z, X)",
+      "DATA Y /1.0/"},
+     "line 4: BLOCK DATA initializes 'Y', which is not in COMMON"},
+    {{"BLOCK DATA", "COMMON /C/ X", "EQUIVALENCE (X, Y)", "DATA Y /1.0/"},
+     ""},
+    {{"BLOCK DATA", "DATA X /1.0/", "COMMON /C/ X"}, ""},
+    {{"BLOCK DATA B", "IMPLICIT INTEGER (A)", "PARAMETER (N = 2)",
+      "INTEGER X(N)", "DIMENSION Y(N)", "COMMON /C/ X, Y", "SAVE /C/",
+      "EQUIVALENCE (X(1), Z)", "INTRINSIC SIN", "DATA X /1, 2/"}, ""},
+  });
+}
+
+// ============================================================
+// Unit names and ENTRY
+// ============================================================
+
+TEST_F(ParserOrderTest, UnitNamesAreNotData) {
+  expect_errors({
+    // gfortran: "Symbol 'sub1' at (1) cannot have a type"
+    {{"SUBROUTINE S", "INTEGER S"},
+     "line 2: 'S' is the name of the SUBROUTINE and cannot have a type"},
+    {{"SUBROUTINE S", "S = 1"},
+     "line 2: 'S' is the name of the SUBROUTINE and cannot be assigned"},
+    {{"SUBROUTINE S", "X = S"},
+     "line 2: 'S' is the name of the SUBROUTINE and cannot be used in an "
+     "expression"},
+    {{"SUBROUTINE S", "CALL S"},
+     "line 2: 'S' cannot be called recursively from its own unit "
+     "(RECURSIVE is not supported)"},
+    {{"SUBROUTINE S", "EXTERNAL S"},
+     "line 2: 'S' is the name of the SUBROUTINE and cannot be EXTERNAL"},
+    {{"SUBROUTINE S", "DIMENSION S(3)"},
+     "line 2: 'S' is the name of the SUBROUTINE and cannot be an array"},
+    {{"SUBROUTINE S", "COMMON /C/ S"},
+     "line 2: 'S' is the name of the SUBROUTINE and cannot appear in COMMON"},
+    {{"PROGRAM P", "P = 1"},
+     "line 2: 'P' is the name of the main program and cannot be assigned"},
+    {{"PROGRAM P", "INTEGER P"},
+     "line 2: 'P' is the name of the main program and cannot have a type"},
+    {{"PROGRAM P", "CALL P"},
+     "line 2: 'P' is the name of the main program and cannot be called"},
+    {{"BLOCK DATA B", "INTEGER B"},
+     "line 2: 'B' is the name of the BLOCK DATA unit and cannot have a type"},
+    {{"BLOCK DATA B", "COMMON /C/ B"},
+     "line 2: 'B' is the name of the BLOCK DATA unit and cannot appear in "
+     "COMMON"},
+    {{"SUBROUTINE S", "DO 10 S = 1, 2", "   10 CONTINUE"},
+     "line 2: 'S' is the name of the SUBROUTINE and cannot be a DO "
+     "variable"},
+    // a SUBROUTINE may pass itself (gfortran warns about recursion)
+    {{"SUBROUTINE S", "EXTERNAL T", "CALL T(S)"}, ""},
+    // a FUNCTION's name is its result variable
+    {{"FUNCTION F(A)", "F = A", "X = F"}, ""},
+    {{"FUNCTION F(A)", "F = F(A)"},
+     "line 2: 'F' cannot be called recursively from its own unit (RECURSIVE "
+     "is not supported)"},
+    // other units' names are global names
+    {{"SUBROUTINE S", "END", "SUBROUTINE T", "X = S"}, ""},
+  });
+}
+
+TEST_F(ParserOrderTest, EntryNameConflicts) {
+  expect_errors({
+    // gfortran: "VARIABLE attribute of 'x' conflicts with PROCEDURE
+    // attribute"
+    {{"SUBROUTINE S", "X = 1", "ENTRY X"},
+     "line 3: ENTRY name 'X' is already used as a variable"},
+    {{"FUNCTION F(A)", "X = 1", "ENTRY X(A)", "F = 1"},
+     "line 3: ENTRY name 'X' is already used as a variable"},
+    {{"FUNCTION F(A)", "G = 1.0", "ENTRY G(A)", "F = 1"},
+     "line 3: ENTRY name 'G' is already used as a variable"},
+    // gfortran: "cannot be called recursively, as subroutine 's' is not
+    // RECURSIVE"
+    {{"SUBROUTINE S", "CALL E", "ENTRY E"},
+     "line 3: ENTRY name 'E' is already called in its own unit (RECURSIVE "
+     "is not supported)"},
+    {{"SUBROUTINE S", "ENTRY E", "CALL E"},
+     "line 3: 'E' cannot be called recursively from its own unit (RECURSIVE "
+     "is not supported)"},
+    {{"FUNCTION F(A)", "F = G(A)", "ENTRY G(A)"},
+     "line 3: ENTRY name 'G' is already called in its own unit (RECURSIVE "
+     "is not supported)"},
+    {{"FUNCTION F(A)", "ENTRY G(A)", "F = G(A)"},
+     "line 3: 'G' cannot be called recursively from its own unit (RECURSIVE "
+     "is not supported)"},
+    {{"FUNCTION F(A)", "ENTRY G(A)", "CALL G(A)", "F = 1"},
+     "line 3: 'G' cannot be called recursively from its own unit (RECURSIVE "
+     "is not supported)"},
+    {{"SUBROUTINE S", "ENTRY E", "REAL E"},
+     "line 3: ENTRY name 'E' of a SUBROUTINE cannot have a type"},
+    // gfortran accepts these
+    {{"SUBROUTINE S", "REAL E", "ENTRY E"}, ""},
+    {{"SUBROUTINE S", "EXTERNAL T", "CALL T(E)", "ENTRY E"}, ""},
+    {{"SUBROUTINE S", "CALL T", "ENTRY E"}, ""},
+    {{"FUNCTION F(A)", "ENTRY G(A)", "G = 1.0", "X = G"}, ""},
+    {{"SUBROUTINE S", "ENTRY E", "END", "SUBROUTINE T", "CALL E"}, ""},
+  });
+}
+
+// ============================================================
+// INTERFACE blocks
+// ============================================================
+
+TEST_F(ParserOrderTest, InterfaceBlocks) {
+  mTree = parse(source({
+    "PROGRAM P", "INTERFACE", "FUNCTION F(X)", "INTEGER X", "INTEGER F",
+    "END FUNCTION", "SUBROUTINE S(A)", "REAL A", "END SUBROUTINE S",
+    "INTEGER*2 FUNCTION H(X)", "END", "END INTERFACE", "I = F(1)",
+    "J = H(1.0)", "CALL S(1.0)", "END",
+  }));
+  const auto* prog = as<Prog>(mTree->units.at(0));
+  const auto* node = as<Interface>(prog->body.stmts.at(0));
+  EXPECT_TRUE(node->name.empty());
+  ASSERT_EQ(node->bodies.size(), 3u);
+  const auto* f = as<Function>(node->bodies[0]);
+  EXPECT_EQ(f->return_type.type, TY::INTEGER);
+  EXPECT_TRUE(f->symbols.find("X")->get().dummy);
+  EXPECT_EQ(as<Sub>(node->bodies[1])->name, "S");
+  EXPECT_EQ(as<Function>(node->bodies[2])->return_type.size, 2u);
+  // the names are procedures of the enclosing unit with their types
+  EXPECT_TRUE(prog->symbols.find("F")->get().external);
+  EXPECT_EQ(prog->symbols.type_of("H").size, 2u);
+  const auto* call = as<Call>(as<Assign>(prog->body.stmts.at(2))->expr);
+  EXPECT_EQ(call->rtype.size, 2u);
+  std::string text = printed();
+  EXPECT_NE(text.find("Interface\n        Function { name=\"F\""),
+            std::string::npos) << text;
+}
+
+TEST_F(ParserOrderTest, GenericInterfaceTakesItsFunctionsType) {
+  mTree = parse(source({
+    "PROGRAM P", "INTERFACE G", "FUNCTION F(X)", "INTEGER X, F",
+    "END FUNCTION F", "END INTERFACE G", "I = G(1)", "END",
+    // resource/interface_1.f's form, inside a unit
+    "subroutine t", "interface doc", "function doc( x )", "Integer x",
+    "Integer doc", "end function", "end interface", "i = doc(1)", "end",
+  }));
+  const auto* prog = as<Prog>(mTree->units.at(0));
+  EXPECT_EQ(as<Interface>(prog->body.stmts.at(0))->name, "G");
+  EXPECT_EQ(prog->symbols.type_of("G").type, TY::INTEGER);
+  EXPECT_TRUE(prog->symbols.find("G")->get().external);
+  const auto* sub = as<Sub>(mTree->units.at(1));
+  EXPECT_EQ(sub->symbols.type_of("doc").type, TY::INTEGER);
+}
+
+TEST_F(ParserOrderTest, InterfaceErrors) {
+  expect_errors({
+    {{"PROGRAM P", "INTERFACE G", "FUNCTION F(X)", "END FUNCTION F",
+      "END INTERFACE H"},
+     "line 5: END INTERFACE 'H' does not match INTERFACE 'G'"},
+    {{"PROGRAM P", "INTERFACE", "FUNCTION F(X)", "END FUNCTION G",
+      "END INTERFACE"},
+     "line 4: END FUNCTION 'G' does not match 'F'"},
+    {{"PROGRAM P", "INTERFACE", "SUBROUTINE S(A)", "A = 1",
+      "END SUBROUTINE", "END INTERFACE"},
+     "line 4: assignment statement is not allowed in an INTERFACE body"},
+    {{"PROGRAM P", "INTERFACE", "SUBROUTINE S(A)", "DATA X /1.0/",
+      "END SUBROUTINE", "END INTERFACE"},
+     "line 4: DATA statement is not allowed in an INTERFACE body"},
+    {{"PROGRAM P", "INTERFACE", "SUBROUTINE S(A)", "ENTRY T",
+      "END SUBROUTINE", "END INTERFACE"},
+     "line 4: ENTRY statement is not allowed in an INTERFACE body"},
+    {{"PROGRAM P", "INTERFACE", "SUBROUTINE S(A)", "   10 FORMAT (I5)",
+      "END SUBROUTINE", "END INTERFACE"},
+     "line 4: FORMAT statement is not allowed in an INTERFACE body"},
+    {{"PROGRAM P", "INTERFACE", "X = 1", "END INTERFACE"},
+     "line 3: expected a FUNCTION or SUBROUTINE interface body or END "
+     "INTERFACE"},
+    {{"PROGRAM P", "INTERFACE", "SUBROUTINE S(A)", "END SUBROUTINE"},
+     "line 5: expected a FUNCTION or SUBROUTINE interface body or END "
+     "INTERFACE"},
+    {{"PROGRAM P", "INTERFACE", "SUBROUTINE S", "END SUBROUTINE",
+      "   10 END INTERFACE"},
+     "line 5: END INTERFACE cannot have a statement label"},
+  });
+}
+
+TEST_F(ParserOrderTest, InterfaceNameConflicts) {
+  expect_errors({
+    // gfortran: "Symbol 'f' at (1) already has basic type of INTEGER"
+    {{"PROGRAM P", "INTEGER F", "INTERFACE", "FUNCTION F(X)", "INTEGER F",
+      "END FUNCTION", "END INTERFACE"},
+     "line 3: 'F' is already declared or used and cannot have an interface"},
+    {{"PROGRAM P", "EXTERNAL F", "INTERFACE", "FUNCTION F(X)",
+      "END FUNCTION", "END INTERFACE"},
+     "line 3: 'F' is already declared or used and cannot have an interface"},
+    {{"PROGRAM P", "PARAMETER (K = 1)", "INTERFACE", "FUNCTION K(X)",
+      "END FUNCTION", "END INTERFACE"},
+     "line 3: 'K' is already declared or used and cannot have an interface"},
+    {{"PROGRAM P", "INTERFACE", "END INTERFACE"}, ""},
+    // a dummy procedure may have an interface
+    {{"SUBROUTINE S(F)", "INTERFACE", "FUNCTION F(X)", "REAL F, X",
+      "END FUNCTION", "END INTERFACE", "Y = F(1.0)"}, ""},
+  });
+}
+
+// ============================================================
+// References between the units of a file
+// ============================================================
+
+TEST_F(ParserOrderTest, ProcedureReferencesMatchTheirUnits) {
+  expect_errors({
+    // gfortran: "Return type mismatch of function 'f' at (1)
+    // (REAL(4)/INTEGER(4))"
+    {{"INTEGER FUNCTION F()", "F = 1", "END", "SUBROUTINE S", "X = F()"},
+     "line 5: return type mismatch of function 'F': referenced as REAL, "
+     "defined as INTEGER"},
+    {{"SUBROUTINE S", "X = F()", "END", "INTEGER FUNCTION F()", "F = 1"},
+     "line 2: return type mismatch of function 'F': referenced as REAL, "
+     "defined as INTEGER"},
+    {{"INTEGER*2 FUNCTION F()", "F = 1", "END", "SUBROUTINE S", "I = F()"},
+     "line 5: return type mismatch of function 'F': referenced as REAL, "
+     "defined as INTEGER*2"},
+    {{"CHARACTER*8 FUNCTION F()", "F = 'A'", "END", "SUBROUTINE S",
+      "CHARACTER*4 F, C", "C = F()"},
+     "line 6: return type mismatch of function 'F': referenced as "
+     "CHARACTER*4, defined as CHARACTER*8"},
+    {{"FUNCTION F()", "INTEGER G", "F = 1", "ENTRY G()", "G = 1", "END",
+      "SUBROUTINE S", "X = G()"},
+     "line 8: return type mismatch of function 'G': referenced as REAL, "
+     "defined as INTEGER"},
+    {{"SUBROUTINE T", "END", "SUBROUTINE S", "X = T()"},
+     "line 4: 'T' is a SUBROUTINE of this file, not a function"},
+    {{"FUNCTION F()", "F = 1", "END", "SUBROUTINE S", "CALL F"},
+     "line 5: 'F' is a FUNCTION of this file, not a subroutine"},
+    // gfortran: "Global name 'b' at (1) is already being used as a BLOCK
+    // DATA"
+    {{"BLOCK DATA B", "END", "SUBROUTINE S", "CALL B"},
+     "line 4: 'B' is a BLOCK DATA unit of this file, not a subroutine"},
+    {{"BLOCK DATA B", "END", "SUBROUTINE S", "X = B()"},
+     "line 4: 'B' is a BLOCK DATA unit of this file, not a function"},
+    {{"PROGRAM P", "END", "SUBROUTINE S", "CALL P"},
+     "line 4: 'P' is a main program of this file, not a subroutine"},
+    // gfortran: "'f' at (1) has a type, which is not consistent with the
+    // CALL"
+    {{"EXTERNAL F", "INTEGER F", "CALL F"},
+     "line 3: 'F' has a type, so it is a function, not a subroutine"},
+    {{"PROGRAM P", "INTERFACE", "FUNCTION F(X)", "END FUNCTION",
+      "END INTERFACE", "CALL F(1.0)"},
+     "line 6: 'F' has a type, so it is a function, not a subroutine"},
+    {{"INTEGER FUNCTION F()", "F = 1", "END", "SUBROUTINE S", "INTEGER F",
+      "I = F()"}, ""},
+    // a dummy procedure is not the global one
+    {{"INTEGER FUNCTION F()", "F = 1", "END", "SUBROUTINE S(F)", "X = F()"},
+     ""},
+  });
+}
+
+} // namespace f77i

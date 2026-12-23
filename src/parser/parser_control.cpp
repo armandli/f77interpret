@@ -50,6 +50,8 @@ void Parser::end_do_loops(const Token& t) {
 
 void Parser::close_construct() {
   const Construct& top = mUnit.constructs.back();
+  close_block(top.block);
+  if (top.kind == CK::IF) close_block(top.outer);
   if (not top.var.empty()) mUnit.do_vars.erase(SymbolTable::key(top.var));
   if (top.terminal != kInvalidLabel) {
     auto it = mUnit.do_terminals.find(top.terminal);
@@ -95,9 +97,12 @@ void Parser::parse_if() {
     cond.node.release();
     If& block = *node;
     append(current_body().stmts, s::move(node));
+    int line = start.lno + 1;
+    int outer = open_block("IF block", line, current_block());
+    int branch = open_block("IF block", line, outer);
     mUnit.constructs.push_back(Construct{&block.blocks.back(), &block,
-                                         &start, {}, kInvalidLabel,
-                                         CK::IF});
+                                         &start, {}, kInvalidLabel, branch,
+                                         outer, CK::IF});
     return;
   }
   if (at(TT::INT_LITERAL)) {
@@ -123,7 +128,7 @@ s::unique_ptr<ASTNode> Parser::parse_arith_if(Expr cond, const Token& start) {
   s::array<int, 3> labels{};
   for (s::size_t i = 0; i < labels.size(); ++i) {
     if (i > 0) expect(TT::COMMA, "','");
-    labels[i] = parse_label_ref();
+    labels[i] = parse_label_ref(LR::BRANCH);
   }
   auto node = s::make_unique<ArithIf>(cond.node.get(), labels, mLabel);
   cond.node.release();
@@ -151,6 +156,8 @@ void Parser::parse_else_if() {
   block.blocks.emplace_back();
   block.blocks.back().label = mLabel;
   top.body = &block.blocks.back();
+  close_block(top.block);
+  top.block = open_block("ELSE IF block", start.lno + 1, top.outer);
 }
 
 void Parser::parse_else() {
@@ -168,6 +175,8 @@ void Parser::parse_else() {
   block.blocks.emplace_back();
   block.blocks.back().label = mLabel;
   top.body = &block.blocks.back();
+  close_block(top.block);
+  top.block = open_block("ELSE block", start.lno + 1, top.outer);
 }
 
 // A labelled END IF becomes a Continue after the If: a branch to it
@@ -198,12 +207,14 @@ void Parser::parse_do() {
   ++mPos;
   check_terminal(start, "DO");
   int terminal = kInvalidLabel;
-  if (at(TT::INT_LITERAL)) terminal = parse_label_ref();
+  if (at(TT::INT_LITERAL)) terminal = parse_label_ref(LR::DO);
   if (terminal != kInvalidLabel and terminal == mLabel)
     error(start, "DO statement cannot be its own terminal statement");
   accept(TT::COMMA);
   const Token& var_tok = peek();
   s::string_view name = expect_name("DO variable name");
+  check_unit_name(var_tok, "be a DO variable");
+  note_use(name);
   NameInfo info = resolve(name);
   if (info.is_array or at(TT::LPAREN))
     error(var_tok, "DO variable " + quoted(name) +
@@ -253,7 +264,7 @@ void Parser::parse_do_while() {
   ++mPos;
   check_terminal(start, "DO");
   int terminal = kInvalidLabel;
-  if (at(TT::INT_LITERAL)) terminal = parse_label_ref();
+  if (at(TT::INT_LITERAL)) terminal = parse_label_ref(LR::DO);
   accept(TT::COMMA);
   if (not accept(TT::WHILE)) {
     if (has_top_level(TT::EQUALS, mPos))
@@ -282,8 +293,10 @@ void Parser::open_loop(
   ASTNode* node = loop.get();
   append(current_body().stmts, s::move(loop));
   CK kind = var.empty() ? CK::DO_WHILE : CK::DO;
+  int block = open_block(var.empty() ? "DO WHILE loop" : "DO loop",
+                         at.lno + 1, current_block());
   mUnit.constructs.push_back(
-      Construct{&body, node, &at, var, terminal, kind});
+      Construct{&body, node, &at, var, terminal, block, block, kind});
   if (not var.empty()) mUnit.do_vars.insert(SymbolTable::key(var));
   if (terminal != kInvalidLabel) ++mUnit.do_terminals[terminal];
 }
@@ -327,9 +340,9 @@ s::unique_ptr<ASTNode> Parser::parse_goto() {
   check_terminal(start, "GO TO");
   if (at(TT::INT_LITERAL))
     return s::make_unique<Goto>(
-        nullptr, s::vector<int>{parse_label_ref()}, mLabel);
+        nullptr, s::vector<int>{parse_label_ref(LR::BRANCH)}, mLabel);
   if (at(TT::LPAREN)) {
-    s::vector<int> labels = parse_label_list();
+    s::vector<int> labels = parse_label_list(LR::BRANCH);
     accept(TT::COMMA);
     Expr index = parse_expr();
     if (index.type.type != TY::INTEGER and index.type.type != TY::UNKNOWN)
@@ -353,7 +366,7 @@ s::unique_ptr<ASTNode> Parser::parse_goto() {
           quoted(name));
   s::vector<int> labels;
   if (accept(TT::COMMA) or at(TT::LPAREN) or at(TT::CMPX_LITERAL))
-    labels = parse_label_list();
+    labels = parse_label_list(LR::BRANCH);
   mUnit.deferred.push_back(Deferred{&var_tok, name, DK::ASSIGNED_GOTO});
   Expr var = make_var(name, info.type);
   auto node = s::make_unique<Goto>(var.node.get(), s::move(labels), mLabel);
@@ -364,10 +377,12 @@ s::unique_ptr<ASTNode> Parser::parse_goto() {
 // ASSIGN label TO var, var a scalar default INTEGER variable (gfortran).
 s::unique_ptr<ASTNode> Parser::parse_assign() {
   ++mPos;
-  int target = parse_label_ref();
+  int target = parse_label_ref(LR::ASSIGN);
   expect(TT::TO, "TO");
   const Token& var_tok = peek();
   s::string_view name = expect_name("variable name");
+  check_unit_name(var_tok, "be assigned a label");
+  note_use(name);
   NameInfo info = resolve(name);
   FunType type = info.type;
   if (info.is_array or at(TT::LPAREN) or info.param or info.procedure or
@@ -413,6 +428,14 @@ s::unique_ptr<ASTNode> Parser::parse_entry() {
   if (sym.external or sym.intrinsic)
     error(name_tok, "ENTRY name " + quoted(name) + " is declared " +
           (sym.external ? "EXTERNAL" : "INTRINSIC"));
+  // gfortran: "VARIABLE attribute conflicts with PROCEDURE attribute",
+  // "cannot be called recursively"
+  if (sym.used)
+    error(name_tok, "ENTRY name " + quoted(name) + " is already used as a "
+          "variable");
+  if (sym.called)
+    error(name_tok, "ENTRY name " + quoted(name) + " is already called in "
+          "its own unit (RECURSIVE is not supported)");
   if (mUnit.kind == UK::SUBROUTINE) sym.external = true;
   s::vector<s::string_view> params;
   if (at(TT::LPAREN)) params = parse_dummy_args(mUnit.kind == UK::SUBROUTINE);
@@ -466,7 +489,15 @@ void Parser::finish_entries() {
 
 s::unique_ptr<ASTNode> Parser::parse_call() {
   ++mPos;
+  const Token& name_tok = peek();
   s::string_view name = expect_name("subroutine name");
+  note_call(name_tok);
+  // gfortran: "has a type, which is not consistent with the CALL"
+  auto sym = mSymbols->find(name);
+  if (sym and sym->get().external and sym->get().typed)
+    error(name_tok, quoted(name) + " has a type, so it is a function, not "
+          "a subroutine");
+  add_global_ref(name_tok, FunType(TY::VOID), true);
   s::vector<Expr> args;
   if (at(TT::LPAREN)) args = parse_arg_list(true);
   return s::make_unique<Call>(

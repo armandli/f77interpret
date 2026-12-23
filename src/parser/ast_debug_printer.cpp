@@ -131,6 +131,8 @@ s::ostream& ASTPrinter::print_node(s::ostream& out, const ASTNode* node, int dep
     return print_pause(out, *n, depth);
   if (const auto* n = dynamic_cast<const Entry*>(node))
     return print_entry(out, *n, depth);
+  if (const auto* n = dynamic_cast<const Interface*>(node))
+    return print_interface(out, *n, depth);
   if (const auto* n = dynamic_cast<const Equivalence*>(node))
     return print_equivalence(out, *n, depth);
   if (const auto* n = dynamic_cast<const Intrinsic*>(node))
@@ -532,6 +534,23 @@ s::ostream& ASTPrinter::print_entry(s::ostream& out, const Entry& node, int dept
   if (node.label != kInvalidLabel)
     out << ", label=" << node.label;
   out << " }\n";
+  return out;
+}
+
+s::ostream& ASTPrinter::print_interface(
+    s::ostream& out,
+    const Interface& node,
+    int depth) const
+{
+  indent(out, depth) << "Interface";
+  bool named = not node.name.empty();
+  if (named) out << " { name=\"" << node.name << "\"";
+  if (node.label != kInvalidLabel)
+    out << (named ? ", " : " { ") << "label=" << node.label;
+  if (named or node.label != kInvalidLabel) out << " }";
+  out << "\n";
+  for (const ASTNode* body : node.bodies)
+    print_node(out, body, depth + 1);
   return out;
 }
 

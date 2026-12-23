@@ -35,8 +35,18 @@ Outputs: `build/bin/f77interpret`, `build/bin/f77interpret_test`, `build/compile
 ## Running
 
 ```sh
-./build/bin/f77interpret [file.f]   # no file -> interactive REPL
+./build/bin/f77interpret [file.f]              # no file -> interactive REPL
+./build/bin/f77interpret --debug-parser file.f # print the file's AST
+./build/bin/f77interpret --debug-parser        # REPL that parses each block
+./build/bin/f77interpret --debug-tokenizer     # REPL that prints tokens
 ```
+
+In the REPL a blank line ends a block. With `--debug-parser` each block is
+parsed as more statements of one session main program (or, when it starts
+with `SUBROUTINE`, `FUNCTION` or `BLOCK DATA`, as whole units) and its AST
+is printed; a block with an error is reported and discarded, and the
+session goes on. A line starting with 1 to 5 digits and a blank is a
+labelled statement (`10 CONTINUE`).
 
 ## Running Tests
 
@@ -44,22 +54,34 @@ Outputs: `build/bin/f77interpret`, `build/bin/f77interpret_test`, `build/compile
 make test
 ```
 
-Unit tests use Google Test (`test/f77interpret_test.cpp`); each test case is registered with CTest via `gtest_discover_tests`.
+Unit tests use Google Test (`test/*_test.cpp`); each test case is registered
+with CTest via `gtest_discover_tests`, plus CLI tests for `--debug-parser`.
+`test/resource_test.cpp` checks every sample in `resource/` against its
+expected outcome (gfortran `-std=legacy -fsyntax-only` is the reference).
 
 ## Architecture
 
-The project is in early development. No interfaces or abstract classes are defined yet. Planned components based on the current roadmap:
-
 ```mermaid
 graph TD
-    src["Fortran 77 source file"]
-    tokenizer["Tokenizer\n(parse fixed-form columns and tokens)"]
-    parser["Parser\n(fixed-form and relaxed interpreter mode)"]
-    interpreter["Interpreter"]
+    src["Fortran 77 source file / REPL blocks"]
+    tokenizer["Lexer\n(fixed-form columns, tokens)"]
+    parser["Parser\n(recursive descent: program units, statements,\nexpressions, labels, statement order)"]
+    ast["AST + per-unit SymbolTable"]
+    interpreter["Interpreter (planned)"]
 
-    src --> tokenizer --> parser --> interpreter
+    src --> tokenizer --> parser --> ast --> interpreter
 ```
 
 ### Key Abstractions
 
-No public interfaces are defined yet. Architecture documentation will be updated in `docs/memory/architecture.md` as the tokenizer and parser are implemented.
+- `SourceFile` / `InteractiveSourceFile` tokenize a file or REPL blocks
+  (`Lexer`).
+- `Parser::parse()` turns a token vector into a `TransUnit` of program units
+  (`Prog`, `Sub`, `Function`, `BlockData`), each with its `SymbolTable` and
+  a nested statement body; `Parser::parse_block()` parses REPL blocks of one
+  session. Errors are `syntax_error("line N: ...")`.
+- `ASTPrinter` prints the tree (`--debug-parser`).
+
+`docs/memory/architecture.md` holds the full class diagram and
+`docs/memory/adr.md` the decisions (gfortran `-std=legacy` compatibility,
+deliberate deviations).

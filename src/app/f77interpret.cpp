@@ -4,8 +4,7 @@
 #include <alias.h>
 #include <config.h>
 #include <source_file.h>
-#include <interactive_source_file.h>
-#include <token_debug_printer.h>
+#include <repl.h>
 #include <ast_debug_printer.h>
 #include <parser.h>
 
@@ -23,7 +22,8 @@ int main(int argc, char* argv[]) {
       po::value<s::string>()->default_value("ASCII"),
       "character encoding: ASCII (default), UTF8, CODEPAGE")
     ("debug-tokenizer", "tokenize input and print tokens (REPL mode only)")
-    ("debug-parser", "parse the file and print the AST (file mode only)");
+    ("debug-parser",
+      "parse the file, or each REPL block, and print the AST");
 
   po::positional_options_description pos;
   pos.add("file", 1);
@@ -94,35 +94,5 @@ int main(int argc, char* argv[]) {
   }
 
   // Interactive mode
-  f77i::InteractiveSourceFile isf(config);
-  f77i::TokenDebugPrinter printer;
-  s::string line;
-  s::vector<s::string> pending;
-  auto flush_pending = [&]() {
-    if (pending.empty()) return;
-    s::size_t prev = isf.tokens().size();
-    for (const auto& l : pending)
-      isf.append(l);
-    pending.clear();
-    if (config.debug_tokenizer) {
-      const auto& tokens = isf.tokens();
-      for (s::size_t i = prev; i < tokens.size(); ++i)
-        printer.print(s::cout, tokens[i]);
-    }
-    // TODO: pass isf and config to interpreter
-  };
-  while (true) {
-    s::cout << "      " << s::flush;
-    if (not s::getline(s::cin, line)) {
-      flush_pending();
-      break;
-    }
-    if (line.find_first_not_of(" \t") == s::string::npos) {
-      flush_pending();
-    } else {
-      pending.push_back("      " + line);
-    }
-  }
-
-  return 0;
+  return f77i::run_repl(s::cin, s::cout, s::cerr, config);
 }

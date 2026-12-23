@@ -111,11 +111,11 @@ TEST_F(ParserControlTest, BlockIfWithElseIfChain) {
 
 TEST_F(ParserControlTest, NestedBlockIfs) {
   const CmpStmt& b = parsed_body({
-    "LOGICAL L, M", "IF (L) THEN", "IF (M) THEN", "X = 1", "ELSE",
-    "IF (L) X = 2", "END IF", "END IF", "LOGICAL*1 L1", "IF (L1) THEN",
-    "END IF", "END",
+    "LOGICAL L, M", "LOGICAL*1 L1", "IF (L) THEN", "IF (M) THEN", "X = 1",
+    "ELSE", "IF (L) X = 2", "END IF", "END IF", "IF (L1) THEN", "END IF",
+    "END",
   });
-  const If* outer = as<If>(b.stmts[2]);
+  const If* outer = as<If>(b.stmts[3]);
   ASSERT_EQ(outer->blocks.size(), 1u);
   const If* inner = as<If>(outer->blocks[0].stmts.at(0));
   ASSERT_EQ(inner->blocks.size(), 2u);
@@ -428,8 +428,9 @@ TEST_F(ParserControlTest, DoTerminalStatements) {
      "line 4: ELSE statement cannot terminate a DO loop"},
     {{"LOGICAL L", "DO 10 I = 1, 10", "IF (L) THEN", "   10 END IF"},
      "line 4: END IF statement cannot terminate a DO loop"},
+    // ordering rejects it first (gfortran too)
     {{"DO 10 I = 1, 10", "   10 INTEGER K"},
-     "line 2: specification statement cannot terminate a DO loop"},
+     "line 2: type statement cannot follow executable statements"},
   });
   EXPECT_EQ(error_of(source({"DO 10 I = 1, 10", "   10 END"})),
             "line 2: END statement cannot terminate a DO loop");
@@ -674,16 +675,16 @@ TEST_F(ParserControlTest, AlternateReturnErrors) {
 
 TEST_F(ParserControlTest, EntryStatements) {
   mTree = parse(source({
-    "SUBROUTINE S(A)", "X = A", "   10 ENTRY E(B, *, N)", "DIMENSION B(N)",
+    "SUBROUTINE S(A)", "   10 ENTRY E(B, *, N)", "DIMENSION B(N)", "X = A",
     "Y = B(1)", "ENTRY E2", "ENTRY E3()", "END",
-    "REAL FUNCTION F(X)", "INTEGER G", "F = X", "ENTRY G(X)", "G = 1",
-    "ENTRY H(Y)", "DOUBLE PRECISION H", "H = Y", "ENTRY IK", "IK = 2",
+    "REAL FUNCTION F(X)", "INTEGER G", "DOUBLE PRECISION H", "F = X",
+    "ENTRY G(X)", "G = 1", "ENTRY H(Y)", "H = Y", "ENTRY IK", "IK = 2",
     "END",
     "CHARACTER*4 FUNCTION C(X)", "CHARACTER*5 D", "CHARACTER*(*) E",
     "C = 'A'", "ENTRY D(X)", "ENTRY E(X)", "END",
   }));
   const auto* sub = as<Sub>(mTree->units.at(0));
-  const Entry* e = as<Entry>(sub->body.stmts.at(1));
+  const Entry* e = as<Entry>(sub->body.stmts.at(0));
   EXPECT_EQ(e->name, "E");
   EXPECT_EQ(e->label, 10);
   ASSERT_EQ(e->parameters.size(), 3u);
@@ -837,8 +838,9 @@ TEST_F(ParserControlTest, DebugPrinterShowsControlNodes) {
   mTree = parse(source({
     "SUBROUTINE S(L, *)", "LOGICAL L", "IF (L) THEN", "ELSE IF (L) THEN",
     "   20 ELSE", "END IF", "DO 10 I = 1, 2, 1", "   10 CONTINUE",
-    "DO WHILE (L)", "END DO", "GOTO (10, 20) I", "IF (I) 10, 20, 20",
-    "ASSIGN 10 TO J", "GOTO J", "CALL T(*10)", "RETURN 1", "END",
+    "DO WHILE (L)", "END DO", "GOTO (30, 40) I", "IF (I) 30, 40, 40",
+    "ASSIGN 30 TO J", "GOTO J", "CALL T(*40)", "   30 CONTINUE",
+    "   40 RETURN 1", "END",
     "FUNCTION F(X)", "ENTRY G(X)", "END",
   }));
   std::string text = printed();
@@ -848,11 +850,11 @@ TEST_F(ParserControlTest, DebugPrinterShowsControlNodes) {
          "Do { terminal=10 }\n        variable:\n",
          "        step:\n",
          "DoWhile\n        condition:\n",
-         "ComputedGoto { labels=[10, 20] }\n        index:\n",
-         "ArithIf { labels=[10, 20, 20] }\n        expr:\n",
-         "AssignLabel { target=10 }\n        variable:\n",
+         "ComputedGoto { labels=[30, 40] }\n        index:\n",
+         "ArithIf { labels=[30, 40, 40] }\n        expr:\n",
+         "AssignLabel { target=30 }\n        variable:\n",
          "Goto { labels=[] }\n        var:\n",
-         "AltReturn { target=10 }\n",
+         "AltReturn { target=40 }\n",
          "Sub { name=\"S\", params=[L, *] }",
          "Entry { name=\"G\", rtype=REAL, params=[X] }",
        })

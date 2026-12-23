@@ -35,6 +35,10 @@ protected:
   s::ostream& print_stop(s::ostream& out, const Stop& node, int depth) const;
   s::ostream& print_pause(s::ostream& out, const Pause& node, int depth) const;
   s::ostream& print_entry(s::ostream& out, const Entry& node, int depth) const;
+  s::ostream& print_interface(
+      s::ostream& out,
+      const Interface& node,
+      int depth) const;
   s::ostream& print_equivalence(s::ostream& out, const Equivalence& node, int depth) const;
   s::ostream& print_intrinsic(s::ostream& out, const Intrinsic& node, int depth) const;
   s::ostream& print_param(s::ostream& out, const Param& node, int depth) const;

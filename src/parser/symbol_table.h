@@ -17,7 +17,7 @@ namespace f77i {
 struct ASTNode;
 struct Param;
 
-// 40 bytes: the attribute flags share the 8 bytes after type.
+// 40 bytes: the attribute flags are bit-fields in the 8 bytes after type.
 struct Symbol {
   bool is_array() const { return dims != nullptr; }
   bool is_param() const { return param != nullptr; }
@@ -29,14 +29,18 @@ struct Symbol {
   // Non-owning: the Param node defining a PARAMETER, in the unit body.
   const Param* param = nullptr;
   FunType type = FunType(TY::UNKNOWN);
-  bool typed = false;
-  bool stmt_func = false;  // defined by a statement function statement
-  bool external = false;
-  bool intrinsic = false;  // named in an INTRINSIC statement
-  bool dummy = false;      // dummy argument of the unit
-  bool in_common = false;
-  bool saved = false;      // named in a SAVE statement
-  bool initialized = false;  // in a DATA list or type statement /values/
+  bool typed : 1 = false;
+  bool stmt_func : 1 = false;  // defined by a statement function statement
+  bool external : 1 = false;
+  bool intrinsic : 1 = false;  // named in an INTRINSIC statement
+  bool dummy : 1 = false;      // dummy argument of the unit
+  bool in_common : 1 = false;
+  bool saved : 1 = false;      // named in a SAVE statement
+  bool initialized : 1 = false;  // in a DATA list or type statement /values/
+  // referenced as a variable or array: a node holds the type the name had
+  bool used : 1 = false;
+  // referenced as a function or by CALL (not an intrinsic)
+  bool called : 1 = false;
 };
 
 // Names declared in one program unit plus its IMPLICIT typing rules. Lookup
@@ -52,7 +56,11 @@ struct SymbolTable {
     if (it == mSymbols.end()) return s::nullopt;
     return s::cref(it->second);
   }
-  Symbol& declare(s::string_view name) { return mSymbols[key(name)]; }
+  // an existing upper case name is found without building a key
+  Symbol& declare(s::string_view name) {
+    auto it = is_key(name) ? mSymbols.find(name) : mSymbols.end();
+    return it != mSymbols.end() ? it->second : mSymbols[key(name)];
+  }
   FunType type_of(s::string_view name) const {
     return type_of(name, find(name));
   }

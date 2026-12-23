@@ -2,12 +2,15 @@
 
 #include <cassert>
 #include <cctype>
+#include <climits>
 #include <cstdint>
 
 #include <algorithm>
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <utility>
 
 #include <exception.h>
@@ -33,6 +36,27 @@ bool is_executable_keyword(TT type) {
   default:
     return false;
   }
+}
+
+// Specification statements that F77 3.5 places before the executable ones
+// (type statements are recognized by Parser::type_keyword_end).
+bool is_specification_keyword(TT type) {
+  switch (type) {
+  case TT::IMPLICIT: case TT::DIMENSION: case TT::COMMON: case TT::PARAMETER:
+  case TT::EQUIVALENCE: case TT::EXTERNAL: case TT::INTRINSIC: case TT::SAVE:
+  case TT::DATA: case TT::INTERFACE:
+    return true;
+
+  default:
+    return false;
+  }
+}
+
+// The variable an EQUIVALENCE item names.
+const Var* item_var(const ASTNode* item) {
+  if (auto* sub = dynamic_cast<const Substring*>(item)) item = sub->target;
+  if (auto* e = dynamic_cast<const Indexing*>(item)) return e->variable;
+  return dynamic_cast<const Var*>(item);
 }
 
 s::optional<BOP> relational_op(TT type) {
@@ -81,6 +105,9 @@ Parser::Parser(const s::vector<Token>& tokens)
   : mTokens(tokens),
     mSymbols(nullptr),
     mUnit(),
+    mSession(),
+    mSessionUnits(),
+    mSessionState(),
     mStmtArgs(),
     mMatch(),
     mParamChars(),
@@ -94,6 +121,7 @@ Parser::Parser(const s::vector<Token>& tokens)
          tokens.empty() ? 0 : tokens.back().llno,
          s::string_view{}),
     mLabel(kInvalidLabel),
+    mInterface(false),
     mDirectArg(false) {}
 
 s::unique_ptr<TransUnit> Parser::parse() {
@@ -102,6 +130,8 @@ s::unique_ptr<TransUnit> Parser::parse() {
   mParamChars.clear();
   mStmtName = {};
   mDirectArg = false;
+  mInterface = false;
+  mGlobalRefs.clear();
   auto root = s::make_unique<TransUnit>();
   bool main_seen = false;
   while (next_statement()) {
@@ -113,7 +143,157 @@ s::unique_ptr<TransUnit> Parser::parse() {
     }
     append(root->units, s::move(unit));
   }
+  check_global_refs(*root);
   return root;
+}
+
+// gfortran checks references against the procedures defined in the same
+// file: a FUNCTION (or its ENTRY) referenced with another result type or
+// by CALL, a SUBROUTINE (or its ENTRY) referenced as a function.
+void Parser::check_global_refs(const TransUnit& root) const {
+  // a FUNCTION's result type; VOID for a SUBROUTINE, UNKNOWN for names
+  // that are not procedures
+  struct GlobalDef {
+    FunType type;
+    const char* kind;
+  };
+  // string_view lookup of normalized names without building a key
+  struct KeyHash {
+    using is_transparent = void;
+    s::size_t operator()(s::string_view k) const {
+      return s::hash<s::string_view>{}(k);
+    }
+  };
+  s::unordered_map<s::string, GlobalDef, KeyHash, s::equal_to<>> defs;
+  auto define = [&](s::string_view name, FunType type, const char* kind) {
+    if (not name.empty())
+      defs.try_emplace(SymbolTable::key(name), GlobalDef{type, kind});
+  };
+  for (const ASTNode* unit : root.units) {
+    const CmpStmt* body = nullptr;
+    if (auto* f = dynamic_cast<const Function*>(unit)) {
+      define(f->name, f->return_type, "FUNCTION");
+      body = &f->body;
+    } else if (auto* sub = dynamic_cast<const Sub*>(unit)) {
+      define(sub->name, FunType(TY::VOID), "SUBROUTINE");
+      body = &sub->body;
+    } else if (auto* p = dynamic_cast<const Prog*>(unit)) {
+      define(p->name, FunType(TY::UNKNOWN), "main program");
+    } else if (auto* bd = dynamic_cast<const BlockData*>(unit)) {
+      define(bd->name, FunType(TY::UNKNOWN), "BLOCK DATA unit");
+    }
+    if (body == nullptr) continue;
+    for (const ASTNode* stmt : body->stmts)
+      if (auto* e = dynamic_cast<const Entry*>(stmt))
+        define(e->name, e->rtype,
+               e->rtype.type == TY::VOID ? "SUBROUTINE" : "FUNCTION");
+  }
+  for (const GlobalRef& ref : mGlobalRefs) {
+    s::string_view text = ref.at->value;
+    auto it = SymbolTable::is_key(text) ? defs.find(text)
+                                        : defs.find(SymbolTable::key(text));
+    if (it == defs.end()) continue;
+    FunType def = it->second.type;
+    s::string name = quoted(text);
+    s::string kind = it->second.kind;
+    if (def.type == TY::UNKNOWN or (ref.call != (def.type == TY::VOID)))
+      error(*ref.at, name + " is a " + kind + " of this file, not a " +
+            (ref.call ? "subroutine" : "function"));
+    if (ref.call) continue;
+    bool lengths = def.type != TY::CHARACTER or def.varlen or
+                   ref.type.varlen or def.size == ref.type.size;
+    if (ref.type.type != TY::UNKNOWN and
+        (def.type != ref.type.type or not lengths or
+         (def.type != TY::CHARACTER and def.size != ref.type.size)))
+      error(*ref.at, "return type mismatch of function " + name +
+            ": referenced as " + type_text(ref.type) + ", defined as " +
+            type_text(def));
+  }
+}
+
+s::vector<const ASTNode*> Parser::parse_block(s::size_t first) {
+  if (not mSession) {
+    mSession = s::make_unique<Prog>(s::string_view{}, CmpStmt{});
+    mSessionUnits = s::make_unique<TransUnit>();
+    begin_unit(mSession->symbols, {}, {}, UK::MAIN);
+    mUnit.body = &mSession->body;
+    mSessionState = s::move(mUnit);
+    mSymbols = nullptr;
+  }
+  mPos = first;
+  const Token& last = mTokens.empty() ? mEof : mTokens.back();
+  mEof = Token(TT::END_OF_FILE, last.lno, last.llno, s::string_view{});
+  mStmtArgs.clear();
+  mStmtName = {};
+  mDirectArg = false;
+  mInterface = false;
+  // a failed earlier block may have freed the Param nodes it keys
+  mParamChars.clear();
+  // a session has no file-wide checks (Parser::check_global_refs)
+  mGlobalRefs.clear();
+  if (not next_statement()) return {};
+  if (at_unit_header()) return parse_session_units();
+  return parse_session_statements();
+}
+
+// Units are kept only when the whole block parses.
+s::vector<const ASTNode*> Parser::parse_session_units() {
+  s::vector<s::unique_ptr<ASTNode>> units;
+  do {
+    if (not at_unit_header())
+      error(peek(), "statements after a program unit must start a new "
+            "block");
+    if (at(TT::PROGRAM))
+      error(peek(), "PROGRAM statement in an interactive session (enter "
+            "the main program's statements directly)");
+    units.push_back(parse_unit());
+  } while (next_statement());
+  s::vector<const ASTNode*> added;
+  for (s::unique_ptr<ASTNode>& unit : units) {
+    added.push_back(unit.get());
+    append(mSessionUnits->units, s::move(unit));
+  }
+  return added;
+}
+
+// The block's statements go to the session body; on an error the body,
+// symbol table and unit state are restored.
+s::vector<const ASTNode*> Parser::parse_session_statements() {
+  CmpStmt& body = mSession->body;
+  s::size_t old_size = body.stmts.size();
+  SymbolTable saved = mSession->symbols;
+  mSymbols = &mSession->symbols;
+  mUnit = mSessionState;
+  try {
+    do {
+      if (at(TT::END) and mPos + 1 == mEnd)
+        error(peek(), "END statement in an interactive session (the "
+              "session ends with the input)");
+      if (at_unit_header())
+        error(peek(), "a program unit must start a new block");
+      parse_statement();
+      end_statement();
+    } while (next_statement());
+    if (not mUnit.constructs.empty())
+      error(*mUnit.constructs.back().at,
+            describe(mUnit.constructs.back()) + " is not closed at the end "
+            "of the block");
+    check_unit();
+  } catch (const syntax_error&) {
+    for (s::size_t i = old_size; i < body.stmts.size(); ++i)
+      delete body.stmts[i];
+    body.stmts.resize(old_size);
+    mSession->symbols = s::move(saved);
+    mSymbols = nullptr;
+    throw;
+  }
+  // the checks are done; tokens of earlier blocks are not kept
+  mUnit.label_refs.clear();
+  mUnit.deferred.clear();
+  mSessionState = s::move(mUnit);
+  mSymbols = nullptr;
+  return {body.stmts.begin() + static_cast<s::ptrdiff_t>(old_size),
+          body.stmts.end()};
 }
 
 // ------------------------------------------------------------------
@@ -170,9 +350,22 @@ int Parser::label_value(s::string_view text) {
   return digits == 0 or value == 0 ? -1 : value;
 }
 
+// A statement label in a statement (GO TO 10, DO 10, CALL S(*10)),
+// recorded for the checks at END.
+int Parser::parse_label_ref(LR kind) {
+  if (not at(TT::INT_LITERAL))
+    error(peek(), "expected a statement label, found " +
+          (mPos < mEnd ? "'" + s::string(peek().value) + "'"
+                       : s::string("end of statement")));
+  const Token& t = tok(mPos++);
+  int value = parse_label(t);
+  add_label_ref(t, value, kind);
+  return value;
+}
+
 // ( label {, label} ). The lexer reads a two-label list after a comma
 // (GO TO I, (10, 20)) as one complex constant token.
-s::vector<int> Parser::parse_label_list() {
+s::vector<int> Parser::parse_label_list(LR kind) {
   s::vector<int> labels;
   if (at(TT::CMPX_LITERAL)) {
     const Token& t = peek();
@@ -183,6 +376,7 @@ s::vector<int> Parser::parse_label_list() {
       int value = label_value(part);
       if (value < 0)
         error(t, "expected a statement label, found " + quoted(part));
+      add_label_ref(t, value, kind);
       labels.push_back(value);
     }
     ++mPos;
@@ -190,7 +384,7 @@ s::vector<int> Parser::parse_label_list() {
   }
   expect(TT::LPAREN, "'('");
   do {
-    labels.push_back(parse_label_ref());
+    labels.push_back(parse_label_ref(kind));
   } while (accept(TT::COMMA));
   expect(TT::RPAREN, "')'");
   return labels;
@@ -229,11 +423,19 @@ void Parser::begin_unit(
   mUnit = UnitState{};
   mUnit.function = function;
   mUnit.kind = kind;
+  mUnit.interface = mInterface;
+  open_block("unit", 0, 0);
   for (s::string_view name : dummies)
     if (name != "*") table.declare(name).dummy = true;
 }
 
-void Parser::finish_unit() {
+// The checks that need every statement of the unit (an interactive session
+// runs them after each block).
+void Parser::check_unit() {
+  check_labels();
+  retype_equivalenced();
+  uset<s::string> common_storage;
+  if (mUnit.kind == UK::BLOCK_DATA) common_storage = equivalent_to_common();
   for (const Deferred& d : mUnit.deferred) {
     auto sym = mSymbols->find(d.name);
     bool dummy = sym and sym->get().dummy;
@@ -271,12 +473,97 @@ void Parser::finish_unit() {
         error(*d.at, "variable " + quoted(d.name) + " used as a format is "
               "never given a FORMAT label by ASSIGN");
 
+    break; case DK::BLOCK_DATA_COMMON:
+      if (not (sym and sym->get().in_common) and
+          not common_storage.contains(SymbolTable::key(d.name)))
+        error(*d.at, "BLOCK DATA initializes " + quoted(d.name) + ", which "
+              "is not in COMMON");
+
     break; default:
       assert(false); // should never get here
     }
   }
-  finish_entries();
-  mSymbols = nullptr;
+}
+
+// ------------------------------------------------------------------
+// statement labels
+// ------------------------------------------------------------------
+
+const char* Parser::label_kind_name(LK kind) {
+  switch (kind) {
+  case LK::FORMAT:  return "a FORMAT statement";
+  case LK::ELSE:    return "an ELSE statement";
+  case LK::ELSE_IF: return "an ELSE IF statement";
+  case LK::ENTRY:   return "an ENTRY statement";
+  case LK::NOT_EXECUTABLE: return "a non-executable statement";
+  default:          return "an executable statement";
+  }
+}
+
+const char* Parser::label_ref_name(LR kind) {
+  switch (kind) {
+  case LR::ERR:    return "ERR= label ";
+  case LR::END:    return "END= label ";
+  case LR::FMT:    return "FORMAT label ";
+  case LR::ASSIGN: return "ASSIGN label ";
+  default:         return "label ";
+  }
+}
+
+// Every reference names a label of the unit: a FORMAT for FMT=, a branch
+// target or FORMAT for ASSIGN, and for a branch an executable statement
+// other than ELSE, ELSE IF and ENTRY in the referencing block or one
+// enclosing it.
+void Parser::check_labels() const {
+  for (const LabelRef& ref : mUnit.label_refs) {
+    auto it = mUnit.labels.find(ref.label);
+    if (it == mUnit.labels.end())
+      error(*ref.at, s::string(label_ref_name(ref.kind)) +
+            s::to_string(ref.label) + " is never defined");
+    check_label_ref(ref, it->second);
+  }
+}
+
+void Parser::check_label_ref(const LabelRef& ref, const LabelDef& def) const {
+  s::string what = label_ref_name(ref.kind) + s::to_string(ref.label);
+  s::string where = " at line " + s::to_string(def.line);
+  if (ref.kind == LR::FMT) {
+    if (def.kind != LK::FORMAT)
+      error(*ref.at, what + " names " + label_kind_name(def.kind) + where +
+            ", not a FORMAT statement");
+    return;
+  }
+  if (ref.kind == LR::ASSIGN) {
+    if (def.kind != LK::FORMAT and def.kind != LK::TARGET)
+      error(*ref.at, what + " names " + label_kind_name(def.kind) + where +
+            ", which is neither a branch target nor a FORMAT statement");
+    return;
+  }
+  if (def.kind != LK::TARGET)
+    error(*ref.at, what + " names " + label_kind_name(def.kind) + where +
+          ", which is not a branch target");
+  if (contains(def.block, ref.block) or contains(def.shared, ref.block))
+    return;
+  // the outermost block holding the target but not the branch
+  int entered = def.block;
+  while (not contains(mUnit.blocks[entered].parent, ref.block))
+    entered = mUnit.blocks[entered].parent;
+  const Block& b = mUnit.blocks[entered];
+  error(*ref.at, "branch to " + what + where + " jumps into the " +
+        s::string(b.what) + " at line " + s::to_string(b.line) +
+        " from outside it");
+}
+
+bool Parser::at_unit_header() const {
+  if (classify() != StmtKind::KEYWORD) return false;
+  switch (peek().type) {
+  case TT::PROGRAM: case TT::SUBROUTINE: case TT::FUNCTION:
+  case TT::BLOCKDATA:
+    return true;
+
+  default:
+    return is_function_header();
+  }
 }
 
 s::unique_ptr<ASTNode> Parser::parse_unit() {
@@ -303,11 +590,13 @@ s::unique_ptr<ASTNode> Parser::parse_unit() {
 
 s::unique_ptr<ASTNode> Parser::parse_program() {
   int label = mLabel;
+  int line = peek().lno + 1;
   ++mPos;
   s::string_view name = expect_name("program name");
   end_statement();
   SymbolTable table;
   begin_unit(table, {}, {}, UK::MAIN);
+  define_header_label(label, line);
   mUnit.name = name;
   CmpStmt body;
   parse_body(body, true);
@@ -330,6 +619,7 @@ s::unique_ptr<ASTNode> Parser::parse_implicit_main() {
 
 s::unique_ptr<ASTNode> Parser::parse_subroutine() {
   int label = mLabel;
+  int line = peek().lno + 1;
   ++mPos;
   s::string_view name = expect_name("subroutine name");
   s::vector<s::string_view> params;
@@ -337,6 +627,7 @@ s::unique_ptr<ASTNode> Parser::parse_subroutine() {
   end_statement();
   SymbolTable table;
   begin_unit(table, params, {}, UK::SUBROUTINE);
+  define_header_label(label, line);
   mUnit.name = name;
   CmpStmt body;
   parse_body(body, true);
@@ -350,6 +641,7 @@ s::unique_ptr<ASTNode> Parser::parse_subroutine() {
 // not use names, but parsing its length expression resolves them.
 s::unique_ptr<ASTNode> Parser::parse_function() {
   int label = mLabel;
+  int line = peek().lno + 1;
   SymbolTable table;
   begin_unit(table, {}, {}, UK::FUNCTION);
   s::optional<FunType> prefix;
@@ -362,6 +654,7 @@ s::unique_ptr<ASTNode> Parser::parse_function() {
   s::vector<s::string_view> params = parse_dummy_args(false);
   end_statement();
   begin_unit(table, params, name, UK::FUNCTION);
+  define_header_label(label, line);
   mUnit.name = name;
   if (prefix) {
     Symbol& sym = table.declare(name);
@@ -381,12 +674,14 @@ s::unique_ptr<ASTNode> Parser::parse_function() {
 
 s::unique_ptr<ASTNode> Parser::parse_block_data() {
   int label = mLabel;
+  int line = peek().lno + 1;
   ++mPos;
   s::string_view name;
   if (mPos < mEnd) name = expect_name("block data name");
   end_statement();
   SymbolTable table;
   begin_unit(table, {}, {}, UK::BLOCK_DATA);
+  define_header_label(label, line);
   mUnit.name = name;
   CmpStmt body;
   parse_body(body, true);
@@ -402,13 +697,15 @@ void Parser::parse_body(CmpStmt& body, bool header) {
   mUnit.body = &body;
   if (header and not next_statement()) error(peek(), "missing END statement");
   while (true) {
-    if (at(TT::END) and mPos + 1 == mEnd) {
+    if (at(TT::END) and (mPos + 1 == mEnd or interface_end())) {
       check_terminal(peek(), "END");
       check_unclosed(peek());
       // a labelled END may be a branch target
-      if (mLabel != kInvalidLabel)
+      if (mLabel != kInvalidLabel) {
+        define_label(mLabel, peek().lno + 1, 0, 0, LK::TARGET);
         append(body.stmts, s::make_unique<Continue>(mLabel));
-      ++mPos;
+      }
+      mPos = mEnd;
       end_statement();
       return;
     }
@@ -416,6 +713,20 @@ void Parser::parse_body(CmpStmt& body, bool header) {
     end_statement();
     if (not next_statement()) error(peek(), "missing END statement");
   }
+}
+
+// END FUNCTION [name] or END SUBROUTINE [name] ending an INTERFACE body,
+// at the END token.
+bool Parser::interface_end() const {
+  TT kind = mUnit.kind == UK::FUNCTION ? TT::FUNCTION : TT::SUBROUTINE;
+  if (not mUnit.interface or tok(mPos + 1).type != kind) return false;
+  if (mPos + 2 == mEnd) return true;
+  const Token& name = tok(mPos + 2);
+  if (mPos + 3 != mEnd or not is_name(name.type)) return false;
+  if (not same_name(name.value, mUnit.name))
+    error(name, "END " + SymbolTable::key(tok(mPos + 1).value) + " " +
+          quoted(name.value) + " does not match " + quoted(mUnit.name));
+  return true;
 }
 
 // ( [dummy {, dummy}] ) with dummy a name, or * (an alternate return
@@ -483,11 +794,36 @@ s::size_t Parser::type_keyword_end(s::size_t i) const {
 void Parser::parse_statement() {
   const Token& start = peek();
   TT first = start.type;
+  StmtKind stmt = classify();
+  check_order(start, stmt);
+  // a labelled END IF is a Continue after the If (ADR-025), so it is in
+  // the enclosing block: any branch of the IF and code around it may
+  // branch to it
+  int block = current_block();
+  if (first == TT::ENDIF and not mUnit.constructs.empty() and
+      mUnit.constructs.back().kind == CK::IF)
+    block = mUnit.blocks[mUnit.constructs.back().outer].parent;
+  // a terminal shared by DO loops may be branched to from the body of any
+  // of them (ADR-034); they are consecutive at the top of the stack
+  int shared = block;
+  if (ends_do_loop())
+    for (s::size_t i = mUnit.constructs.size();
+         i-- > 0 and mUnit.constructs[i].terminal == mLabel;)
+      shared = mUnit.constructs[i].block;
+  LK kind = LK::TARGET;
   bool executable = true;
-  switch (classify()) {
+  switch (stmt) {
   case StmtKind::ASSIGNMENT: {
     s::unique_ptr<ASTNode> node = parse_assignment();
     executable = dynamic_cast<StmtFunc*>(node.get()) == nullptr;
+    if (not executable) {
+      if (mUnit.kind == UK::BLOCK_DATA)
+        error(start, "statement function statement is not allowed in "
+              "BLOCK DATA");
+      kind = LK::NOT_EXECUTABLE;
+    } else if (mUnit.kind == UK::BLOCK_DATA) {
+      error(start, "assignment statement is not allowed in BLOCK DATA");
+    }
     add_statement(s::move(node), start);
   }
 
@@ -500,9 +836,11 @@ void Parser::parse_statement() {
       parse_if();
 
     break; case TT::ELSEIF:
+      kind = LK::ELSE_IF;
       parse_else_if();
 
     break; case TT::ELSE:
+      kind = LK::ELSE;
       parse_else();
 
     break; case TT::ENDIF:
@@ -516,24 +854,123 @@ void Parser::parse_statement() {
 
     break; default:
       executable = is_executable_keyword(first);
+      if (not executable)
+        kind = first == TT::FORMAT ? LK::FORMAT
+             : first == TT::ENTRY ? LK::ENTRY : LK::NOT_EXECUTABLE;
       if (not parse_specification(current_body())) {
         add_statement(parse_keyword_statement(), start);
-      } else if (first == TT::DATA) {
-        // gfortran accepts DATA as the terminal statement of a DO loop
-        end_do_loops(start);
       } else {
-        check_terminal(start, "specification");
+        // DATA is the only specification statement allowed among the
+        // executable ones (check_order), and it may end a DO loop
+        end_do_loops(start);
       }
     }
 
   break; default:
     assert(false); // should never get here
   }
+  if (mLabel != kInvalidLabel)
+    define_label(mLabel, start.lno + 1, block, shared, kind);
   // F77 3.5: IMPLICIT may follow only PARAMETER, FORMAT and ENTRY
   if (first != TT::IMPLICIT and first != TT::PARAMETER and
       first != TT::FORMAT and first != TT::ENTRY)
     mUnit.implicit_open = false;
   if (executable) mUnit.executable = true;
+}
+
+// F77 3.5: specification statements other than DATA precede the executable
+// ones (IMPLICIT and statement functions check their own place). BLOCK
+// DATA holds only specification statements other than EXTERNAL and
+// INTERFACE (gfortran), an INTERFACE body only specification statements
+// other than DATA and INTERFACE.
+void Parser::check_order(const Token& start, StmtKind stmt) const {
+  TT first = start.type;
+  bool keyword = stmt == StmtKind::KEYWORD;
+  bool type_stmt = keyword and type_keyword_end(mPos) != mPos and
+                   not is_function_header();
+  bool spec = type_stmt or (keyword and is_specification_keyword(first));
+  auto name = [&]() {
+    return type_stmt ? s::string("type")
+         : stmt == StmtKind::ASSIGNMENT ? s::string("assignment")
+         : stmt == StmtKind::DO_LOOP ? s::string("DO")
+         : SymbolTable::key(start.value);
+  };
+  if (spec and first != TT::DATA and first != TT::IMPLICIT and
+      mUnit.executable)
+    error(start, name() + " statement cannot follow executable statements");
+  // an unknown statement gets its own error
+  if (mUnit.interface and (not keyword or first != TT::IDENTIFIER) and
+      (not spec or first == TT::DATA or first == TT::INTERFACE))
+    error(start, name() + " statement is not allowed in an INTERFACE body");
+  // an assignment is checked once parsed: it may be a statement function
+  if (mUnit.kind == UK::BLOCK_DATA and
+      (stmt == StmtKind::DO_LOOP or (keyword and is_executable_keyword(first))
+       or first == TT::EXTERNAL or first == TT::INTERFACE))
+    error(start, name() + " statement is not allowed in BLOCK DATA");
+}
+
+// The name of a main program, SUBROUTINE or BLOCK DATA names no data or
+// function in its unit (gfortran: "cannot have a type", "is not a
+// variable").
+void Parser::check_unit_name(const Token& name, s::string_view what) const {
+  if (mUnit.kind == UK::FUNCTION or mUnit.name.empty() or
+      not same_name(name.value, mUnit.name))
+    return;
+  const char* unit = mUnit.kind == UK::MAIN ? "main program"
+                   : mUnit.kind == UK::SUBROUTINE ? "SUBROUTINE"
+                   : "BLOCK DATA unit";
+  error(name, quoted(name.value) + " is the name of the " + unit +
+        " and cannot " + s::string(what));
+}
+
+// A CALL or function reference: a unit cannot call itself or its ENTRY
+// names (gfortran: not RECURSIVE), and a later ENTRY must not name a
+// procedure it called.
+void Parser::note_call(const Token& name) {
+  if (mUnit.kind == UK::MAIN) check_unit_name(name, "be called");
+  if (subprogram() and
+      (same_name(name.value, mUnit.name) or
+       (not mUnit.entry_names.empty() and
+        mUnit.entry_names.contains(SymbolTable::key(name.value)))))
+    error(name, quoted(name.value) + " cannot be called recursively from "
+          "its own unit (RECURSIVE is not supported)");
+  // the mark serves a later type statement or ENTRY
+  if (not mUnit.executable or subprogram())
+    mSymbols->declare(name.value).called = true;
+}
+
+// EQUIVALENCE items take their names' final types, which a type statement
+// after the EQUIVALENCE may still set.
+void Parser::retype_equivalenced() {
+  for (Equivalence* group : mUnit.equivalences) {
+    for (ASTNode* item : group->items) {
+      if (auto* sub = dynamic_cast<Substring*>(item)) item = sub->target;
+      if (auto* e = dynamic_cast<Indexing*>(item)) {
+        e->rtype = mSymbols->type_of(e->variable->name);
+        e->variable->rtype = e->rtype;
+      } else if (auto* v = dynamic_cast<Var*>(item)) {
+        v->rtype = mSymbols->type_of(v->name);
+      }
+    }
+  }
+}
+
+// SymbolTable keys of the names sharing an EQUIVALENCE group with a COMMON
+// variable; gfortran counts them as COMMON storage in BLOCK DATA, but not
+// through a chain of groups.
+uset<s::string> Parser::equivalent_to_common() const {
+  uset<s::string> names;
+  for (const Equivalence* group : mUnit.equivalences) {
+    bool common = false;
+    for (const ASTNode* item : group->items) {
+      auto sym = mSymbols->find(item_var(item)->name);
+      common = common or (sym and sym->get().in_common);
+    }
+    if (not common) continue;
+    for (const ASTNode* item : group->items)
+      names.insert(SymbolTable::key(item_var(item)->name));
+  }
+  return names;
 }
 
 // Dispatch on the leading keyword of a statement that yields one node.
@@ -680,6 +1117,7 @@ s::unique_ptr<ASTNode> Parser::parse_assignment() {
   const Token& start = peek();
   s::string_view name = start.value;
   ++mPos;
+  check_unit_name(start, "be assigned");
   NameInfo info = resolve(name);
   if (info.param)
     error(start, "PARAMETER '" + s::string(name) + "' cannot be assigned");
@@ -704,6 +1142,7 @@ s::unique_ptr<ASTNode> Parser::parse_assignment() {
           " cannot be assigned inside its loop");
   }
   expect(TT::EQUALS, "'='");
+  note_use(name);
   Expr value = parse_expr();
   if (at(TT::COMMA) and starts_with_do_label(name))
     error(peek(), "blank-insensitive DO statement '" + s::string(name) +
@@ -935,6 +1374,10 @@ Expr Parser::parse_name_ref() {
   ++mPos;
   bool direct_arg = mDirectArg;
   mDirectArg = false;
+  // a SUBROUTINE may pass itself as an actual argument (gfortran)
+  if (not (direct_arg and mUnit.kind == UK::SUBROUTINE and
+           not at(TT::LPAREN)))
+    check_unit_name(name_tok, "be used in an expression");
   NameInfo info = resolve(name);
   FunType type = info.type;
   if (not at(TT::LPAREN)) {
@@ -946,22 +1389,31 @@ Expr Parser::parse_name_ref() {
     if ((info.procedure or info.stmt_func) and not direct_arg)
       error(name_tok, "procedure '" + s::string(name) +
             "' requires an argument list");
+    if (not direct_arg) note_use(name);
     return make_var(name, type);
   }
   if (info.is_array) {
+    note_use(name);
     Expr element = parse_array_element(name, type);
     if (at(TT::LPAREN) and group_has_colon(mPos))
       return parse_substring(s::move(element));
     return element;
   }
-  if (group_has_colon(mPos)) return parse_substring(make_var(name, type));
+  if (group_has_colon(mPos)) {
+    note_use(name);
+    return parse_substring(make_var(name, type));
+  }
   if (not mStmtName.empty() and
       same_name(name, mStmtName) and
       not is_stmt_arg(name))
     error(name_tok, "statement function '" + s::string(name) +
           "' references itself");
+  auto intrinsic = intrinsic_of(name, info);
+  if (not intrinsic and not info.stmt_func) note_call(name_tok);
   s::vector<Expr> args = parse_arg_list(false);
-  type = call_type(name_tok, info, intrinsic_of(name, info), args);
+  type = call_type(name_tok, info, intrinsic, args);
+  if (not intrinsic and not info.stmt_func)
+    add_global_ref(name_tok, type, false);
   return Expr{
     s::make_unique<Call>(name, release_all(s::move(args)), type),
     type,
@@ -1035,7 +1487,7 @@ s::vector<Expr> Parser::parse_arg_list(bool alt_returns) {
         error(peek(), "alternate return argument '*' is allowed only in a "
               "CALL statement");
       ++mPos;
-      auto node = s::make_unique<AltReturn>(parse_label_ref());
+      auto node = s::make_unique<AltReturn>(parse_label_ref(LR::BRANCH));
       args.push_back(Expr{s::move(node), FunType(TY::VOID)});
       continue;
     }

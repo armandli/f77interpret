@@ -1,6 +1,7 @@
 #ifndef F77INTERPRET_PARSER_PARSER_H
 #define F77INTERPRET_PARSER_PARSER_H
 
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 
@@ -49,13 +50,25 @@ struct Parser {
 
   s::unique_ptr<TransUnit> parse();
 
+  // Interactive session (ADR-037): the tokens from index first to the end
+  // are one block. A block starting with a SUBROUTINE, FUNCTION or BLOCK
+  // DATA header holds whole units; any other block holds statements of the
+  // session's implicit main program, whose DO loops and IF blocks close in
+  // the block and whose label references resolve by its end. Returns the
+  // block's top-level nodes, owned by the parser. On a syntax_error the
+  // block is discarded and the session is as before it.
+  s::vector<const ASTNode*> parse_block(s::size_t first);
+  const Prog* session() const { return mSession.get(); }
+
 protected:
   enum class StmtKind : int { ASSIGNMENT, DO_LOOP, KEYWORD };
   // Checks run at END, when every specification statement of the unit is
   // known: a COMMON statement may follow the array bound that uses its
   // variable; an ASSIGN may follow the assigned GO TO using its variable.
+  // In BLOCK DATA, a DATA variable must be in COMMON (BLOCK_DATA_COMMON).
   enum class DK : int {
-    BOUND_VAR, ASSUMED_LENGTH, SAVED_BLOCK, ASSIGNED_GOTO, ASSIGNED_FORMAT
+    BOUND_VAR, ASSUMED_LENGTH, SAVED_BLOCK, ASSIGNED_GOTO, ASSIGNED_FORMAT,
+    BLOCK_DATA_COMMON,
   };
   // kind of program unit
   enum class UK : int { MAIN, SUBROUTINE, FUNCTION, BLOCK_DATA };
@@ -65,6 +78,11 @@ protected:
   enum class IOK : int {
     READ, WRITE, PRINT, OPEN, CLOSE, INQUIRE, REWIND, BACKSPACE, ENDFILE
   };
+  // kind of statement label reference: a branch (GO TO, arithmetic IF,
+  // alternate return), ERR=, END=, FMT=, ASSIGN or DO terminal
+  enum class LR : int { BRANCH, ERR, END, FMT, ASSIGN, DO };
+  // kind of labelled statement; only TARGET statements are branch targets
+  enum class LK : int { TARGET, FORMAT, ELSE, ELSE_IF, ENTRY, NOT_EXECUTABLE };
 
   // What one symbol table lookup tells about a name.
   struct NameInfo {
@@ -93,13 +111,52 @@ protected:
     const Token* at;        // first token of the opening statement
     s::string_view var;     // DO variable, empty for IF and DO WHILE
     int terminal;           // DO terminal label, or kInvalidLabel
+    int block;              // Block of the loop body or current IF branch
+    int outer;              // Block of the whole IF (its branches' parent)
     CK kind;
   };
+
+  // A body statements may branch within: the unit body, a DO body, a whole
+  // IF or one branch of it. enter and exit number the opening and closing
+  // in order, so a block contains another iff its interval contains the
+  // other's: an O(1) test. Lines, not tokens: an interactive session's
+  // token vector grows.
+  struct Block {
+    const char* what;       // "DO loop", "IF block", ...
+    int line;
+    int parent;
+    int enter;
+    int exit;               // INT_MAX while open
+  };
+
+  struct LabelDef {
+    int line;
+    int block;
+    int shared;             // see define_label
+    LK kind;
+  };
+
+  struct LabelRef {
+    const Token* at;
+    int label;
+    int block;
+    LR kind;
+  };
+  static_assert(sizeof(Block) <= 24 and sizeof(LabelDef) <= 16 and
+                sizeof(LabelRef) <= 24);
 
   struct PendingEntry {
     const Token* at;
     Entry* node;
   };
+
+  // A function reference or CALL that another unit of the file may define.
+  struct GlobalRef {
+    const Token* at;
+    FunType type;           // the reference's result type, VOID for CALL
+    bool call;
+  };
+  static_assert(sizeof(GlobalRef) <= 32);
 
   // Parse state of the program unit being parsed.
   struct UnitState {
@@ -107,6 +164,11 @@ protected:
     // open constructs, innermost last; body is the unit's body
     s::vector<Construct> constructs;
     s::vector<PendingEntry> entries;  // checked and typed at END
+    s::vector<Block> blocks;          // blocks[0] is the unit body
+    s::vector<LabelRef> label_refs;   // checked at END
+    // EQUIVALENCE groups, whose items are retyped at END: a later type
+    // statement may type their names (gfortran)
+    s::vector<Equivalence*> equivalences;
     // PARAMETERs typed implicitly, which a later IMPLICIT must not retype
     s::vector<s::string_view> implicit_params;
     uset<s::string> common_blocks;  // SymbolTable keys; "" is blank common
@@ -114,6 +176,7 @@ protected:
     uset<s::string> assigned;       // SymbolTable keys of ASSIGN targets
     uset<s::string> do_vars;        // SymbolTable keys of active DO variables
     umap<int, int> do_terminals;    // open labelled DO loops per terminal
+    umap<int, LabelDef> labels;     // statement labels of the unit
     s::string_view name;            // name of the unit, empty for main
     s::string_view function;        // result variable of a FUNCTION
     CmpStmt* body = nullptr;
@@ -122,10 +185,12 @@ protected:
     // interpreter
     long long data_steps = 500000;
     s::uint32_t implicit_letters = 0;  // bit i: letter 'A' + i was given a type
+    int clock = 0;               // next Block::enter / Block::exit number
     UK kind = UK::MAIN;
     bool executable = false;     // an executable statement was seen
     bool implicit_open = true;   // only IMPLICIT, PARAMETER, FORMAT so far
     bool implicit_none = false;
+    bool interface = false;      // an INTERFACE body: specifications only
   };
 
   const Token& tok(s::size_t i) const {
@@ -203,15 +268,46 @@ protected:
       error(t, "invalid statement label '" + s::string(t.value) + "'");
     return value;
   }
-  // A statement label in a statement (GO TO 10, DO 10, CALL S(*10)).
-  int parse_label_ref() {
-    if (not at(TT::INT_LITERAL))
-      error(peek(), "expected a statement label, found " +
-            (mPos < mEnd ? "'" + s::string(peek().value) + "'"
-                         : s::string("end of statement")));
-    return parse_label(tok(mPos++));
+  int parse_label_ref(LR kind);
+  void add_label_ref(const Token& t, int value, LR kind) {
+    if (kind != LR::DO)
+      mUnit.label_refs.push_back(
+          LabelRef{&t, value, current_block(), kind});
   }
-  s::vector<int> parse_label_list();
+  s::vector<int> parse_label_list(LR kind);
+  // block is the Block the labelled statement is in (for an END IF the
+  // one around its IF), shared the outermost DO body sharing the label as
+  // terminal, else block
+  void define_label(int label, int line, int block, int shared, LK kind) {
+    auto [it, inserted] = mUnit.labels.try_emplace(
+        label, LabelDef{line, block, shared, kind});
+    if (not inserted)
+      throw syntax_error("line " + s::to_string(line) + ": duplicate "
+                         "statement label " + s::to_string(label) +
+                         " (first at line " +
+                         s::to_string(it->second.line) + ")");
+  }
+  // a unit header's label is in the unit but not a branch target
+  void define_header_label(int label, int line) {
+    if (label != kInvalidLabel)
+      define_label(label, line, 0, 0, LK::NOT_EXECUTABLE);
+  }
+  void check_labels() const;
+  void check_label_ref(const LabelRef& ref, const LabelDef& def) const;
+  static const char* label_kind_name(LK kind);
+  static const char* label_ref_name(LR kind);
+  int open_block(const char* what, int line, int parent) {
+    int id = static_cast<int>(mUnit.blocks.size());
+    mUnit.blocks.push_back(Block{what, line, parent, mUnit.clock++, INT_MAX});
+    return id;
+  }
+  void close_block(int block) { mUnit.blocks[block].exit = mUnit.clock++; }
+  // block a is block b or contains it
+  bool contains(int a, int b) const {
+    const Block& x = mUnit.blocks[a];
+    const Block& y = mUnit.blocks[b];
+    return x.enter <= y.enter and y.exit <= x.exit;
+  }
   StmtKind classify() const;
 
   bool subprogram() const {
@@ -222,15 +318,42 @@ protected:
       const s::vector<s::string_view>& dummies,
       s::string_view function,
       UK kind);
-  void finish_unit();
+  void finish_unit() {
+    check_unit();
+    finish_entries();
+    mSymbols = nullptr;
+  }
+  void check_unit();
   void finish_entries();
+  void retype_equivalenced();
+  uset<s::string> equivalent_to_common() const;
+  bool at_unit_header() const;
+  void check_unit_name(const Token& name, s::string_view what) const;
+  void check_order(const Token& start, StmtKind stmt) const;
+  // Only the specification part (a later type statement must agree) and
+  // subprograms (a later ENTRY must not name a variable) need the mark.
+  void note_use(s::string_view name) {
+    if (mUnit.executable and not subprogram()) return;
+    mSymbols->declare(name).used = true;
+  }
+  void note_call(const Token& name);
+  // a dummy procedure is not a global name
+  void add_global_ref(const Token& name, FunType type, bool call) {
+    auto sym = mSymbols->find(name.value);
+    if (not (sym and sym->get().dummy))
+      mGlobalRefs.push_back(GlobalRef{&name, type, call});
+  }
+  void check_global_refs(const TransUnit& root) const;
   s::unique_ptr<ASTNode> parse_unit();
   s::unique_ptr<ASTNode> parse_program();
   s::unique_ptr<ASTNode> parse_subroutine();
   s::unique_ptr<ASTNode> parse_function();
   s::unique_ptr<ASTNode> parse_block_data();
   s::unique_ptr<ASTNode> parse_implicit_main();
+  s::vector<const ASTNode*> parse_session_units();
+  s::vector<const ASTNode*> parse_session_statements();
   void parse_body(CmpStmt& body, bool header);
+  bool interface_end() const;
   s::vector<s::string_view> parse_dummy_args(bool alt_returns);
   bool is_function_header() const;
   s::size_t type_keyword_end(s::size_t i) const;
@@ -258,6 +381,8 @@ protected:
   void check_bound(const ASTNode* bound, const Token& name, bool common);
   void set_dims(const Token& name, const s::vector<ASTNode*>& dims);
   void parse_dimension(CmpStmt& body);
+  void parse_interface(CmpStmt& body);
+  void declare_interface(const Interface& node, const Token& at);
   void parse_common(CmpStmt& body);
   void parse_parameter(CmpStmt& body);
   void parse_equivalence(CmpStmt& body);
@@ -322,6 +447,9 @@ protected:
   CmpStmt& current_body() {
     return mUnit.constructs.empty() ? *mUnit.body
                                     : *mUnit.constructs.back().body;
+  }
+  int current_block() const {
+    return mUnit.constructs.empty() ? 0 : mUnit.constructs.back().block;
   }
   bool ends_do_loop() const {
     return mLabel != kInvalidLabel and mUnit.do_terminals.contains(mLabel);
@@ -442,12 +570,18 @@ private:
   const s::vector<Token>& mTokens;
   SymbolTable* mSymbols;  // table of the unit being parsed
   UnitState mUnit;
+  // interactive session: its main program, its other units and the state
+  // of the main program between blocks
+  s::unique_ptr<Prog> mSession;
+  s::unique_ptr<TransUnit> mSessionUnits;
+  UnitState mSessionState;
   // dummy arguments of the statement function whose body is being parsed;
   // they shadow the unit's names there
   s::vector<s::string_view> mStmtArgs;
   // index of the matching RPAREN of each LPAREN in the I/O list being
   // parsed, by token index minus mMatchBase (implied DO detection)
   s::vector<s::size_t> mMatch;
+  s::vector<GlobalRef> mGlobalRefs;  // checked when the file is parsed
   // folded values of CHARACTER PARAMETERs (const_chars)
   mutable umap<const Param*, s::optional<s::string>> mParamChars;
   s::string_view mStmtName;
@@ -459,6 +593,7 @@ private:
   long long mDataBudget;
   Token mEof;
   int mLabel;             // label of the current statement
+  bool mInterface;        // parsing the bodies of an INTERFACE block
   // the argument being parsed is a bare name (CALL S(F)): a procedure name
   // may stand there without an argument list
   bool mDirectArg;

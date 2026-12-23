@@ -315,8 +315,10 @@ TEST_F(ParserSpecTest, NonConstantBounds) {
      "COMMON variable"},
     {{"COMMON N", "REAL B(N)"},
      "line 2: array 'B' has non-constant bounds outside a subprogram"},
+    // gfortran: "Symbol 'm' already has basic type of INTEGER"
     {{"SUBROUTINE S(A, M)", "REAL A(M)", "REAL M"},
-     "line 2: 'M' in an array bound must be INTEGER"},
+     "line 3: 'M' already has the implicit type INTEGER from an earlier "
+     "use; declare it REAL before that"},
     {{"SUBROUTINE S(A, M)", "IMPLICIT NONE", "REAL A(M)"},
      "line 3: 'M' in an array bound must be INTEGER"},
     {{"REAL A(2.0)"}, "line 1: bounds of array 'A' must be INTEGER"},
