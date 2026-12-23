@@ -113,6 +113,31 @@ const char* logical_name(BOP op) {
   }
 }
 
+const char* relational_name(BOP op) {
+  switch (op) {
+  case BOP::EQ: return ".EQ.";
+  case BOP::NE: return ".NE.";
+  case BOP::LT: return ".LT.";
+  case BOP::LE: return ".LE.";
+  case BOP::GT: return ".GT.";
+  default:      return ".GE.";
+  }
+}
+
+// An assignment converts the value to the target's type: gfortran
+// -std=legacy converts between all numeric types and between INTEGER and
+// LOGICAL, a Hollerith constant to any type, CHARACTER only to CHARACTER.
+bool assignable(FunType target, const Expr& value) {
+  TY to = target.type;
+  TY from = value.type.type;
+  if (to == TY::UNKNOWN or to == TY::VOID or from == TY::UNKNOWN or
+      from == TY::VOID or is_hollerith(value.node.get()))
+    return true;
+  if ((to == TY::CHARACTER) != (from == TY::CHARACTER)) return false;
+  return (to == TY::LOGICAL) == (from == TY::LOGICAL) or
+         to == TY::INTEGER or from == TY::INTEGER;
+}
+
 } // namespace
 
 Parser::Parser(const s::vector<Token>& tokens, const SourceMap* map)
@@ -1156,9 +1181,14 @@ s::unique_ptr<ASTNode> Parser::parse_assignment() {
     error(start, "DO variable " + quoted(name) +
           " cannot be assigned inside its loop");
   }
+  const Token& equals = peek();
   expect(TT::EQUALS, "'='");
   note_use(name);
   Expr value = parse_expr();
+  // gfortran: "Cannot convert LOGICAL(4) to REAL(4)"
+  if (not assignable(target.type, value))
+    error(equals, "cannot convert " + operand_text(value) + " to " +
+          type_text(target.type));
   auto node = s::make_unique<Assign>(
       target.node.get(), value.node.get(), mLabel);
   target.node.release();
@@ -1274,8 +1304,15 @@ Expr Parser::parse_relational() {
   s::optional<BOP> op =
       mPos < mEnd ? relational_op(peek().type) : s::nullopt;
   if (not op) return left;
+  const Token& op_tok = peek();
   ++mPos;
   Expr right = parse_concat();
+  // gfortran: "Operands of comparison operator '.eq.' at (1) are
+  // CHARACTER(2)/HOLLERITH", whatever the other operand
+  if (is_hollerith(left.node.get()) or is_hollerith(right.node.get()))
+    error(op_tok, s::string("operands of comparison operator '") +
+          relational_name(*op) + "' are " + operand_text(left) + "/" +
+          operand_text(right));
   left = make_binary(
       *op, s::move(left), s::move(right), FunType(TY::LOGICAL));
   if (mPos < mEnd and relational_op(peek().type))
@@ -1485,7 +1522,35 @@ FunType Parser::call_type(
   if (not same_type_args(*intrinsic, types))
     error(name, "arguments of " + s::string(name.value) +
           " must have the same type");
+  if (args.size() == 2 and
+      (same_name(name.value, "INT") or same_name(name.value, "NINT")))
+    return integer_kind_result(name, args[1]);
   return intrinsic_result(*intrinsic, types);
+}
+
+// INT(A, KIND) and NINT(A, KIND): a constant KIND gives INTEGER*KIND
+// (INT(Z'100000001', 8) is INTEGER*8, gfortran); one not known statically
+// leaves the default INTEGER (ADR-041).
+FunType Parser::integer_kind_result(
+    const Token& name,
+    const Expr& kind) const
+{
+  TY type = kind.type.type;
+  if (type != TY::INTEGER and type != TY::UNKNOWN)
+    error(name, "KIND argument of " + s::string(name.value) +
+          " must be INTEGER, not " + type_text(kind.type));
+  s::optional<long long> k = const_int(kind.node.get(), name);
+  if (not k) return FunType(TY::INTEGER);
+  s::optional<FunType> sized =
+      *k > 0 ? sized_type(TY::INTEGER, static_cast<s::size_t>(*k))
+             : s::nullopt;
+  // gfortran also has INTEGER*16, unsupported like its declaration
+  if (*k == 16)
+    error(name, "unsupported kind INTEGER*16 in " + s::string(name.value));
+  if (not sized)
+    error(name, "invalid kind " + s::to_string(*k) + " for INTEGER in " +
+          s::string(name.value));
+  return *sized;
 }
 
 Expr Parser::parse_array_element(s::string_view name, FunType type) {

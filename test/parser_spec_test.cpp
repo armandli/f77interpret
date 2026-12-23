@@ -889,6 +889,33 @@ TEST_F(ParserSpecTest, BozConstants) {
 // value is not cut to the low 32 bits but left unfolded, since INTEGER*8
 // results are not typed (ADR-041; gfortran: "DATA statement has
 // more variables than values" for the last case)
+// lexer-boz-continued: the letter ending one line, or the digits split by
+// the line end (gfortran -std=legacy prints 31 for each)
+TEST_F(ParserSpecTest, BozContinuedOnTheNextLine) {
+  // the value is the joined text, line ends and pad blanks left out
+  struct Case { std::string lines; std::string value; };
+  const Case cases[] = {
+    {"      DATA I /Z\n     $'1F'/\n", "Z'1F'"},
+    {"      DATA I /Z'1\n     $F'/\n", "Z'1F'"},
+    {"      DATA I /Z\nC comment\n     $  \"1 F\"/\n", "Z\"1 F\""},
+    {"      DATA I /Z'1\n     $\n     $F'/\n", "Z'1F'"},
+  };
+  for (const Case& c : cases) {
+    mTree = parse("      INTEGER I\n" + c.lines + "      END\n");
+    const auto* prog = dynamic_cast<const Prog*>(mTree->units.at(0));
+    ASSERT_NE(prog, nullptr);
+    const auto* data = dynamic_cast<const Data*>(prog->body.stmts.back());
+    ASSERT_NE(data, nullptr) << c.lines;
+    const auto* value = dynamic_cast<const Lit*>(data->values.at(0));
+    ASSERT_NE(value, nullptr) << c.lines;
+    EXPECT_EQ(value->value, c.value);
+    EXPECT_EQ(value->type.type, TY::INTEGER);
+  }
+  EXPECT_EQ(error_of("      I = INT(Z\n     $'1F') + 1\n      END\n"), "");
+  EXPECT_EQ(error_of("      DATA I /Z'1\n     $G'/\n      END\n"),
+            "line 1: invalid digit 'G' in BOZ constant Z'1G'");
+}
+
 TEST_F(ParserSpecTest, BozIntWithKind) {
   EXPECT_EQ(error_of(source({"INTEGER A(INT(Z'100000002', 4))",
                              "DATA A /2*0/", "END"})), "");
@@ -898,10 +925,58 @@ TEST_F(ParserSpecTest, BozIntWithKind) {
                              "DATA A(1) /1/, B /3*0/", "END"})), "");
   EXPECT_EQ(error_of(source({"INTEGER A(INT(Z'100000001', 8) - 1)",
                              "END"})), "");
+  // INT(A, KIND) is INTEGER*KIND and a BOZ value folds to KIND bytes
+  // (gfortran; before lexer-blank-followups this was rejected as
+  // non-constant bounds)
+  EXPECT_EQ(error_of(source({"INTEGER A(INT(Z'100000001', 8) - 1)",
+                             "DATA A(1) /1/", "END"})), "");
   EXPECT_EQ(error_of(source({"INTEGER A(INT(Z'100000001', 8))",
                              "DATA A /1/", "END"})),
-            "line 2: array 'A' with non-constant bounds cannot appear in "
-            "DATA");
+            "line 2: DATA statement has more variables than values");
+}
+
+// gfortran -std=legacy: INT(Z'FFFF', 2) is -1, INT(Z'1FF', 1) is -1,
+// INT(Z'12345', 2) is 9029, NINT(2.5, 8) is 3, KIND(INT(3, 2)) is 2
+TEST_F(ParserSpecTest, IntKindResults) {
+  struct Case { const char* expr; std::size_t size; };
+  const Case kinds[] = {
+    {"INT(3, 8)", 8}, {"INT(Z'3', 2)", 2}, {"NINT(2.5, 1)", 1},
+    {"INT(3, 4)", 4}, {"INT(3)", 4}, {"INT(Z'1', 8) + 1", 8},
+    {"INT(3, 2) + INT(3, 1)", 2},
+  };
+  for (const Case& c : kinds) {
+    FunType t = expr_type(parse_expr(c.expr));
+    EXPECT_EQ(t.type, TY::INTEGER) << c.expr;
+    EXPECT_EQ(t.size, c.size) << c.expr;
+  }
+  // the folded values as bounds: A(9029), B(1), C(3), E(1), F(1)
+  EXPECT_EQ(error_of(source({
+      "INTEGER*2 I2", "PARAMETER (I2 = INT(Z'12345', 2))",
+      "INTEGER A(I2), B(INT(Z'FFFF', 2) + 2), C(NINT(2.5, 8))",
+      "INTEGER E(INT(Z'1FF', 1) + 2), F(INT(Z'FFFFFFFFF') + 2)",
+      "DATA A(9029), B(1), C(3), E(1), F(1) /5*1/", "END"})), "");
+  EXPECT_EQ(error_of(source({
+      "INTEGER B(INT(Z'FFFF', 2) + 2)", "DATA B(2) /1/", "END"})),
+      "line 2: DATA element of 'B' above the array upper bound");
+  EXPECT_EQ(error_of(source({
+      "INTEGER*8 J", "PARAMETER (J = INT(3000000000.0D0, 8) * 2)", "END"})),
+      "");
+  expect_errors({
+    {{"PARAMETER (I = INT(70000, 2))"},
+     "line 1: constant expression exceeds the range of INTEGER*2"},
+    {{"INTEGER*8 J", "PARAMETER (J = INT(1.0E20, 8))"},
+     "line 2: constant expression exceeds the range of INTEGER*8"},
+    {{"X = INT(3, 3)"}, "line 1: invalid kind 3 for INTEGER in INT"},
+    {{"X = NINT(2.5, 0)"}, "line 1: invalid kind 0 for INTEGER in NINT"},
+    {{"X = INT(3, -1)"}, "line 1: invalid kind -1 for INTEGER in INT"},
+    {{"X = INT(Z'3', 2.0)"},
+     "line 1: KIND argument of INT must be INTEGER, not REAL"},
+    // gfortran accepts INTEGER*16, unsupported here like its declaration
+    {{"X = INT(3, 16)"}, "line 1: unsupported kind INTEGER*16 in INT"},
+  });
+  // a KIND not known statically leaves default INTEGER (gfortran: must be
+  // a constant)
+  EXPECT_EQ(expr_type(parse_expr("INT(3, K)")).size, 4u);
 }
 
 TEST_F(ParserSpecTest, BozConstantErrors) {

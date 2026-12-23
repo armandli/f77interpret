@@ -7,6 +7,33 @@
 
 namespace f77i {
 
+namespace {
+
+// The first statement of the block tokens holds a FUNCTION token and no
+// statement is END.  A block holds whole units only when it has an END
+// statement (main program blocks may not, ADR-037); without one its first
+// statement is no typed FUNCTION header: INTEGER FUNCTIONA(N) declares the
+// array FUNCTIONA, as in the body of a file's main program.
+bool header_without_end(const s::vector<Token>& tokens) {
+  bool first = true;
+  bool function = false;
+  for (s::size_t i = 0; i < tokens.size(); ++i) {
+    TT type = tokens[i].type;
+    bool start = i == 0 or tokens[i - 1].type == TT::NEWLINE or
+                 (tokens[i - 1].type == TT::LABEL and
+                  (i == 1 or tokens[i - 2].type == TT::NEWLINE));
+    if (start and type == TT::END and i + 1 < tokens.size() and
+        tokens[i + 1].type != TT::EQUALS and
+        tokens[i + 1].type != TT::LPAREN)
+      return false;
+    if (first and type == TT::FUNCTION) function = true;
+    if (type == TT::NEWLINE) first = false;
+  }
+  return function;
+}
+
+} // anonymous namespace
+
 InteractiveSourceFile::InteractiveSourceFile(const Config& conf)
     : SourceBase(conf), mLines(), mNextLno(0), mContentCache(), mContentDirty(true) {}
 
@@ -25,6 +52,10 @@ void InteractiveSourceFile::append(s::string_view text) {
   mLines.push_back(s::move(block));
   const s::string& stable_ref = mLines.back();
   s::vector<Token> new_tokens = lexer.tokenize(stable_ref, start);
+  if (header_without_end(new_tokens)) {
+    lexer = Lexer(mConf);
+    new_tokens = lexer.tokenize(stable_ref, start, false);
+  }
   for (auto& tok : new_tokens)
     mTokens.push_back(tok);
   mTexts.splice(mTexts.end(), lexer.take_texts());

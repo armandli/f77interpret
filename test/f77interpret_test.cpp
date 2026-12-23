@@ -1803,8 +1803,11 @@ TEST_F(LexerTest, BozConstants) {
   std::vector<std::string> values;
   for (const Token& t : toks)
     if (t.type == TT::BOZ_LITERAL) values.emplace_back(t.value);
+  // the value is the letter and the quoted digits, blanks between them
+  // dropped like other insignificant blanks (Z '1F' was kept as written
+  // before lexer-blank-followups)
   std::vector<std::string> expect = {
-      "Z'1F'", "z\"1f\"", "O'17'", "B'101'", "Z '1F'", "Z'1 F'"};
+      "Z'1F'", "z\"1f\"", "O'17'", "B'101'", "Z'1F'", "Z'1 F'"};
   EXPECT_EQ(values, expect);
 }
 
@@ -2032,7 +2035,7 @@ TEST_F(LexerTest, FormatAndBozWithBlanks) {
   EXPECT_EQ(toks[2].value, "(I 5, 2H A)");
   EXPECT_EQ(toks[5].value, "FORMAT");
   EXPECT_EQ(values(lex, fmtLine("DATA I, J /Z '1 F', B'1'/")),
-            "DATA|I|,|J|/|Z '1 F'|,|B'1'|/");
+            "DATA|I|,|J|/|Z'1 F'|,|B'1'|/");
 }
 
 TEST_F(LexerTest, BlankJoinedErrorsShowTheJoinedText) {
@@ -2041,4 +2044,99 @@ TEST_F(LexerTest, BlankJoinedErrorsShowTheJoinedText) {
             "line 1: malformed exponent in '1.0EX'");
   EXPECT_EQ(lex_error(lex, fmtLine("X = 1") + "     +.0E + Y\n"),
             "line 1: malformed exponent in '1.0E+Y'");
+}
+
+// ============================================================
+// Bug: lexer-boz-continued (ADR-041) and lexer-blank-followups (ADR-043)
+// ============================================================
+
+// A BOZ letter ending a line, or digits split by the line end, go on on
+// the continuation line (gfortran -std=legacy reads Z'1F' = 31 for each);
+// the line ends and pad blanks are not kept among the digits.
+TEST_F(LexerTest, BozContinuedOnTheNextLine) {
+  Lexer lex(cfg);
+  EXPECT_EQ(values(lex, fmtLine("DATA I /Z") + "     $'1F'/\n"),
+            "DATA|I|/|Z'1F'|/");
+  EXPECT_EQ(values(lex, fmtLine("DATA I /Z'1") + "     $F'/\n"),
+            "DATA|I|/|Z'1F'|/");
+  EXPECT_EQ(values(lex, fmtLine("DATA I /Z '") + "     $1 F'/\n"),
+            "DATA|I|/|Z'1 F'|/");
+  EXPECT_EQ(values(lex, fmtLine("DATA I /O") + "C comment\n" +
+                        "     $  \"17\", B'1\n" + "     $\n" + "     $01'/\n"),
+            "DATA|I|/|O\"17\"|,|B'101'|/");
+  auto toks = lex.tokenize(fmtLine("I = INT(Z") + "     $'1F')\n");
+  EXPECT_EQ(toks[4].type, TT::BOZ_LITERAL);
+  EXPECT_EQ(toks[4].lno, 0); // the line of its letter
+  // the end of a name stays a name
+  toks = lex.tokenize(fmtLine("C = AZ") + "     $'1F'\n");
+  std::vector<TT> expect = {TT::IDENTIFIER, TT::EQUALS, TT::IDENTIFIER,
+                            TT::CHR_LITERAL, TT::NEWLINE};
+  EXPECT_EQ(types(toks), expect);
+  EXPECT_EQ(lex_error(lex, fmtLine("DATA I /Z'1") + "     $G'/\n"),
+            "line 1: invalid digit 'G' in BOZ constant Z'1G'");
+  EXPECT_EQ(lex_error(lex, fmtLine("DATA I /X") + "     $'FF'/\n"),
+            "line 1: hexadecimal constant X'FF' uses the nonstandard X "
+            "instead of Z");
+  EXPECT_EQ(lex_error(lex, fmtLine("DATA I /Z'1") + fmtLine("END")),
+            "line 1: unterminated BOZ constant Z'1");
+}
+
+// Inside a FORMAT specification a Hollerith count may hold blanks and go
+// on on the next line (gfortran prints ABCDEFGHIJ); digits after a letter,
+// digit or '.' are no count (I5 2HAB is I52 HAB, rejected by both).
+TEST_F(LexerTest, FormatHollerithCountWithBlanks) {
+  Lexer lex(cfg);
+  EXPECT_EQ(values(lex, fmtLabel("100", "FORMAT (1 0H(((((((((()")),
+            "100|FORMAT|(1 0H(((((((((()");
+  EXPECT_EQ(values(lex, fmtLabel("100", "FORMAT (1X, 1") +
+                        "     $ 0 H(((((((((()\n"),
+            "100|FORMAT|(1X, 1|0 H(((((((((()");
+  // a count right after quoted or Hollerith text
+  EXPECT_EQ(values(lex, fmtLabel("100", "FORMAT ('X'1 H(, 2HAB3H)))X)")),
+            "100|FORMAT|('X'1 H(, 2HAB3H)))X)");
+  EXPECT_EQ(values(lex, fmtLabel("100", "FORMAT (5 X, F5.1 2X)")),
+            "100|FORMAT|(5 X, F5.1 2X)");
+  EXPECT_EQ(lex_error(lex, fmtLabel("100", "FORMAT (I5 2H)A)")),
+            "line 1: unexpected text after FORMAT specification");
+  EXPECT_EQ(lex_error(lex, fmtLabel("100", "FORMAT (1X, 0 H()")),
+            "line 1: invalid Hollerith constant '0 H()'");
+  // the count continued on a line whose text is too short
+  EXPECT_EQ(lex_error(lex, fmtLabel("100", "FORMAT (2") + "     $00HAB\n"),
+            "line 2: invalid Hollerith constant '00HAB'");
+}
+
+// STOP 4HABCD: the Hollerith code gfortran reads (and rejects as a STOP
+// code); STOP4HAB = 1 stays an assignment, as in gfortran.
+TEST_F(LexerTest, StopHollerithCode) {
+  Lexer lex(cfg);
+  auto toks = lex.tokenize(fmtLine("STOP 4HABCD") + fmtLine("PAUSE 2 HXY") +
+                           fmtLine("IF (L) STOP4HA+B"));
+  std::vector<TT> expect = {
+      TT::STOP, TT::HOLLERITH, TT::NEWLINE, TT::PAUSE, TT::HOLLERITH,
+      TT::NEWLINE, TT::IF, TT::LPAREN, TT::IDENTIFIER, TT::RPAREN, TT::STOP,
+      TT::HOLLERITH, TT::NEWLINE};
+  EXPECT_EQ(types(toks), expect);
+  EXPECT_EQ(toks[1].value, "4HABCD");
+  EXPECT_EQ(toks[4].value, "2HXY");
+  EXPECT_EQ(toks[11].value, "4HA+B");
+  EXPECT_EQ(values(lex, fmtLine("STOP4HAB = 1")), "STOP4HAB|=|1");
+  EXPECT_EQ(values(lex, fmtLine("STOP 1 2 3")), "STOP|123");
+  EXPECT_EQ(values(lex, fmtLine("STOP H")), "STOP|H");
+  EXPECT_EQ(lex_error(lex, fmtLine("STOP 0HAB")),
+            "line 1: invalid Hollerith constant '0HAB'");
+}
+
+// gfortran: a typed FUNCTION header is the whole statement; INTEGER
+// FUNCTIONA(N), M declares the array FUNCTIONA and M.
+TEST_F(LexerTest, FunctionHeaderEndsTheStatement) {
+  Lexer lex(cfg);
+  EXPECT_EQ(values(lex, fmtLine("INTEGER FUNCTIONA(N), M")),
+            "INTEGER|FUNCTIONA|(|N|)|,|M");
+  EXPECT_EQ(values(lex, fmtLine("INTEGER FUNCTIONA(N)")),
+            "INTEGER|FUNCTION|A|(|N|)");
+  // not at a unit start: tokenize(..., unit_start = false), a REPL block
+  // without END (ADR-037)
+  auto toks = lex.tokenize(fmtLine("INTEGER FUNCTIONA(N)"), 0, false);
+  EXPECT_EQ(toks[1].type, TT::IDENTIFIER);
+  EXPECT_EQ(toks[1].value, "FUNCTIONA");
 }

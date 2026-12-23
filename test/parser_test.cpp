@@ -23,6 +23,17 @@ using parser_test::expr_type;
 using parser_test::sexpr;
 using parser_test::source;
 
+namespace {
+
+// The type of X in parse_expr for a value of type type: an assignment
+// converts only to a fitting type (UNKNOWN values stay silent).
+std::string target(TY type) {
+  return type == TY::LOGICAL ? "LOGICAL"
+       : type == TY::CHARACTER ? "CHARACTER*64" : "REAL";
+}
+
+} // namespace
+
 // ============================================================
 // Program units
 // ============================================================
@@ -317,7 +328,7 @@ TEST_F(ParserTest, ArithmeticKeepsKinds) {
     {"I2 .LT. I8", TY::LOGICAL, 4},
   };
   for (const Case& c : cases) {
-    FunType t = expr_type(parse_expr(c.expr, decls));
+    FunType t = expr_type(parse_expr(c.expr, decls, target(c.type)));
     EXPECT_EQ(t.type, c.type) << c.expr;
     EXPECT_EQ(t.size, c.size) << c.expr;
   }
@@ -508,7 +519,7 @@ TEST_F(ParserTest, UnrecognizedStatementThrows) {
 // ============================================================
 
 TEST_F(ParserTest, PrecedenceTable) {
-  struct Case { const char* expr; const char* tree; };
+  struct Case { const char* expr; const char* tree; const char* x = "REAL"; };
   const Case cases[] = {
     {"A + B * C", "(+ A (* B C))"},
     {"A * B + C", "(+ (* A B) C)"},
@@ -525,26 +536,26 @@ TEST_F(ParserTest, PrecedenceTable) {
     {"A / -B / C", "(/ (/ A (neg B)) C)"},
     {"A - -B", "(- A (neg B))"},
     {"(A + B) * C", "(* (+ A B) C)"},
-    {"A + B .LT. C * D", "(lt (+ A B) (* C D))"},
-    {"A .LT. -B", "(lt A (neg B))"},
-    {"S // T .EQ. U", "(eq (// S T) U)"},
+    {"A + B .LT. C * D", "(lt (+ A B) (* C D))", "LOGICAL"},
+    {"A .LT. -B", "(lt A (neg B))", "LOGICAL"},
+    {"S // T .EQ. U", "(eq (// S T) U)", "LOGICAL"},
     {"S // T // U", "(// (// S T) U)"},
-    {".NOT. L .AND. M", "(and (not L) M)"},
-    {".NOT. A .EQ. B", "(not (eq A B))"},
-    {"L .AND. M .OR. N", "(or (and L M) N)"},
-    {"L .OR. M .AND. N", "(or L (and M N))"},
-    {"L .AND. .NOT. M", "(and L (not M))"},
-    {"L .EQV. M .OR. N", "(eqv L (or M N))"},
-    {"L .NEQV. M .EQV. N", "(eqv (neqv L M) N)"},
-    {"A .GE. B .OR. C .NE. D", "(or (ge A B) (ne C D))"},
-    {"L .AND. B + C .GT. D .OR. M", "(or (and L (gt (+ B C) D)) M)"},
+    {".NOT. L .AND. M", "(and (not L) M)", "LOGICAL"},
+    {".NOT. A .EQ. B", "(not (eq A B))", "LOGICAL"},
+    {"L .AND. M .OR. N", "(or (and L M) N)", "LOGICAL"},
+    {"L .OR. M .AND. N", "(or L (and M N))", "LOGICAL"},
+    {"L .AND. .NOT. M", "(and L (not M))", "LOGICAL"},
+    {"L .EQV. M .OR. N", "(eqv L (or M N))", "LOGICAL"},
+    {"L .NEQV. M .EQV. N", "(eqv (neqv L M) N)", "LOGICAL"},
+    {"A .GE. B .OR. C .NE. D", "(or (ge A B) (ne C D))", "LOGICAL"},
+    {"L .AND. B + C .GT. D .OR. M", "(or (and L (gt (+ B C) D)) M)", "LOGICAL"},
     {"A + B // C", "(// (+ A B) C)"},
     {"A // B - C", "(// A (- B C))"},
     {"A ** -B * C", "(* (** A (neg B)) C)"},
     {"A * -B + C", "(+ (* A (neg B)) C)"},
   };
   for (const Case& c : cases)
-    EXPECT_EQ(sexpr(parse_expr(c.expr, {"LOGICAL L, M, N"})), c.tree)
+    EXPECT_EQ(sexpr(parse_expr(c.expr, {"LOGICAL L, M, N"}, c.x)), c.tree)
         << c.expr;
 }
 
@@ -560,7 +571,7 @@ TEST_F(ParserTest, NotOperandCannotStartWithNot) {
 TEST_F(ParserTest, RelationalOperatorsDoNotAssociate) {
   EXPECT_EQ(error_of(source({"L = A .LT. B .LT. C", "END"})),
             "line 1: relational operators do not associate; use parentheses");
-  EXPECT_EQ(sexpr(parse_expr("(A .LT. B) .EQV. (B .LT. C)")),
+  EXPECT_EQ(sexpr(parse_expr("(A .LT. B) .EQV. (B .LT. C)", {}, "LOGICAL")),
             "(eqv (lt A B) (lt B C))");
 }
 
@@ -641,13 +652,92 @@ TEST_F(ParserTest, LogicalOperandsStillValid) {
     {".NOT. (L + I)", TY::UNKNOWN, 0},
   };
   for (const Case& c : cases) {
-    FunType t = expr_type(parse_expr(c.expr, decls));
+    FunType t = expr_type(parse_expr(c.expr, decls, target(c.type)));
     EXPECT_EQ(t.type, c.type) << c.expr;
     if (c.type != TY::UNKNOWN) EXPECT_EQ(t.size, c.size) << c.expr;
   }
   EXPECT_EQ(error_of(source({"LOGICAL M", "PARAMETER (M = .TRUE. .AND. "
                              ".NOT. .FALSE.)", "END"})),
             "");
+}
+
+// ============================================================
+// Bug: lexer-blank-followups (type gaps seen while probing)
+// ============================================================
+
+// gfortran -std=legacy rejects a Hollerith operand of any relational
+// operator, whatever the other operand: "Operands of comparison operator
+// '.eq.' at (1) are CHARACTER(2)/HOLLERITH"
+TEST_F(ParserTest, HollerithIsNoRelationalOperand) {
+  const std::string decls = source({
+    "CHARACTER*2 C", "LOGICAL L", "DOUBLE PRECISION D", "COMPLEX Z",
+  });
+  struct Case { const char* expr; const char* error; };
+  const Case cases[] = {
+    {"C .EQ. 2HAB", "'.EQ.' are CHARACTER*2/HOLLERITH"},
+    {"C .NE. 2HAB", "'.NE.' are CHARACTER*2/HOLLERITH"},
+    {"C .LT. 2HAB", "'.LT.' are CHARACTER*2/HOLLERITH"},
+    {"C .LE. 2HAB", "'.LE.' are CHARACTER*2/HOLLERITH"},
+    {"C .GT. 2HAB", "'.GT.' are CHARACTER*2/HOLLERITH"},
+    {"C .GE. 2HAB", "'.GE.' are CHARACTER*2/HOLLERITH"},
+    {"2HAB .EQ. C", "'.EQ.' are HOLLERITH/CHARACTER*2"},
+    {"'AB' .LT. 2HAB", "'.LT.' are CHARACTER*2/HOLLERITH"},
+    {"C(1:1) .EQ. 1HA", "'.EQ.' are CHARACTER*(*)/HOLLERITH"},
+    {"I .EQ. 2HAB", "'.EQ.' are INTEGER/HOLLERITH"},
+    {"2HAB .GT. X", "'.GT.' are HOLLERITH/REAL"},
+    {"D .EQ. 2HAB", "'.EQ.' are DOUBLE PRECISION/HOLLERITH"},
+    {"Z .NE. 2HAB", "'.NE.' are COMPLEX/HOLLERITH"},
+    {"L .EQ. 2HAB", "'.EQ.' are LOGICAL/HOLLERITH"},
+    {"2HAB .EQ. 2HAB", "'.EQ.' are HOLLERITH/HOLLERITH"},
+  };
+  for (const Case& c : cases)
+    EXPECT_EQ(error_of(decls + source({std::string("L = ") + c.expr})),
+              std::string("line 5: operands of comparison operator ") +
+              c.error)
+        << c.expr;
+  // still valid: CHARACTER with CHARACTER, a Hollerith elsewhere
+  EXPECT_EQ(error_of(decls + source({"L = C .EQ. 'AB'", "C = 2HAB",
+                                     "L = C // 2HAB .EQ. C", "END"})),
+            "");
+}
+
+// gfortran -std=legacy: "Cannot convert LOGICAL(4) to REAL(4)"; INTEGER and
+// LOGICAL convert to each other and to all numeric types (INTEGER only), a
+// Hollerith constant to any type, CHARACTER only to CHARACTER.
+TEST_F(ParserTest, AssignmentConversions) {
+  const std::string decls = source({
+    "CHARACTER*2 C", "LOGICAL L", "LOGICAL*1 L1", "INTEGER*2 I2",
+    "DOUBLE PRECISION D", "COMPLEX Z",
+  });
+  struct Case { const char* stmt; const char* error; };
+  const Case errors[] = {
+    {"X = 1 .EQ. 2", "LOGICAL to REAL"},
+    {"D = L", "LOGICAL to DOUBLE PRECISION"},
+    {"Z = L1", "LOGICAL*1 to COMPLEX"},
+    {"L = 1.0", "REAL to LOGICAL"},
+    {"L = D", "DOUBLE PRECISION to LOGICAL"},
+    {"L1 = Z", "COMPLEX to LOGICAL*1"},
+    {"C = 1", "INTEGER to CHARACTER*2"},
+    {"C(1:1) = 1", "INTEGER to CHARACTER*(*)"},
+    {"I = 'A'", "CHARACTER*1 to INTEGER"},
+    {"X = C // 'A'", "CHARACTER*3 to REAL"},
+    {"D = 'AB'", "CHARACTER*2 to DOUBLE PRECISION"},
+    {"Z = C", "CHARACTER*2 to COMPLEX"},
+    {"L = 'A'", "CHARACTER*1 to LOGICAL"},
+    {"C = .TRUE.", "LOGICAL to CHARACTER*2"},
+  };
+  for (const Case& c : errors)
+    EXPECT_EQ(error_of(decls + source({c.stmt})),
+              std::string("line 7: cannot convert ") + c.error)
+        << c.stmt;
+  EXPECT_EQ(error_of(decls + source({
+                "I = .TRUE.", "I2 = L1", "L = 1", "L1 = I2 + 1", "L = L1",
+                "I = Z", "X = I2", "Z = D", "I = 2HAB", "X = 2HAB",
+                "L = 2HAB", "C = 2HAB", "Z = 2HAB", "D = 2HAB", "C = C(1:1)",
+                "END"})),
+            "");
+  // UNKNOWN values stay silent: LOGICAL + INTEGER
+  EXPECT_EQ(error_of(decls + source({"X = L + I", "END"})), "");
 }
 
 TEST_F(ParserTest, Literals) {
@@ -664,7 +754,7 @@ TEST_F(ParserTest, Literals) {
     {".FALSE.", TY::LOGICAL, 4},
   };
   for (const Case& c : cases) {
-    const ASTNode* e = parse_expr(c.expr);
+    const ASTNode* e = parse_expr(c.expr, {}, target(c.type));
     ASSERT_NE(dynamic_cast<const Lit*>(e), nullptr) << c.expr;
     EXPECT_EQ(expr_type(e).type, c.type) << c.expr;
     EXPECT_EQ(expr_type(e).size, c.size) << c.expr;
@@ -710,8 +800,12 @@ TEST_F(ParserTest, ResultTypes) {
     {"AINT(R)", TY::REAL},
   };
   for (const Case& c : cases)
-    EXPECT_EQ(expr_type(parse_expr(c.expr, decls)).type, c.type) << c.expr;
-  EXPECT_EQ(expr_type(parse_expr("C // C // 'AB'", decls)).size, 8u);
+    EXPECT_EQ(expr_type(parse_expr(c.expr, decls, target(c.type))).type,
+              c.type)
+        << c.expr;
+  EXPECT_EQ(
+      expr_type(parse_expr("C // C // 'AB'", decls, "CHARACTER*64")).size,
+      8u);
 }
 
 // gfortran ignores a type statement for an intrinsic name.
@@ -737,12 +831,13 @@ TEST_F(ParserTest, SubstringForms) {
   const std::initializer_list<std::string> decls = {
     "CHARACTER*8 S, T(5)",
   };
-  EXPECT_EQ(sexpr(parse_expr("S(1:3)", decls)), "S{1:3}");
-  EXPECT_EQ(sexpr(parse_expr("S(:3)", decls)), "S{_:3}");
-  EXPECT_EQ(sexpr(parse_expr("S(I+1:)", decls)), "S{(+ I 1):_}");
-  EXPECT_EQ(sexpr(parse_expr("S(:)", decls)), "S{_:_}");
-  EXPECT_EQ(sexpr(parse_expr("T(2)(1:4)", decls)), "T[2]{1:4}");
-  EXPECT_EQ(sexpr(parse_expr("T(2)", decls)), "T[2]");
+  const std::string chr = "CHARACTER*64";
+  EXPECT_EQ(sexpr(parse_expr("S(1:3)", decls, chr)), "S{1:3}");
+  EXPECT_EQ(sexpr(parse_expr("S(:3)", decls, chr)), "S{_:3}");
+  EXPECT_EQ(sexpr(parse_expr("S(I+1:)", decls, chr)), "S{(+ I 1):_}");
+  EXPECT_EQ(sexpr(parse_expr("S(:)", decls, chr)), "S{_:_}");
+  EXPECT_EQ(sexpr(parse_expr("T(2)(1:4)", decls, chr)), "T[2]{1:4}");
+  EXPECT_EQ(sexpr(parse_expr("T(2)", decls, chr)), "T[2]");
   auto tu = parse(source({"CHARACTER*8 S, T(5)", "S(2:3) = 'AB'",
                           "T(1)(:2) = S", "END"}));
   const CmpStmt& b = body(*tu);

@@ -116,7 +116,7 @@ TEST(ReplTest, LexerErrorsAreReported) {
 
 // CRLF input: a blank CRLF line ends a block (ADR-040)
 TEST(ReplTest, CrlfInput) {
-  ReplRun r = run("X = 'A'\r\n\r\nY = 1\r\n");
+  ReplRun r = run("CHARACTER X\r\nX = 'A'\r\n\r\nY = 1\r\n");
   EXPECT_EQ(r.err, "");
   EXPECT_TRUE(has(r.out, "Lit { type=CHARACTER, value=\"'A'\" }")) << r.out;
   EXPECT_TRUE(has(r.out, "Var { name=\"Y\", type=REAL }")) << r.out;
@@ -176,6 +176,29 @@ TEST(ReplTest, BlanksAreInsignificant) {
   EXPECT_TRUE(has(r.out, "Var { name=\"DO10I\", type=REAL }")) << r.out;
   EXPECT_TRUE(has(r.out, "Function { name=\"F\", params=[X], "
                          "return_type=REAL }")) << r.out;
+}
+
+// lexer-blank-followups: a block holds a unit only with an END statement,
+// so without one INTEGER FUNCTIONA(N) declares the array FUNCTIONA, as in
+// the body of a file's main program (ADR-037, ADR-043)
+TEST(ReplTest, FunctionHeaderOnlyInABlockWithEnd) {
+  ReplRun r = run("PARAMETER (N = 3)\n\n"
+                  "INTEGER FUNCTIONB(N), M\n\n"
+                  "INTEGER FUNCTIONA(N)\nFUNCTIONA(1) = 2\n\n"
+                  "INTEGER FUNCTIONC(K)\nFUNCTIONC = K\nEND\n");
+  EXPECT_EQ(r.err, "");
+  EXPECT_TRUE(has(r.out, "Decl { type=INTEGER, name=\"FUNCTIONA\" }"))
+      << r.out;
+  EXPECT_TRUE(has(r.out, "Var { name=\"FUNCTIONA\", type=INTEGER }"))
+      << r.out;
+  EXPECT_TRUE(has(r.out, "Decl { type=INTEGER, name=\"FUNCTIONB\" }"))
+      << r.out;
+  EXPECT_TRUE(has(r.out, "Function { name=\"C\", params=[K], "
+                         "return_type=INTEGER }"))
+      << r.out;
+  // a FUNCTION header without END is still one, and still incomplete
+  EXPECT_EQ(run("FUNCTION F(X)\nF = X\n").err,
+            "error: line 2: missing END statement\n");
 }
 
 } // namespace f77i

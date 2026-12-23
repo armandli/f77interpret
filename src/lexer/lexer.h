@@ -14,18 +14,31 @@
 
 namespace f77i {
 
-// A character or Hollerith constant still open at the end of a line: the
-// next continuation line goes on with it, as if the line were padded with
-// blanks to SCMaxCol (ADR-039).
+// A character, Hollerith or BOZ constant still open at the end of a line:
+// the next continuation line goes on with it, as if the line were padded
+// with blanks to SCMaxCol (ADR-039; a BOZ constant ignores the blanks and
+// is not padded, ADR-041).
 struct OpenLiteral {
   s::string text;            // the constant so far, padded (not in FORMAT)
   s::size_t shown = 0;       // bytes of text from its first line (messages)
   s::size_t left = 0;        // HOLLERITH: characters still to take
-  TT        type = TT::UNKNOWN; // CHR_LITERAL, HOLLERITH; UNKNOWN: none
+  TT        type = TT::UNKNOWN; // CHR_LITERAL, HOLLERITH, BOZ_LITERAL
   int       lno = 0;
   int       llno = 0;
-  char      delim = '\'';    // CHR_LITERAL in a FORMAT: its quote
+  char      delim = '\'';    // CHR_LITERAL in a FORMAT, BOZ: its quote
   bool      format = false;  // inside a FORMAT specification
+};
+
+// A FORMAT specification read across lines (ADR-010, ADR-043): its paren
+// depth, 0 before the opening '(' and -1 after the matching ')', and a
+// Hollerith count whose digits, blanks between them insignificant, may go
+// on on the next line (FORMAT (1 0HABCDEFGHIJ)).
+struct FormatScan {
+  s::size_t count = 0;      // the count read so far
+  int       depth = 0;
+  bool      counting = false; // count digits read, an H may follow
+  bool      after_name = false; // last character a letter, digit or '.':
+                                // a digit there is no count (I5 2HAB)
 };
 
 // The code field of the statement being read with its blanks removed, as
@@ -46,7 +59,10 @@ struct Lexer {
   // map, when given, names included files in error messages
   explicit Lexer(const Config& conf, const SourceMap* map = nullptr)
       : mConf(conf), mMap(map), mTexts() {}
-  s::vector<Token> tokenize(s::string_view source_code, int start_lno = 0);
+  // unit_start false: the first statement is no typed FUNCTION header (a
+  // REPL block of main program statements, ADR-037)
+  s::vector<Token> tokenize(
+      s::string_view source_code, int start_lno = 0, bool unit_start = true);
   s::optional<s::string> include_name(s::string_view line) const;
   int count_lines(s::string_view source_code) const;
   int count_logical_lines(s::string_view source_code) const;
@@ -68,6 +84,8 @@ protected:
       s::size_t h,
       s::size_t digits,
       OpenLiteral& open);
+  s::size_t start_boz(
+      Squeezed& st, s::string_view code, s::size_t q, OpenLiteral& open);
   void flush(s::vector<Token>& tokens, Squeezed& st);
   void scan(
       s::vector<Token>& tokens,
@@ -98,18 +116,23 @@ protected:
       s::size_t at,
       const Squeezed& st,
       s::string_view text) const;
-  int tokenize_format_spec(
+  void split_stop_code(
+      s::vector<Token>& tokens,
+      s::size_t at,
+      const Squeezed& st,
+      s::string_view text) const;
+  FormatScan tokenize_format_spec(
       s::vector<Token>& tokens,
       s::string_view code,
       s::size_t i,
-      int depth,
+      FormatScan fs,
       int lno,
       int llno,
       OpenLiteral& open);
   s::size_t resume_literal(
       s::vector<Token>& tokens, s::string_view code, OpenLiteral& open);
   void close_literal(s::vector<Token>& tokens, OpenLiteral& open);
-  s::size_t boz_end(s::string_view code, s::size_t i, int lno) const;
+  void check_boz(s::string_view text, int lno) const;
   void check_postfix_boz(s::string_view literal, s::string_view code,
                          s::size_t i, int lno) const;
   s::size_t padding(s::string_view code) const;

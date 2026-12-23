@@ -402,6 +402,19 @@ bool is_name_char(char c) {
   return s::isalnum(static_cast<unsigned char>(c)) or c == '_' or c == '$';
 }
 
+// B, O, Z, or X (rejected), the letter of a BOZ constant
+bool is_boz_letter(char c) {
+  char lc = lower(c);
+  return lc == 'b' or lc == 'o' or lc == 'z' or lc == 'x';
+}
+
+// The squeezed text ends with a lone BOZ letter, not the end of a name: a
+// quote after it starts a BOZ constant (Z + $'1F' on the next line).
+bool ends_with_boz_letter(s::string_view text) {
+  return not text.empty() and is_boz_letter(text.back()) and
+         (text.size() == 1 or not is_name_char(text[text.size() - 2]));
+}
+
 // The lines of source, a CR before each LF dropped (CRLF files, ADR-040).
 s::vector<s::string_view> split_lines(s::string_view source) {
   s::vector<s::string_view> lines;
@@ -547,6 +560,18 @@ s::size_t Lexer::resume_literal(
     s::string_view code,
     OpenLiteral& open)
 {
+  if (open.type == TT::BOZ_LITERAL) {
+    // the digits go on; the line end and pad blanks are ignored among them
+    s::size_t close = code.find(open.delim);
+    if (close == s::string_view::npos) {
+      open.text.append(code);
+      return code.size();
+    }
+    open.text.append(code.substr(0, close + 1));
+    check_boz(open.text, open.lno);
+    emit(tokens, open);
+    return close + 1;
+  }
   if (open.type == TT::HOLLERITH) {
     HollerithTake take =
         take_hollerith(open.left, code, padding(code), mConf.codepoint);
@@ -581,48 +606,41 @@ void Lexer::close_literal(s::vector<Token>& tokens, OpenLiteral& open) {
   if (open.type == TT::HOLLERITH)
     throw syntax_error(line_msg(open.lno,
         "invalid Hollerith constant '" + first + "'"));
+  if (open.type == TT::BOZ_LITERAL)
+    throw syntax_error(line_msg(open.lno,
+        "unterminated BOZ constant " + first));
   if (open.format or
       char_constant_end(open.text, 0) == s::string_view::npos)
     throw syntax_error(line_msg(open.lno, "unterminated character constant"));
   emit(tokens, open);
 }
 
-// A BOZ constant (extension, ADR-041) whose letter is at i: B, O or Z, then
-// optional blanks and a quoted digit string; returns its byte end, or npos
-// when code[i] does not start one.  Blanks among the digits are ignored,
-// as gfortran does in fixed form.
-s::size_t Lexer::boz_end(s::string_view code, s::size_t i, int lno) const {
-  char letter = lower(code[i]);
-  if (letter != 'b' and letter != 'o' and letter != 'z' and letter != 'x')
-    return s::string_view::npos;
-  if (i + 1 < code.size() and is_name_char(code[i + 1]))
-    return s::string_view::npos;
-  s::size_t q = code.find_first_not_of(" \t", i + 1);
-  if (q == s::string_view::npos or (code[q] != '\'' and code[q] != '"'))
-    return s::string_view::npos;
-  s::size_t end = char_constant_end(code, q);
-  if (end == s::string_view::npos) return end;
-  s::string text(code.substr(i, end - i));
+// Checks the whole BOZ constant text, its letter first and its closing
+// quote last.  Blanks among the digits are ignored, as gfortran does in
+// fixed form, also the line ends of one continued on the next line.
+void Lexer::check_boz(s::string_view text, int lno) const {
+  char letter = lower(text.front());
+  s::string shown(text);
   // gfortran -std=legacy: "uses nonstandard X instead of Z"
   if (letter == 'x')
-    throw syntax_error(line_msg(lno, "hexadecimal constant " + text +
+    throw syntax_error(line_msg(lno, "hexadecimal constant " + shown +
         " uses the nonstandard X instead of Z"));
   int radix = letter == 'b' ? 2 : letter == 'o' ? 8 : 16;
+  s::size_t q = text.find_first_of("'\"");
   bool digits = false;
-  for (char c : code.substr(q + 1, end - q - 2)) {
+  for (char c : text.substr(q + 1, text.size() - q - 2)) {
     if (c == ' ' or c == '\t') continue;
     int d = s::isdigit(static_cast<unsigned char>(c)) ? c - '0'
           : lower(c) >= 'a' and lower(c) <= 'f' ? lower(c) - 'a' + 10
           : radix;
     if (d >= radix)
       throw syntax_error(line_msg(lno, "invalid digit '" + s::string(1, c) +
-          "' in BOZ constant " + text));
+          "' in BOZ constant " + shown));
     digits = true;
   }
   if (not digits)
-    throw syntax_error(line_msg(lno, "BOZ constant " + text +
+    throw syntax_error(line_msg(lno, "BOZ constant " + shown +
         " has no digits"));
-  return end;
 }
 
 // The character constant literal, ending just before code[i], followed by
@@ -634,10 +652,7 @@ void Lexer::check_postfix_boz(
     s::size_t i,
     int lno) const
 {
-  if (i >= code.size()) return;
-  char letter = lower(code[i]);
-  if (letter != 'b' and letter != 'o' and letter != 'z' and letter != 'x')
-    return;
+  if (i >= code.size() or not is_boz_letter(code[i])) return;
   if (i + 1 < code.size() and is_name_char(code[i + 1])) return;
   throw syntax_error(line_msg(lno, "BOZ constant " + s::string(literal) +
       code[i] + " uses the nonstandard postfix form"));
@@ -681,6 +696,16 @@ s::size_t Lexer::squeeze(
     // FORMAT, its letters possibly spread over blanks and lines
     if (c == '(' and is_word(st.text, "format")) return i;
 
+    // the quote of a BOZ constant Z'1F', O'17', B'101' (extension,
+    // ADR-041): its letter, not the end of a name, is the last of st.text,
+    // also from the line before (Z + $'1F'); its digits may go on on the
+    // next line (Z'1 + $F')
+    if ((c == '\'' or c == '"') and ends_with_boz_letter(st.text)) {
+      i = start_boz(st, code, i, open);
+      if (open.type != TT::UNKNOWN) return n;
+      continue;
+    }
+
     // string literals; one open at the end of the line, or closed by its
     // last column, may go on on a continuation line
     if (c == '\'' or c == '"') {
@@ -710,19 +735,6 @@ s::size_t Lexer::squeeze(
       }
     }
 
-    // BOZ constant Z'1F', O'17', B'101' where a name may start
-    if (s::isalpha(static_cast<unsigned char>(c)) and
-        (st.text.empty() or not is_name_char(st.text.back()))) {
-      s::size_t j = boz_end(code, i, lno);
-      if (j != s::string_view::npos) {
-        st.lits.push_back(Token{
-            TT::BOZ_LITERAL, lno, llno, code.substr(i, j - i)});
-        place(st);
-        i = j;
-        continue;
-      }
-    }
-
     s::size_t size = s::min(codepointSize(static_cast<unsigned char>(c),
                                           mConf.codepoint), n - i);
     st.text.append(code.substr(i, size));
@@ -730,6 +742,34 @@ s::size_t Lexer::squeeze(
     i += size;
   }
   return n;
+}
+
+// The BOZ constant whose letter ends st.text and whose opening quote is
+// code[q]: the letter is taken back from st.text; one not closed on this
+// line is left in open.  Returns the byte offset after what it took.
+s::size_t Lexer::start_boz(
+    Squeezed& st,
+    s::string_view code,
+    s::size_t q,
+    OpenLiteral& open)
+{
+  int lno = st.lnos.back();
+  s::string text = st.text.substr(st.text.size() - 1);
+  st.text.pop_back();
+  st.lnos.pop_back();
+  s::size_t close = code.find(code[q], q + 1);
+  if (close == s::string_view::npos) {
+    text += code.substr(q);
+    s::size_t shown = text.size();
+    open = OpenLiteral{s::move(text), shown, 0, TT::BOZ_LITERAL, lno,
+                       st.llno, code[q], false};
+    return code.size();
+  }
+  text += code.substr(q, close + 1 - q);
+  check_boz(text, lno);
+  st.lits.push_back(Token{TT::BOZ_LITERAL, lno, st.llno, keep(s::move(text))});
+  place(st);
+  return close + 1;
 }
 
 // The Hollerith constant whose count is st.text from digits on and whose H
@@ -1057,10 +1097,45 @@ void Lexer::split_statement(
         starts_with_word(tokens[i].value, "while"))
       split(tokens, i, 5, TT::WHILE, st, text);
 
+  } else if (type == TT::STOP or type == TT::PAUSE) {
+    split_stop_code(tokens, next, st, text);
+
   } else if (type == TT::END and word_next) {
     auto [word, kw] = keyword_prefix(tokens[next].value, END_KEYWORDS);
     if (kw != TT::UNKNOWN) split(tokens, next, word.size(), kw, st, text);
   }
+}
+
+// STOP 4HABCD: squeeze cannot take 4H as a Hollerith count, the statement
+// may be an assignment (STOP4HAB = 1, gfortran), so the count is a number
+// and the text a name; once the statement is known to be a STOP or PAUSE
+// they become the Hollerith constant gfortran reads (and rejects as a STOP
+// code).  Its text is cut where blanks were dropped from it.
+void Lexer::split_stop_code(
+    s::vector<Token>& tokens,
+    s::size_t at,
+    const Squeezed& st,
+    s::string_view text) const
+{
+  if (at + 1 >= tokens.size() or tokens[at].type != TT::INT_LITERAL or
+      not is_word_token(tokens[at + 1].type))
+    return;
+  Token count = tokens[at];
+  s::string_view name = tokens[at + 1].value;
+  if (count.value.data() + count.value.size() != name.data() or
+      lower(name.front()) != 'h')
+    return;
+  s::size_t from = static_cast<s::size_t>(count.value.data() - text.data());
+  s::size_t h = from + count.value.size();
+  s::size_t n = hollerith_count(text, from, h);
+  if (n == 0)
+    throw syntax_error(line_msg(count.lno, "invalid Hollerith constant '" +
+        s::string(text.substr(from, text.find(' ', from) - from)) + "'"));
+  s::size_t end = s::min({h + 1 + n, text.find(' ', h), text.size()});
+  tokens.resize(at);
+  tokens.push_back(Token{TT::HOLLERITH, count.lno, count.llno,
+                         text.substr(from, end - from)});
+  scan(tokens, st, text, end, false);
 }
 
 // After the keyword of a type statement at first: DOUBLE COMPLEX, a length
@@ -1096,9 +1171,11 @@ void Lexer::split_type(
       not at(i + 1, TT::LPAREN) or tokens[i].value.size() <= 8 or
       not starts_with_word(tokens[i].value, "function"))
     return;
-  // a dummy argument list: names, '*' and commas (INTEGER FUNCTIONG(3)
-  // declares an array, as in gfortran)
+  // a dummy argument list: names, '*' and commas, ending the statement
+  // (INTEGER FUNCTIONG(3) and INTEGER FUNCTIONA(N), M declare arrays, as
+  // in gfortran)
   s::size_t close = matching_paren(tokens, i + 1);
+  if (close + 1 != tokens.size()) return;
   for (s::size_t k = i + 2; k < close; k++)
     if (not is_word_token(tokens[k].type) and tokens[k].type != TT::COMMA and
         tokens[k].type != TT::STAR)
@@ -1107,17 +1184,19 @@ void Lexer::split_type(
 }
 
 // Emits the raw FORMAT specification starting at i as FORMAT_SPEC tokens,
-// one per physical-line fragment, and returns the new depth.  depth is the
-// open-paren count carried across continuation lines: 0 before the opening
-// '(', -1 once the matching ')' was seen.  Parens inside quoted or Hollerith
-// text do not count.  Quoted or Hollerith text open at the end of the line
-// is left in open; the blanks padding the line to SCMaxCol that it takes
-// follow as a FORMAT_SPEC token of their own (ADR-039).
-int Lexer::tokenize_format_spec(
+// one per physical-line fragment, and returns the scan state to go on with
+// on the next line (FormatScan: the open-paren depth and a Hollerith count
+// being read).  Parens inside quoted or Hollerith text do not count.  A
+// Hollerith count is a digit run not after a letter, digit or '.', blanks
+// in it insignificant (1 0HABCDEFGHIJ), also across lines.  Quoted or
+// Hollerith text open at the end of the line is left in open; the blanks
+// padding the line to SCMaxCol that it takes follow as a FORMAT_SPEC token
+// of their own (ADR-039).
+FormatScan Lexer::tokenize_format_spec(
     s::vector<Token>& tokens,
     s::string_view code,
     s::size_t i,
-    int depth,
+    FormatScan fs,
     int lno,
     int llno,
     OpenLiteral& open)
@@ -1132,7 +1211,7 @@ int Lexer::tokenize_format_spec(
   auto rest_of_line = [&](s::size_t start, s::size_t blanks) {
     spec(code.substr(start));
     spec(keep(s::string(blanks, ' ')));
-    return depth;
+    return fs;
   };
   auto open_at = [&](TT type, s::size_t start, s::size_t left) {
     open = OpenLiteral{s::string(code.substr(start)), n - start, left, type,
@@ -1141,12 +1220,14 @@ int Lexer::tokenize_format_spec(
 
   s::size_t start = s::string_view::npos; // of the current fragment
   s::size_t end = 0; // one past its last non-blank character
+  s::size_t count_at = 0; // where the count starts on this line
   if (open.type == TT::CHR_LITERAL) {
     i = quote_end(code, 0, open.delim);
     if (i == s::string_view::npos) return rest_of_line(0, padding(code));
     open = OpenLiteral();
     start = 0;
     end = i;
+    fs.after_name = false;
   } else if (open.type == TT::HOLLERITH) {
     HollerithTake take = take_hollerith(open.left, code, padding(code), cp);
     open.left = take.left;
@@ -1157,19 +1238,51 @@ int Lexer::tokenize_format_spec(
     open = OpenLiteral();
     start = 0;
     i = end = take.bytes;
+    fs.after_name = false;
   }
 
   while (true) {
     if (start == s::string_view::npos) {
       while (i < n and (code[i] == ' ' or code[i] == '\t')) i++;
-      if (i >= n or code[i] == '!') return depth;
-      if (depth < 0)
+      if (i >= n or code[i] == '!') return fs;
+      if (fs.depth < 0)
         throw syntax_error(line_msg(lno,
             "unexpected text after FORMAT specification"));
       start = end = i;
     }
-    while (i < n and depth >= 0 and code[i] != '!') {
+    while (i < n and fs.depth >= 0 and code[i] != '!') {
       char ch = code[i];
+      if (ch == ' ' or ch == '\t') {
+        i++;
+        continue;
+      }
+      if (fs.counting and (ch == 'H' or ch == 'h')) {
+        fs.counting = false;
+        if (fs.count == 0)
+          throw syntax_error(line_msg(lno, "invalid Hollerith constant '" +
+              s::string(code.substr(count_at)) + "'"));
+        s::size_t j = hollerith_end(code, i, fs.count, cp);
+        if (j == s::string_view::npos) {
+          HollerithTake take =
+              take_hollerith(fs.count, code.substr(i + 1), padding(code), cp);
+          if (take.left > 0) open_at(TT::HOLLERITH, count_at, take.left);
+          return rest_of_line(start, take.blanks);
+        }
+        i = end = j;
+        continue;
+      }
+      if (is_digit(ch) and (fs.counting or not fs.after_name)) {
+        if (not fs.counting) {
+          fs.counting = true;
+          fs.count = 0;
+          count_at = i;
+        }
+        fs.count = s::min(fs.count * 10 + static_cast<s::size_t>(ch - '0'),
+                          MAX_HOLLERITH);
+        i = end = i + 1;
+        continue;
+      }
+      fs.counting = false;
       if (ch == '\'' or ch == '"') {
         s::size_t j = char_constant_end(code, i);
         if (j == s::string_view::npos) {
@@ -1177,38 +1290,15 @@ int Lexer::tokenize_format_spec(
           return rest_of_line(start, padding(code));
         }
         i = end = j;
+        fs.after_name = false;
         continue;
       }
-      bool token_start = i == 0 or
-          not (s::isalnum(static_cast<unsigned char>(code[i - 1])) or
-               code[i - 1] == '.');
-      if (is_digit(ch) and token_start) {
-        s::size_t h = i;
-        while (h < n and is_digit(code[h])) h++;
-        if (h < n and (code[h] == 'H' or code[h] == 'h')) {
-          s::size_t count = hollerith_count(code, i, h);
-          if (count == 0)
-            throw syntax_error(line_msg(lno, "invalid Hollerith constant '" +
-                s::string(code.substr(i)) + "'"));
-          s::size_t j = hollerith_end(code, h, count, cp);
-          if (j == s::string_view::npos) {
-            HollerithTake take =
-                take_hollerith(count, code.substr(h + 1), padding(code), cp);
-            if (take.left > 0) open_at(TT::HOLLERITH, i, take.left);
-            return rest_of_line(start, take.blanks);
-          }
-          h = j;
-        }
-        i = end = h;
-        continue;
-      }
-      i++;
-      if (ch == ' ' or ch == '\t') continue;
-      end = i;
+      i = end = i + 1;
+      fs.after_name = s::isalnum(static_cast<unsigned char>(ch)) or ch == '.';
       if (ch == '(')
-        depth++;
-      else if (ch == ')' and --depth == 0)
-        depth = -1;
+        fs.depth++;
+      else if (ch == ')' and --fs.depth == 0)
+        fs.depth = -1;
     }
     spec(code.substr(start, end - start));
     start = s::string_view::npos;
@@ -1321,7 +1411,11 @@ int Lexer::count_logical_lines(s::string_view source_code) const {
   return logical_count;
 }
 
-s::vector<Token> Lexer::tokenize(s::string_view source_code, int start_lno) {
+s::vector<Token> Lexer::tokenize(
+    s::string_view source_code,
+    int start_lno,
+    bool unit_start)
+{
   s::vector<Token> tokens;
   Codepoint cp = mConf.codepoint;
   int src_col = mConf.SCSrcCol;
@@ -1332,9 +1426,10 @@ s::vector<Token> Lexer::tokenize(s::string_view source_code, int start_lno) {
 
   int n = static_cast<int>(lines.size());
   int llno = start_lno;
-  int fmt_depth = 0; // FORMAT spec state, see tokenize_format_spec
+  FormatScan fmt;    // FORMAT spec state, see tokenize_format_spec
   OpenLiteral open;  // a constant going on on the next line
   Squeezed st;       // the statement being read
+  st.unit_start = unit_start;
 
   for (int idx = 0; idx < n; idx++) {
     s::string_view line = lines[idx];
@@ -1408,10 +1503,10 @@ s::vector<Token> Lexer::tokenize(s::string_view source_code, int start_lno) {
     st.llno = llno;
     if (not code.empty() or open.type != TT::UNKNOWN) {
       s::size_t spec = 0;
-      if (fmt_depth == 0) spec = squeeze(st, code, lno, open);
-      if (fmt_depth != 0 or spec < code.size()) {
-        fmt_depth = tokenize_format_spec(
-            st.lits, code, spec, fmt_depth, lno, llno, open);
+      if (fmt.depth == 0) spec = squeeze(st, code, lno, open);
+      if (fmt.depth != 0 or spec < code.size()) {
+        fmt = tokenize_format_spec(
+            st.lits, code, spec, fmt, lno, llno, open);
         place(st);
       }
     }
@@ -1431,10 +1526,10 @@ s::vector<Token> Lexer::tokenize(s::string_view source_code, int start_lno) {
         close_literal(st.lits, open);
         place(st);
       }
-      if (fmt_depth > 0)
+      if (fmt.depth > 0)
         throw syntax_error(line_msg(lno,
             "unbalanced parentheses in FORMAT specification"));
-      fmt_depth = 0;
+      fmt = FormatScan();
       flush(tokens, st);
       tokens.push_back(Token{TT::NEWLINE, lno, llno, s::string_view{}});
       llno++;

@@ -610,9 +610,14 @@ TEST_F(ParserControlTest, StopAndPauseCodes) {
   expect_errors({
     {{"STOP 1.0"}, "line 1: STOP code must be INTEGER or CHARACTER"},
     {{"STOP .TRUE."}, "line 1: STOP code must be INTEGER or CHARACTER"},
-    // STOP4 is no Hollerith count without blanks (ADR-043); gfortran
-    // rejects the Hollerith STOP code
-    {{"STOP 4HABCD"}, "line 1: unexpected 'HABCD'"},
+    // the Hollerith STOP code is rejected as by gfortran (before
+    // lexer-blank-followups STOP4 was read as a name: unexpected 'HABCD')
+    {{"STOP 4HABCD"}, "line 1: STOP code must be INTEGER or CHARACTER"},
+    {{"STOP 4 HAB C"}, "line 1: STOP code must be INTEGER or CHARACTER"},
+    {{"STOP4HABCD"}, "line 1: STOP code must be INTEGER or CHARACTER"},
+    {{"PAUSE 2HAB"}, "line 1: PAUSE code must be INTEGER or CHARACTER"},
+    {{"IF (.TRUE.) STOP 4HABCD"},
+     "line 1: STOP code must be INTEGER or CHARACTER"},
     {{"PAUSE 1.0"}, "line 1: PAUSE code must be INTEGER or CHARACTER"},
     {{"CONTINUE 1"}, "line 1: unexpected '1'"},
   });

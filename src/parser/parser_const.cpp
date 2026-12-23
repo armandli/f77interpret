@@ -376,18 +376,32 @@ s::optional<long long> Parser::fold_intrinsic(
   }
   if (name == "INT" or name == "IFIX" or name == "IDINT" or name == "NINT" or
       name == "IDNINT") {
-    // a BOZ value folds only with the default KIND: INT(Z'100000001', 8)
-    // is not the low 32 bits, and its INTEGER*8 type is not modeled
-    // (ADR-041); INT(3, 8) folds to 3
-    if (args.size() > 1 and is_boz(args[0]) and
-        const_int(args[1], at, env) != default_size(TY::INTEGER))
-      return s::nullopt;
-    if (s::optional<long long> n = const_int(args[0], at, env)) return n;
+    // the result kind, from a KIND argument (call_type): INT(Z'FFFF', 2)
+    // takes the low 16 bits, -1; INT(Z'100000001', 8) all 64 (ADR-041)
+    s::size_t kind = integer_kind(call.rtype);
+    if (is_boz(args[0])) {
+      unsigned long long bits =
+          boz_bits(static_cast<const Lit*>(args[0])->value);
+      s::size_t width = 8 * kind;
+      if (width < 64) {
+        bits &= (1ULL << width) - 1;
+        if (bits >> (width - 1) != 0) bits |= ~0ULL << width;
+      }
+      return static_cast<long long>(bits);
+    }
+    auto overflow = [&]() {
+      error(at, "constant expression exceeds the range of INTEGER*" +
+            s::to_string(kind));
+    };
+    if (s::optional<long long> n = const_int(args[0], at, env)) {
+      if (not fits_integer_kind(*n, kind)) overflow();
+      return n;
+    }
     s::optional<double> r = const_real(args[0], at);
     if (not r) return s::nullopt;
-    s::optional<long long> v = truncated(
-        name.ends_with("NINT") ? s::round(*r) : *r, default_size(TY::INTEGER));
-    if (not v) error(at, "constant expression exceeds the range of INTEGER*4");
+    s::optional<long long> v =
+        truncated(name.ends_with("NINT") ? s::round(*r) : *r, kind);
+    if (not v) overflow();
     return v;
   }
   s::vector<long long> values;

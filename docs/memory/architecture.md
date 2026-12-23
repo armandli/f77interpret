@@ -62,12 +62,18 @@ classDiagram
             +int llno
             +bool unit_start
         }
+        class FormatScan {
+            +size_t count
+            +int depth
+            +bool counting
+            +bool after_name
+        }
         class Lexer {
             -Config mConf
             -const SourceMap* mMap
             -list~string~ mTexts
             +Lexer(conf Config, map const SourceMap*)
-            +tokenize(source_code string, start_lno int) vector~Token~
+            +tokenize(source_code string, start_lno int, unit_start bool) vector~Token~
             +include_name(line string_view) optional~string~
             +count_lines(source_code string) int
             +count_logical_lines(source_code string) int
@@ -78,16 +84,18 @@ classDiagram
             #label_tab_pos(line string) size_t
             #squeeze(st Squeezed, code string_view, lno int, open OpenLiteral) size_t
             #start_hollerith(st Squeezed, code string_view, h size_t, digits size_t, open OpenLiteral) size_t
+            #start_boz(st Squeezed, code string_view, q size_t, open OpenLiteral) size_t
             #flush(tokens vector~Token~, st Squeezed) void
             #scan(tokens vector~Token~, st Squeezed, text string_view, from size_t, int_only bool) void
             #split_statement(tokens vector~Token~, first size_t, st Squeezed, text string_view) void
             #split_type(tokens vector~Token~, first size_t, st Squeezed, text string_view) void
             #split(tokens vector~Token~, at size_t, length size_t, type TT, st Squeezed, text string_view, int_only bool) void
             #rescan(tokens vector~Token~, at size_t, st Squeezed, text string_view) void
-            #tokenize_format_spec(tokens vector~Token~, code string, i size_t, depth int, lno int, llno int, open OpenLiteral) int
+            #split_stop_code(tokens vector~Token~, at size_t, st Squeezed, text string_view) void
+            #tokenize_format_spec(tokens vector~Token~, code string, i size_t, fs FormatScan, lno int, llno int, open OpenLiteral) FormatScan
             #resume_literal(tokens vector~Token~, code string_view, open OpenLiteral) size_t
             #close_literal(tokens vector~Token~, open OpenLiteral) void
-            #boz_end(code string_view, i size_t, lno int) size_t
+            #check_boz(text string_view, lno int) void
             #check_postfix_boz(literal string_view, code string_view, i size_t, lno int) void
             #padding(code string_view) size_t
             #keep(text string) string_view
@@ -919,6 +927,7 @@ classDiagram
             #parse_substring(target Expr) Expr
             #parse_arg_list(alt_returns bool, boz size_t) vector~Expr~
             #call_type(name Token, info NameInfo, intrinsic optional~reference_wrapper~const IntrinsicInfo~~, args vector~Expr~) FunType
+            #integer_kind_result(name Token, kind Expr) FunType
         }
         class ASTPrinter {
             +print(out ostream, root ASTNode*) ostream
@@ -1007,6 +1016,7 @@ classDiagram
     Lexer --> Token : produces
     Lexer --> OpenLiteral : carries across lines
     Lexer --> Squeezed : reads a statement without blanks
+    Lexer --> FormatScan : reads a FORMAT specification across lines
     SourceBase --> Config : references
     SourceBase --> Token : owns
     SourceFile --|> SourceBase : extends

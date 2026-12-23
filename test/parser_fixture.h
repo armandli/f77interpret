@@ -109,12 +109,15 @@ protected:
     return parser.parse();
   }
 
-  // Parses "decls; X = expr; END" and returns the assigned expression.
+  // Parses "decls; X = expr; END" and returns the assigned expression; X
+  // is declared target first unless it is REAL, its implicit type (an
+  // assignment converts only to a fitting type: LOGICAL, CHARACTER*64).
   const ASTNode* parse_expr(const std::string& expr,
-                            std::initializer_list<std::string> decls = {}) {
-    std::vector<std::string> lines(decls);
+                            std::initializer_list<std::string> decls = {},
+                            const std::string& target = "REAL") {
     std::string text;
-    for (const std::string& d : lines) text += "      " + d + "\n";
+    if (target != "REAL") text += "      " + target + " X\n";
+    for (const std::string& d : decls) text += "      " + d + "\n";
     text += "      X = " + expr + "\n      END\n";
     mTree = parse(text);
     const auto* prog = dynamic_cast<const Prog*>(mTree->units.at(0));

@@ -577,6 +577,7 @@ protected:
       const NameInfo& info,
       s::optional<s::reference_wrapper<const IntrinsicInfo>> intrinsic,
       const s::vector<Expr>& args) const;
+  FunType integer_kind_result(const Token& name, const Expr& kind) const;
 
 private:
   const s::vector<Token>& mTokens;
