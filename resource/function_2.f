@@ -1,7 +1,7 @@
       INTEGER FUNCTION SQUARE(X)
       IMPLICIT NONE
       INTEGER X
-      INTEGER SQUARE
+      INTEGER S
       X = 10
       SQUARE = X * X
       END

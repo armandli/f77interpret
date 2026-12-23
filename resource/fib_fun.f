@@ -1,11 +1,11 @@
       INTEGER*8 FUNCTION FIB(val)
       INTEGER*8 val
       INTEGER*8 A, B
-      if val .LT. 1 THEN
+      if (val .LT. 1) THEN
       FIB = 0
-      ELSE IF val .EQ. 1 THEN
+      ELSE IF (val .EQ. 1) THEN
       FIB = 1
-      ELSE IF val .EQ. 2 THEN
+      ELSE IF (val .EQ. 2) THEN
       FIB = 1
       ELSE
       A = FIB(val - 1)

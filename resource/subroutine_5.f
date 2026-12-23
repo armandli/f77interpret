@@ -1,3 +1,4 @@
       SUBROUTINE sub2
-      DATA da /5,7,11,13,17,19/  ! what does this mean
+      integer*2 zerodt(3)
+      DATA zerodt /0,0,   0/
       END
