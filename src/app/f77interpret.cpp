@@ -4,10 +4,8 @@
 #include <CLI/CLI.hpp>
 #include <alias.h>
 #include <config.h>
-#include <source_file.h>
 #include <repl.h>
-#include <ast_debug_printer.h>
-#include <parser.h>
+#include <run_file.h>
 
 int main(int argc, char* argv[]) {
   CLI::App app{"FORTRAN 77 interpreter", "f77interpret"};
@@ -34,12 +32,17 @@ int main(int argc, char* argv[]) {
       "tokenize input and print tokens (REPL mode only)");
   app.add_flag("--debug-parser", config.debug_parser,
       "parse the file, or each REPL block, and print the AST");
+  app.add_flag("--debug-bytecode", config.debug_bytecode,
+      "compile the file and print its bytecode without running it");
+  app.add_flag("--debug-trace", config.debug_trace,
+      "print the value stack and each instruction to stderr while the file "
+      "runs");
 
   CLI11_PARSE(app, argc, argv);
   config.codepoint = CODEPOINTS.at(codepoint);
 
-  // A file is never followed by the REPL: without --debug-parser the file
-  // is parsed and the run ends, so stdin is never read (ADR-044).
+  // A file is never followed by the REPL: it runs as a program, whose
+  // STOP code is the exit status (ADR-044).
   if (not config.source_file.empty()) {
     if (config.debug_tokenizer) {
       s::cerr << "error: --debug-tokenizer works in REPL mode only\n";
@@ -51,24 +54,12 @@ int main(int argc, char* argv[]) {
       return 1;
     }
     check.close();
-    try {
-      // splices INCLUDE files, searched with config.include_paths
-      f77i::SourceFile sf(config.source_file, config);
-      f77i::Parser parser(sf.tokens(), &sf.source_map());
-      s::unique_ptr<f77i::TransUnit> tree = parser.parse();
-      if (config.debug_parser) {
-        f77i::ASTPrinter().print(s::cout, tree.get());
-        return 0;
-      }
-      // TODO: pass tree and config to the interpreter
-      s::cerr << config.source_file
-        << ": error: executing a program is not implemented yet"
-        << " (use --debug-parser to print its AST)\n";
-      return 1;
-    } catch (const s::exception& e) {
-      s::cerr << config.source_file << ": error: " << e.what() << "\n";
-      return 1;
-    }
+    return f77i::run_file(s::cin, s::cout, s::cerr, config);
+  }
+  if (config.debug_bytecode or config.debug_trace) {
+    s::cerr << "error: --debug-bytecode and --debug-trace need a source "
+            << "file\n";
+    return 1;
   }
 
   // Interactive mode

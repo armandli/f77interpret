@@ -934,6 +934,22 @@ TEST_F(LexerTest, ComplexLiteralSignedComponents) {
   EXPECT_EQ(toks[2].value, "(-1.0,+2.5D3)");
 }
 
+TEST_F(LexerTest, ComplexConstantWithExponentAfterPoint) {
+  for (const char* text : {"(1.D0,2.D0)", "(1.E-3,-2.)", "(1.d+2,1)"}) {
+    Lexer lex(cfg);
+    std::string src = fmtLine("Z=" + std::string(text));
+    auto toks = lex.tokenize(src);
+    ASSERT_GE(toks.size(), 3u) << text;
+    EXPECT_EQ(toks[2].value, text);
+  }
+  Lexer lex(cfg);
+  std::string src = fmtLine("L=(1.EQ.2)");
+  auto toks = lex.tokenize(src);
+  ASSERT_GE(toks.size(), 7u);
+  EXPECT_EQ(toks[3].value, "1");
+  EXPECT_EQ(toks[4].value, ".EQ.");
+}
+
 TEST_F(LexerTest, ParenExprNotComplexLiteral) {
   Lexer lex(cfg);
   // "(X + Y)" → LPAREN, not CMPX_LITERAL, because X is not a number

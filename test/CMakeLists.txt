@@ -30,9 +30,22 @@ target_compile_definitions(parser_test PRIVATE
     F77I_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
+add_executable(interp_test compiler_test.cpp vm_test.cpp
+    list_output_test.cpp)
+target_include_directories(interp_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(interp_test PRIVATE
+    GTest::gtest_main
+    f77interpret_lib
+    f77i_warnings
+)
+target_compile_definitions(interp_test PRIVATE
+    F77I_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
 include(GoogleTest)
 gtest_discover_tests(f77interpret_test)
 gtest_discover_tests(parser_test)
+gtest_discover_tests(interp_test)
 
 # --debug-parser CLI: AST on stdout for a valid file; exit code 1 and
 # "<file>: error: line N: ..." for an invalid one.
@@ -68,14 +81,49 @@ set_tests_properties(cli_debug_parser_include_missing PROPERTIES
     PASS_REGULAR_EXPRESSION
     "include_host\\.f: error: line 4: cannot open included file 'interface_1\\.f'")
 
-# A file without --debug-parser is parsed and the run ends with exit code 1;
-# it never falls through to the REPL. stdin is a pipe that stays open (the
-# hang this guards against: a FIFO opened read-write), and TIMEOUT fails the test if stdin is read.
+# A file runs as a program and never falls through to the REPL. stdin is a
+# pipe that stays open (the shell holds its write end), so a REPL would
+# block and hit the timeout.
 add_test(NAME cli_file_no_repl
     COMMAND sh -c "f=$(mktemp -u) && mkfifo $f && exec 3<>$f && $<TARGET_FILE:f77interpret> ${CMAKE_SOURCE_DIR}/resource/subroutine_2.f < $f 2>&1; echo exit=$?; rm -f $f")
 set_tests_properties(cli_file_no_repl PROPERTIES TIMEOUT 10
     PASS_REGULAR_EXPRESSION
-    "subroutine_2\\.f: error: executing a program is not implemented yet.*exit=1")
+    "subroutine_2\\.f: error: the file has no main program.*exit=1")
+# execution: stdout and stderr in order, the STOP code or 70 after a
+# run-time error as the exit status, 1 for what is not supported
+add_test(NAME cli_run_stop_code
+    COMMAND sh -c "$<TARGET_FILE:f77interpret> ${CMAKE_CURRENT_SOURCE_DIR}/run_stop.f 2>&1; echo exit=$?")
+set_tests_properties(cli_run_stop_code PROPERTIES
+    PASS_REGULAR_EXPRESSION "^ main           3\nSTOP 3\nexit=3\n$")
+add_test(NAME cli_run_runtime_error
+    COMMAND sh -c "$<TARGET_FILE:f77interpret> ${CMAKE_CURRENT_SOURCE_DIR}/run_error.f 2>&1; echo exit=$?")
+set_tests_properties(cli_run_runtime_error PROPERTIES
+    PASS_REGULAR_EXPRESSION
+    "^ before\n[^\n]*run_error\\.f: runtime error: [^\n]*run_error\\.inc line 2: integer division by zero\nexit=70\n$")
+add_test(NAME cli_run_stdout_only
+    COMMAND sh -c "$<TARGET_FILE:f77interpret> ${CMAKE_CURRENT_SOURCE_DIR}/run_error.f 2>/dev/null")
+set_tests_properties(cli_run_stdout_only PROPERTIES
+    PASS_REGULAR_EXPRESSION "^ before\n$")
+add_test(NAME cli_run_unsupported
+    COMMAND sh -c "$<TARGET_FILE:f77interpret> ${CMAKE_CURRENT_SOURCE_DIR}/include_host.f -I ${CMAKE_SOURCE_DIR}/resource 2>&1; echo exit=$?")
+set_tests_properties(cli_run_unsupported PROPERTIES
+    PASS_REGULAR_EXPRESSION
+    "include_host\\.f: error: line 6: a reference to the function 'DOC' is not supported yet\nexit=1\n$")
+add_test(NAME cli_debug_bytecode
+    COMMAND f77interpret --debug-bytecode ${CMAKE_CURRENT_SOURCE_DIR}/run_stop.f)
+set_tests_properties(cli_debug_bytecode PROPERTIES
+    PASS_REGULAR_EXPRESSION
+    "^storage 4 bytes, stack 2 slots\n       0  N .4 bytes.\n000000     3  CONST_I      3\n"
+    FAIL_REGULAR_EXPRESSION "main  ")
+add_test(NAME cli_debug_trace
+    COMMAND sh -c "$<TARGET_FILE:f77interpret> --debug-trace ${CMAKE_CURRENT_SOURCE_DIR}/run_stop.f 2>&1 >/dev/null")
+set_tests_properties(cli_debug_trace PROPERTIES
+    PASS_REGULAR_EXPRESSION
+    "^          . .\n000000     3  CONST_I      3\n          . 3 .\n")
+add_test(NAME cli_debug_bytecode_needs_file
+    COMMAND sh -c "$<TARGET_FILE:f77interpret> --debug-bytecode </dev/null 2>&1; echo exit=$?")
+set_tests_properties(cli_debug_bytecode_needs_file PROPERTIES
+    PASS_REGULAR_EXPRESSION "need a source file\nexit=1")
 # without --debug-parser a syntax error is still reported
 add_test(NAME cli_file_syntax_error
     COMMAND sh -c "f=$(mktemp -u) && mkfifo $f && exec 3<>$f && $<TARGET_FILE:f77interpret> ${CMAKE_SOURCE_DIR}/resource/invalid_6.f < $f 2>&1; echo exit=$?; rm -f $f")

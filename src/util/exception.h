@@ -25,6 +25,21 @@ struct syntax_error : s::exception {
   s::string msg;
 };
 
+// A program the interpreter cannot compile: no main program, or something
+// it does not support yet.
+struct compile_error : s::exception {
+  explicit compile_error(s::string m) : msg(s::move(m)) {}
+  const char* what() const noexcept override { return msg.c_str(); }
+  s::string msg;
+};
+
+// An error of the running program.
+struct execution_error : s::exception {
+  explicit execution_error(s::string m) : msg(s::move(m)) {}
+  const char* what() const noexcept override { return msg.c_str(); }
+  s::string msg;
+};
+
 struct file_not_found : s::exception {
   explicit file_not_found(s::string m) : msg(s::move(m)) {}
   const char* what() const noexcept override { return msg.c_str(); }

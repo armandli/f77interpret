@@ -1,0 +1,24 @@
+      REAL R
+      DOUBLE PRECISION D
+      INTEGER I
+      R=0
+      PRINT *,R,-R
+      D=0
+      PRINT *,D,-D
+      R=1E-10
+      D=1D-10
+      DO 10 I=1,22
+      PRINT *,R,D,-R,-D
+      R=R*10
+      D=D*10
+ 10   CONTINUE
+      R=0.1
+      PRINT *,R,0.1D0,0.09999999,0.0999999999999999999D0,99999999.0
+      PRINT *,999999.9,9999999.,1.E8,1.E9,1D15,1D16,1D17,1D18
+      PRINT *,.99999999,1.2345678E-3,1D100,1D-100,1D300,-1D-300
+      PRINT *,3.4028235E38,1.17549435E-38,1.4E-45,5D-324
+      R=0
+      PRINT *,1/R,-1/R,R/R
+      D=0
+      PRINT *,1/D,-1/D,D/D
+      END

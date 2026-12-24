@@ -34,6 +34,11 @@ struct SourceMap {
   }
 };
 
+// Where 1-based physical line line came from; map may be nullptr.
+inline s::string line_text(const SourceMap* map, int line) {
+  return map != nullptr ? map->where(line - 1) : "line " + s::to_string(line);
+}
+
 } // namespace f77i
 
 #endif // F77INTERPRET_LEXER_SOURCE_MAP_H

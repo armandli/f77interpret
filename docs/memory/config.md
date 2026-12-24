@@ -24,3 +24,16 @@ or any authentication tokens.
 | Key | Value | Notes |
 |-----|-------|-------|
 | `-I`, `--include-path` | directory, repeatable | INCLUDE search after the main file's directory, in the given order (ADR-038); `Config::include_paths` |
+| `--debug-parser` | flag | print the AST; wins over the two below (`Config::debug_parser`) |
+| `--debug-bytecode` | flag, needs a file | print the bytecode without running it (`Config::debug_bytecode`) |
+| `--debug-trace` | flag, needs a file | value stack and instruction to stderr before each step (`Config::debug_trace`) |
+
+## Execution (ADR-047)
+
+| Key | Value | Notes |
+|-----|-------|-------|
+| Exit status | STOP code & 255, 0 without one | 1: syntax or compile error, no main program; 70: run-time error (`RUNTIME_ERROR_STATUS`) |
+| Static storage | 4294967295 bytes | `Compiler::MAX_STORAGE`, per program |
+| Output buffer | 65536 bytes | `ListOutput::BUFFER_SIZE`; each record is written at once on a terminal |
+| Output unit | 6 and `*` | other units: interp-formatted-io |
+| Compile option | `-ffp-contract=off` | two roundings for a*b+c |

@@ -338,8 +338,7 @@ protected:
   }
   // "line N" for the 1-based physical line N, or where an include put it
   s::string where(int line) const {
-    return mMap != nullptr ? mMap->where(line - 1)
-                           : "line " + s::to_string(line);
+    return line_text(mMap, line);
   }
   [[noreturn]] void error(const Token& t, s::string_view msg) const {
     throw syntax_error(where(t.lno + 1) + ": " + s::string(msg));
@@ -766,6 +765,7 @@ protected:
       error(t, s::string(stmt) + " statement cannot terminate a DO loop");
   }
   void add_statement(s::unique_ptr<ASTNode> node, const Token& start) {
+    node->line = start.lno + 1;
     current_body().stmts.push_back(node.get());
     node.release();
     end_do_loops(start);
@@ -794,6 +794,7 @@ protected:
   void parse_else_if();
   void parse_else();
   void parse_end_if();
+  void append_continue(CmpStmt& body, const Token& start);
   void parse_do();
   void parse_do_while();
   void open_loop(
