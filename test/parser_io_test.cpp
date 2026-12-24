@@ -995,12 +995,13 @@ TEST_F(ParserIoTest, PathologicalIoParsesFast) {
   for (int i = 0; i < 1000; ++i)
     list += "     +,X,X,X,X,X,X,X,X,X,X\n";
   list += "      END\n";
-  // implied DOs nested 1000 deep, read and written
+  // implied DOs nested 240 deep (Parser::MAX_NESTING is 256), read and
+  // written
   std::string nest;
-  for (int i = 0; i < 50; ++i)
+  for (int i = 0; i < 12; ++i)
     nest += "     +((((((((((((((((((((\n";
   nest += "     +A(I)\n";
-  for (int i = 0; i < 1000; ++i)
+  for (int i = 0; i < 240; ++i)
     nest += "     +,I=1,2)\n";
   std::string ido = "      DIMENSION A(2)\n      WRITE (6, *)\n" + nest +
                     "      READ (5, *)\n" + nest + "      END\n";

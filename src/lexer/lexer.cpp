@@ -1146,18 +1146,32 @@ void Lexer::split_statement(
     const Squeezed& st,
     s::string_view text) const
 {
-  if (first >= tokens.size()) return;
+  // the statement of a logical IF is split in turn, in a loop: IF (A)
+  // IF (B) ... may repeat many times
+  for (s::size_t at = first; at < tokens.size();)
+    at = split_keywords(tokens, at, st, text);
+}
+
+// Splits the keywords of the statement whose tokens start at first;
+// returns where the statement of a logical IF starts, to be split next, or
+// tokens.size().
+s::size_t Lexer::split_keywords(
+    s::vector<Token>& tokens,
+    s::size_t first,
+    const Squeezed& st,
+    s::string_view text) const
+{
   // DO label var: the label is digits only (DO10D1=1,2)
   if (is_do_loop(tokens, first)) {
     if (tokens[first].value.size() > 2)
       split(tokens, first, 2, TT::DO, st, text, true);
-    return;
+    return tokens.size();
   }
-  if (is_assignment(tokens, first)) return;
+  if (is_assignment(tokens, first)) return tokens.size();
   TT type = tokens[first].type;
   if (type == TT::IDENTIFIER) {
     auto [word, kw] = keyword_prefix(tokens[first].value, STATEMENT_KEYWORDS);
-    if (kw == TT::UNKNOWN) return;
+    if (kw == TT::UNKNOWN) return tokens.size();
     split(tokens, first, word.size(), kw, st, text, kw == TT::DO);
     type = kw;
   }
@@ -1179,10 +1193,10 @@ void Lexer::split_statement(
 
   } else if (type == TT::IF) {
     // the statement of a logical IF
-    if (next >= tokens.size() or tokens[next].type != TT::LPAREN) return;
+    if (next >= tokens.size() or tokens[next].type != TT::LPAREN)
+      return tokens.size();
     s::size_t stmt = matching_paren(tokens, next) + 1;
-    if (stmt < tokens.size() and tokens[stmt].type != TT::THEN)
-      split_statement(tokens, stmt, st, text);
+    if (stmt < tokens.size() and tokens[stmt].type != TT::THEN) return stmt;
 
   } else if (type == TT::ASSIGN) {
     // ASSIGN 10 TO I
@@ -1208,6 +1222,7 @@ void Lexer::split_statement(
     auto [word, kw] = keyword_prefix(tokens[next].value, END_KEYWORDS);
     if (kw != TT::UNKNOWN) split(tokens, next, word.size(), kw, st, text);
   }
+  return tokens.size();
 }
 
 // STOP 4HABCD: squeeze cannot take 4H as a Hollerith count, the statement

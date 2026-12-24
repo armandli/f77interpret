@@ -311,4 +311,37 @@ TEST_F(IncludeTest, InterfaceFragmentFromAHostProgram) {
   EXPECT_TRUE(has(r.ast, "Call { name=\"DOC\", rtype=INTEGER }")) << r.ast;
 }
 
+// INCLUDE files are spliced with a stack, not a recursion per nested file
+// (ADR-045): a chain of files, each including the next, crashed at about
+// 5000 files in an ASan build and 10000 in Debug; gfortran accepts 20000.
+TEST_F(IncludeTest, DeepIncludeChain) {
+  const int n = 6000;
+  for (int i = 0; i + 1 < n; ++i)
+    write("i" + std::to_string(i) + ".inc",
+          {"I" + std::to_string(i) + " = " + std::to_string(i),
+           "INCLUDE 'i" + std::to_string(i + 1) + ".inc'"});
+  auto end_chain = [&](const std::string& line) {
+    return write("i" + std::to_string(n - 1) + ".inc", {"K = 1", line});
+  };
+  fs::path main = write("main.f", {"PROGRAM P", "INCLUDE 'i0.inc'",
+                                   "J = 1", "END"});
+  std::string last = end_chain("K = 2").string();
+  SourceFile sf(main, mConfig);
+  const SourceMap& map = sf.source_map();
+  ASSERT_EQ(map.files.size(), n + 1u);
+  // INCLUDE lines are replaced: one line per file, two in the last
+  ASSERT_EQ(map.lines.size(), n + 4u);
+  EXPECT_EQ(map.where(n), last + " line 1");
+  // the main file's lines after the chain keep their numbers
+  EXPECT_EQ(map.where(n + 2), "line 3");
+  std::unique_ptr<TransUnit> tree = Parser(sf.tokens(), &map).parse();
+  EXPECT_EQ(dynamic_cast<const Prog*>(tree->units.at(0))->body.stmts.size(),
+            n + 2u);
+  // the recursion check still sees every file of the chain (each parse
+  // of the chain costs about 0.5 s of file system calls in Debug)
+  end_chain("INCLUDE 'i3000.inc'");
+  EXPECT_EQ(parse(main).error,
+            last + " line 2: file 'i3000.inc' is included recursively");
+}
+
 } // namespace f77i

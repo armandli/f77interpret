@@ -22,10 +22,14 @@
 
 namespace f77i {
 
-// An expression subtree together with its F77 result type.
+// An expression subtree together with its F77 result type. depth is how
+// deep walks over node recurse: one level per operand other than the left
+// one of a binary operation, since walks follow those chains in a loop
+// (fold_left_chain); the parser keeps it within MAX_NESTING (ADR-045).
 struct Expr {
   s::unique_ptr<ASTNode> node;
   FunType type;
+  int depth = 0;
 };
 
 // Implied-DO variables in scope while checking a DATA item, with their
@@ -51,6 +55,13 @@ struct DataRun {
 // there is no recovery. The returned tree holds string_views into the
 // token values, so the source buffer the tokens point into must outlive it.
 struct Parser {
+  // Levels of nested expressions (parentheses, arguments, subscripts,
+  // signs and exponents after an operator) and implied DOs the parser
+  // accepts: it recurses once per level, and so do the walks over the tree
+  // (Expr::depth). Deeper input is an error, not a stack overflow
+  // (ADR-045).
+  static constexpr int MAX_NESTING = 256;
+
   explicit Parser(const s::vector<Token>& tokens,
                   const SourceMap* map = nullptr);
   // the parser keeps a reference to the tokens: a temporary would dangle
@@ -227,6 +238,23 @@ protected:
     bool storage_changed = false;
   };
 
+  // One level of the parser's recursion into an expression or implied DO
+  // list; what names the construct in the error past MAX_NESTING levels
+  // below the statement's outermost one.
+  struct NestingGuard {
+    NestingGuard(Parser& parser, const Token& at, s::string_view what)
+      : parser(parser)
+    {
+      if (parser.mNesting > MAX_NESTING) parser.too_deep(at, what);
+      ++parser.mNesting;
+    }
+    ~NestingGuard() { --parser.mNesting; }
+    NestingGuard(const NestingGuard&) = delete;
+    NestingGuard& operator=(const NestingGuard&) = delete;
+
+    Parser& parser;
+  };
+
   const Token& tok(s::size_t i) const {
     return i < mTokens.size() ? mTokens[i] : mEof;
   }
@@ -287,6 +315,14 @@ protected:
     if (t.type == TT::NEWLINE) error(t, "unexpected end of statement");
     if (t.type == TT::END_OF_FILE) error(t, "unexpected end of file");
     error(t, "unexpected '" + s::string(t.value) + "'");
+  }
+  [[noreturn]] void too_deep(const Token& t, s::string_view what) const {
+    error(t, s::string(what) + " nested too deeply (limit " +
+          s::to_string(MAX_NESTING) + ")");
+  }
+  // walks over e recurse e.depth levels
+  void check_depth(const Expr& e, const Token& at) const {
+    if (e.depth > MAX_NESTING) too_deep(at, "expression");
   }
   [[noreturn]] void unsupported(const Token& t) const {
     error(t, "unsupported statement '" + s::string(t.value) + "'");
@@ -494,7 +530,22 @@ protected:
       const ASTNode* node,
       const Token& at,
       const ConstEnv& env = {}) const;
+  // a folded INTEGER value outside INTEGER*kind
+  [[noreturn]] void int_overflow(const Token& at, s::size_t kind) const {
+    error(at, "constant expression exceeds the range of INTEGER*" +
+          s::to_string(kind));
+  }
+  s::optional<long long> int_operation(
+      const BinaryOp& op,
+      s::optional<long long> l,
+      s::optional<long long> r,
+      const Token& at) const;
   s::optional<double> const_real(const ASTNode* node, const Token& at) const;
+  s::optional<double> real_operation(
+      const BinaryOp& op,
+      s::optional<double> l,
+      s::optional<double> r,
+      const Token& at) const;
   s::optional<long long> fold_intrinsic(
       const Call& call,
       const Token& at,
@@ -712,6 +763,7 @@ private:
   s::size_t mLengthAt = 0;
   Token mEof;
   int mLabel;             // label of the current statement
+  int mNesting = 0;       // NestingGuard levels open
   bool mInterface;        // parsing the bodies of an INTERFACE block
   // parsing an executable statement: names need a type under IMPLICIT
   // NONE (check_typed)

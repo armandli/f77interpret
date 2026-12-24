@@ -103,7 +103,7 @@ Expr make_binary(BOP op, Expr left, Expr right, FunType type) {
       op, left.node.get(), right.node.get(), type);
   left.node.release();
   right.node.release();
-  return Expr{s::move(node), type};
+  return Expr{s::move(node), type, s::max(left.depth, right.depth + 1)};
 }
 
 // gfortran names a Hollerith constant HOLLERITH, not CHARACTER*n
@@ -1778,13 +1778,21 @@ Expr Parser::parse_operand_after_op() {
   return make_unary(op, s::move(operand), type);
 }
 
-// ** is right associative.
+// ** is right associative. Every nested expression, also a parenthesized
+// one, an argument and a subscript, recurses through here.
 Expr Parser::parse_factor() {
+  const Token& start = peek();
+  NestingGuard guard(*this, start, "expression");
   Expr base = parse_primary();
-  if (not accept(TT::DSTAR)) return base;
+  if (not accept(TT::DSTAR)) {
+    check_depth(base, start);
+    return base;
+  }
   Expr exponent = parse_operand_after_op();
   FunType type = arith_type(base.type, exponent.type);
-  return make_binary(BOP::POW, s::move(base), s::move(exponent), type);
+  Expr power = make_binary(BOP::POW, s::move(base), s::move(exponent), type);
+  check_depth(power, start);
+  return power;
 }
 
 Expr Parser::parse_primary() {
@@ -1936,6 +1944,9 @@ Expr Parser::parse_name_ref() {
   }
   s::vector<Expr> args =
       parse_arg_list(false, intrinsic ? boz_arguments(name) : 0);
+  int depth = 0;
+  for (const Expr& arg : args)
+    depth = s::max(depth, arg.depth + 1);
   if (info.stmt_func) check_stmt_func_args(name_tok, args);
   type = call_type(name_tok, info, intrinsic, args);
   if (not intrinsic and not info.stmt_func)
@@ -1944,6 +1955,7 @@ Expr Parser::parse_name_ref() {
   return Expr{
     s::make_unique<Call>(name, release_all(s::move(args)), type),
     type,
+    depth,
   };
 }
 
@@ -2109,8 +2121,11 @@ FunType Parser::kind_result(
 Expr Parser::parse_array_element(s::string_view name, FunType type) {
   expect(TT::LPAREN, "'('");
   s::vector<s::unique_ptr<ASTNode>> indexes;
+  int depth = 0;
   do {
-    indexes.push_back(parse_expr().node);
+    Expr index = parse_expr();
+    depth = s::max(depth, index.depth + 1);
+    indexes.push_back(s::move(index.node));
   } while (accept(TT::COMMA));
   expect(TT::RPAREN, "')'");
   auto var = s::make_unique<Var>(name, type);
@@ -2118,7 +2133,7 @@ Expr Parser::parse_array_element(s::string_view name, FunType type) {
   auto node = s::make_unique<Indexing>(var.get(), list.get(), type);
   var.release();
   list.release();
-  return Expr{s::move(node), type};
+  return Expr{s::move(node), type, depth};
 }
 
 // target ( [first] : [last] ); the length is not known statically.
@@ -2131,8 +2146,10 @@ Expr Parser::parse_substring(Expr target) {
     error(open, "substring of a non-CHARACTER value");
   expect(TT::LPAREN, "'('");
   // gfortran: "Substring end index at (1) must be of type INTEGER"
+  int depth = target.depth + 1;
   auto index = [&](const char* which) {
     Expr e = parse_expr();
+    depth = s::max(depth, e.depth + 1);
     TY type = e.type.type;
     if (type != TY::INTEGER and type != TY::UNKNOWN)
       error(open, s::string("substring ") + which + " index must be "
@@ -2163,7 +2180,7 @@ Expr Parser::parse_substring(Expr target) {
   target.node.release();
   first.release();
   last.release();
-  return Expr{s::move(node), type};
+  return Expr{s::move(node), type, depth};
 }
 
 // ( [arg {, arg}] ) with arg an expression, or *label (an alternate return

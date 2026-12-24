@@ -335,4 +335,29 @@ TEST(ReplTest, EndStatementForms) {
                    "(the session ends with the input)\n");
 }
 
+// Deep input in a block (ADR-045): an expression nested past
+// Parser::MAX_NESTING levels is an error that discards its block; a deep
+// DO WHILE nest prints and the session frees it at the end.
+TEST(ReplTest, DeepNesting) {
+  const int max = Parser::MAX_NESTING;
+  std::string ok = "X = " + std::string(max, '(') + "1" +
+                   std::string(max, ')');
+  std::string deep = "Y = " + std::string(50000, '(') + "1" +
+                     std::string(50000, ')');
+  std::string loops;
+  for (int i = 0; i < 5000; ++i)
+    loops += "DO WHILE (.TRUE.)\n";
+  loops += "Z = 1\n";
+  for (int i = 0; i < 5000; ++i)
+    loops += "END DO\n";
+  ReplRun r = run(ok + "\n\n" + deep + "\n\n" + loops + "\nW = 2\n");
+  EXPECT_EQ(r.err, "error: line 3: expression nested too deeply (limit 256)\n");
+  EXPECT_TRUE(has(r.out, "Var { name=\"X\", type=REAL }")) << r.out;
+  EXPECT_FALSE(has(r.out, "Var { name=\"Y\", type=REAL }"));
+  // the block's DoWhile at depth 0, loop k's body at 3 k + 2
+  EXPECT_TRUE(has(r.out, "[15000] Assign\n"));
+  EXPECT_TRUE(has(r.out, "[15002] Var { name=\"Z\", type=REAL }\n"));
+  EXPECT_TRUE(has(r.out, "Var { name=\"W\", type=REAL }"));
+}
+
 } // namespace f77i

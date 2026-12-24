@@ -105,6 +105,11 @@ protected:
       s::size_t first,
       const Squeezed& st,
       s::string_view text) const;
+  s::size_t split_keywords(
+      s::vector<Token>& tokens,
+      s::size_t first,
+      const Squeezed& st,
+      s::string_view text) const;
   void split_type(
       s::vector<Token>& tokens,
       s::size_t first,

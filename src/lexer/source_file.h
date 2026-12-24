@@ -27,10 +27,8 @@ struct SourceFile : SourceBase {
 
 protected:
   void tokenize();
-  void splice(const s::filesystem::path& file, s::uint32_t index,
-              s::vector<s::filesystem::path>& open);
+  void splice();
   s::filesystem::path find_include(s::string_view name) const;
-  s::uint32_t file_index(const s::filesystem::path& file);
 
 private:
   s::filesystem::path mPath;

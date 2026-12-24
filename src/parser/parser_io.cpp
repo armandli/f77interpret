@@ -522,12 +522,18 @@ s::optional<s::string> Parser::const_chars(const ASTNode* node) const {
     }
     auto* cat = dynamic_cast<const BinaryOp*>(n);
     if (cat == nullptr or cat->op != BOP::CAT) return s::nullopt;
-    s::optional<s::string> left = self(cat->left);
-    if (not left) return s::nullopt;
-    s::optional<s::string> right = self(cat->right);
-    if (not right or left->size() + right->size() > MAX_CONST_CHARS)
-      return s::nullopt;
-    return *left + *right;
+    return fold_left_chain(
+        n, [](const BinaryOp& op) { return op.op == BOP::CAT; }, self,
+        [&](const BinaryOp& op, s::optional<s::string> left)
+            -> s::optional<s::string> {
+          // the chain's inner operations count as steps too
+          if (&op != cat and --steps < 0) return s::nullopt;
+          if (not left) return s::nullopt;
+          s::optional<s::string> right = self(op.right);
+          if (not right or left->size() + right->size() > MAX_CONST_CHARS)
+            return s::nullopt;
+          return *left + *right;
+        });
   };
   return fold(node);
 }

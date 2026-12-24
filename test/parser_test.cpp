@@ -1,7 +1,10 @@
+#include <cstddef>
+
 #include <filesystem>
 #include <initializer_list>
 #include <memory>
 #include <sstream>
+#include <streambuf>
 #include <string>
 #include <vector>
 
@@ -31,6 +34,51 @@ std::string target(TY type) {
   return type == TY::LOGICAL ? "LOGICAL"
        : type == TY::CHARACTER ? "CHARACTER*64" : "REAL";
 }
+
+// One fixed-form statement over as many continuation lines as it needs,
+// 60 characters of code each: line k (from 0) holds code[60 k, 60 k + 60).
+std::string continued(const std::string& code) {
+  std::string out;
+  for (std::size_t i = 0; i < code.size(); i += 60)
+    out += (i == 0 ? "      " : "     +") + code.substr(i, 60) + "\n";
+  return out;
+}
+
+std::string repeated(const std::string& text, int n) {
+  std::string out;
+  for (int i = 0; i < n; ++i)
+    out += text;
+  return out;
+}
+
+// Counts what is written to it, so that a large printout needs no memory.
+struct CountingBuf : std::streambuf {
+  std::size_t bytes = 0;
+  std::size_t lines = 0;
+  std::string last_line;  // the last line written, without its newline
+  std::string line;
+
+protected:
+  int_type overflow(int_type c) override {
+    if (c != traits_type::eof()) put(traits_type::to_char_type(c));
+    return c;
+  }
+  std::streamsize xsputn(const char* text, std::streamsize n) override {
+    for (std::streamsize i = 0; i < n; ++i)
+      put(text[i]);
+    return n;
+  }
+  void put(char c) {
+    ++bytes;
+    if (c != '\n') {
+      line += c;
+      return;
+    }
+    ++lines;
+    last_line = line;
+    line.clear();
+  }
+};
 
 } // namespace
 
@@ -1036,6 +1084,235 @@ TEST_F(ParserTest, DebugPrinterShowsTree) {
             std::string::npos);
   EXPECT_NE(text.find("Substring { rtype=CHARACTER*(*) }"),
             std::string::npos);
+}
+
+// ============================================================
+// Deep nesting (ADR-045): no input overflows the stack
+// ============================================================
+
+// The tree is freed with a worklist: 300000 nested DO WHILE loops (built
+// directly, parsing them would take seconds in a Debug build) and a sum of
+// 300000 terms overflowed the stack in the recursive destructors.
+TEST(AstTeardownTest, DeepTreesAreFreedWithoutRecursion) {
+  auto root = std::make_unique<TransUnit>();
+  auto* prog = new Prog("P", CmpStmt());
+  root->units.push_back(prog);
+  CmpStmt* body = &prog->body;
+  for (int i = 0; i < 300000; ++i) {
+    auto* loop = new DoWhile(new Lit(FunType(TY::LOGICAL), ".TRUE."),
+                             kInvalidLabel);
+    body->stmts.push_back(loop);
+    body = &loop->body;
+  }
+  ASTNode* sum = new Lit(FunType(TY::INTEGER), "1");
+  for (int i = 0; i < 300000; ++i)
+    sum = new BinaryOp(BOP::ADD, sum, new Lit(FunType(TY::INTEGER), "1"),
+                       FunType(TY::INTEGER));
+  body->stmts.push_back(new Assign(new Var("X", FunType(TY::INTEGER)), sum));
+  // an IF block nest, and a power tower nested to the right
+  auto* outer = new If(new Lit(FunType(TY::LOGICAL), ".TRUE."));
+  prog->body.stmts.push_back(outer);
+  CmpStmt* block = &outer->blocks[0];
+  for (int i = 0; i < 300000; ++i) {
+    auto* inner = new If(new Lit(FunType(TY::LOGICAL), ".TRUE."));
+    block->stmts.push_back(inner);
+    block = &inner->blocks[0];
+  }
+  ASTNode* tower = new Lit(FunType(TY::INTEGER), "1");
+  for (int i = 0; i < 300000; ++i)
+    tower = new BinaryOp(BOP::POW, new Lit(FunType(TY::INTEGER), "1"), tower,
+                         FunType(TY::INTEGER));
+  block->stmts.push_back(new Assign(new Var("X", FunType(TY::INTEGER)),
+                                    tower));
+  root.reset();
+  SUCCEED();
+}
+
+// The printer keeps its work on a stack, and lines deeper than 100 levels
+// are indented as at level 100 with their depth in brackets: 20000 nested
+// DO WHILE loops, or DO loops sharing a terminal, crashed after 30-60 s of
+// output that grew with the square of the depth.
+TEST_F(ParserTest, DeepStatementNestsPrintLinearly) {
+  const int n = 20000;
+  std::string text = "      LOGICAL L\n" +
+                     repeated("      DO WHILE (L)\n", n) + "      X = 1\n" +
+                     repeated("      END DO\n", n);
+  for (int i = 0; i < n; ++i)
+    text += "      DO 10 I" + std::to_string(i) + " = 1, 2\n";
+  text += "   10 CONTINUE\n      END\n";
+  mTree = parse(text);
+  CountingBuf buf;
+  std::ostream out(&buf);
+  ASTPrinter().print(out, mTree.get());
+  // TransUnit, Prog, CmpStmt [ ]; Decl; per DO WHILE: DoWhile,
+  // condition:, Var, body:, CmpStmt [ ]; the assignment's 5 lines; per DO:
+  // Do, variable:, Var, first:, Lit, last:, Lit, body:, CmpStmt [ ];
+  // Continue
+  EXPECT_EQ(buf.lines, 5u + 6u * n + 5u + 10u * n + 1u);
+  EXPECT_LT(buf.bytes, 300u * buf.lines);
+  EXPECT_EQ(buf.last_line, "    ]");
+  std::ostringstream shallow;
+  ASTPrinter().print(shallow, parse(source({
+    "DO WHILE (.TRUE.)", "DO WHILE (.TRUE.)", "END DO", "END DO", "END",
+  })).get());
+  EXPECT_EQ(shallow.str(),
+            "TransUnit\n"
+            "  Prog { name=\"\" }\n"
+            "    CmpStmt [\n"
+            "      DoWhile\n"
+            "        condition:\n"
+            "          Lit { type=LOGICAL, value=\".TRUE.\" }\n"
+            "        body:\n"
+            "          CmpStmt [\n"
+            "            DoWhile\n"
+            "              condition:\n"
+            "                Lit { type=LOGICAL, value=\".TRUE.\" }\n"
+            "              body:\n"
+            "                CmpStmt [\n"
+            "                ]\n"
+            "          ]\n"
+            "    ]\n");
+  // 34 nested loops: the first lines past depth 100
+  std::ostringstream deep;
+  ASTPrinter().print(deep, parse(repeated("      DO WHILE (.TRUE.)\n", 34) +
+                                 repeated("      END DO\n", 34) +
+                                 "      END\n").get());
+  std::string blanks(200, ' ');
+  EXPECT_NE(deep.str().find("\n" + blanks + "body:\n" + blanks +
+                            "[101] CmpStmt [\n" + blanks + "[102] DoWhile\n" +
+                            blanks + "[103] condition:\n"),
+            std::string::npos);
+}
+
+// Chains of binary operations nest to the left as deep as they are long;
+// the parser builds them in a loop, and folding, the checks, the printer
+// and the destructors follow them in a loop too.
+TEST_F(ParserTest, LongOperatorChains) {
+  const int n = 20000;
+  mTree = parse("      LOGICAL L\n" +
+                continued("PARAMETER (N = 1" + repeated("+1", n) + ")") +
+                continued("X = 1.0" + repeated("/1.0", n)) +
+                continued("L = .TRUE." + repeated(".AND..TRUE.", n / 10)) +
+                continued("WRITE (6, '(I5'" + repeated("//',I5'", n / 10) +
+                          "//')') 1") +
+                "      END\n");
+  const CmpStmt& stmts = body(*mTree);
+  EXPECT_EQ(dynamic_cast<const Param*>(stmts.stmts.at(1))->int_value,
+            n + 1);
+  const auto* write = dynamic_cast<const Write*>(stmts.stmts.back());
+  ASSERT_NE(write, nullptr);
+  ASSERT_NE(write->format, nullptr);
+  EXPECT_EQ(write->format->items.size(), n / 10 + 1u);
+  CountingBuf buf;
+  std::ostream out(&buf);
+  ASTPrinter().print(out, mTree.get());
+  EXPECT_GT(buf.lines, 5u * n);
+  EXPECT_EQ(error_of(continued("X = 1.0" + repeated("+1.0", n) + "/0.0") +
+                     "      END\n"),
+            "line 1: division by zero in a constant expression");
+  expect_linear_parse([](int m) {
+    return continued("PARAMETER (N = 1" + repeated("+1", m) + ")") +
+           "      END\n";
+  }, 5000);
+}
+
+// Parenthesized expressions, arguments, subscripts, signs and exponents
+// after an operator, and implied DO lists nest through the parser's
+// recursion: past Parser::MAX_NESTING levels inside a statement's
+// expression it reports an error; 5000 levels overflowed the stack.
+TEST_F(ParserTest, NestingPastTheLimitIsAnError) {
+  const int max = Parser::MAX_NESTING;
+  ASSERT_EQ(max, 256);
+  // "line L" for the token at index pos of the statement in line 2
+  auto line_of = [](std::size_t pos) {
+    return "line " + std::to_string(2 + pos / 60) + ": ";
+  };
+  auto parens = [](int k) {
+    return "X = " + repeated("(", k) + "1" + repeated(")", k);
+  };
+  EXPECT_EQ(error_of("      PROGRAM P\n" + continued(parens(max)) +
+                     "      END\n"), "");
+  // the 1 after the parentheses is level 258
+  EXPECT_EQ(error_of("      PROGRAM P\n" + continued(parens(max + 1)) +
+                     "      END\n"),
+            line_of(4 + max + 1) + "expression nested too deeply (limit 256)");
+  EXPECT_EQ(error_of("      PROGRAM P\n" + continued(parens(50000)) +
+                     "      END\n"),
+            line_of(4 + max + 1) + "expression nested too deeply (limit 256)");
+  // nested references fold through every level
+  auto calls = [](int k) {
+    return "PARAMETER (N = " + repeated("IABS(", k) + "7" +
+           repeated(")", k) + ")";
+  };
+  mTree = parse("      PROGRAM P\n" + continued(calls(max)) + "      END\n");
+  EXPECT_EQ(dynamic_cast<const Param*>(body(*mTree).stmts.at(0))->int_value,
+            7);
+  EXPECT_EQ(error_of("      PROGRAM P\n" + continued(calls(max + 1)) +
+                     "      END\n"),
+            line_of(15 + 5 * (max + 1)) +
+            "expression nested too deeply (limit 256)");
+  // array elements, a power tower, signs after operators
+  EXPECT_EQ(error_of("      PROGRAM P\n      DIMENSION A(2)\n" +
+                     continued("X = " + repeated("A(", 300) + "1" +
+                               repeated(")", 300)) + "      END\n"),
+            "line " + std::to_string(3 + (4 + 2 * 257) / 60) +
+            ": expression nested too deeply (limit 256)");
+  EXPECT_NE(error_of("      PROGRAM P\n" +
+                     continued("X = 2" + repeated("**2", 50000)) +
+                     "      END\n").find("expression nested too deeply"),
+            std::string::npos);
+  EXPECT_NE(error_of("      PROGRAM P\n" +
+                     continued("X = 1" + repeated("*(-1", 50000) +
+                               repeated(")", 50000)) +
+                     "      END\n").find("expression nested too deeply"),
+            std::string::npos);
+  // an implied DO list counts as a level, its items' expressions too
+  auto implied = [](int k) {
+    std::string items = repeated("(", k) + "A(I)";
+    for (int i = 0; i < k; ++i)
+      items += ",I=1,2)";
+    return "WRITE (6, *) " + items;
+  };
+  std::string decl = "      PROGRAM P\n      DIMENSION A(2)\n";
+  // the subscript I of the item is a level too
+  EXPECT_EQ(error_of(decl + continued(implied(max - 1)) + "      END\n"),
+            "");
+  EXPECT_EQ(error_of(decl + continued(implied(max + 1)) + "      END\n"),
+            "line " + std::to_string(3 + (13 + max + 1) / 60) +
+            ": expression nested too deeply (limit 256)");
+  EXPECT_EQ(error_of(decl + continued(implied(max + 2)) + "      END\n"),
+            "line " + std::to_string(3 + (13 + max + 1) / 60) +
+            ": implied DO list nested too deeply (limit 256)");
+  EXPECT_NE(error_of(decl + continued(implied(50000)) + "      END\n")
+                .find("implied DO list nested too deeply (limit 256)"),
+            std::string::npos);
+  EXPECT_NE(error_of(decl + continued("DATA " + repeated("(", 300) +
+                                      "A(I0)" + repeated(",I0=1,2)", 300) +
+                                      " /2*1.0/") + "      END\n")
+                .find("implied DO list nested too deeply (limit 256)"),
+            std::string::npos);
+}
+
+// A logical IF chained 50000 times was split by a recursion per IF in the
+// lexer; CHARACTER PARAMETERs naming each other were folded by one per
+// link at their first use, now when each is defined.
+TEST_F(ParserTest, LongChainsOfStatementsParts) {
+  EXPECT_EQ(error_of("      LOGICAL L\n" +
+                     continued(repeated("IF(L)", 50000) + "X=1") +
+                     "      END\n"),
+            "line 2: logical IF statement not allowed in a logical IF");
+  const int n = 50000;
+  std::string text = "      CHARACTER*4 P0\n      PARAMETER (P0 = '(I5)')\n";
+  for (int i = 1; i < n; ++i)
+    text += "      CHARACTER*4 P" + std::to_string(i) + "\n"
+            "      PARAMETER (P" + std::to_string(i) + " = P" +
+            std::to_string(i - 1) + ")\n";
+  text += "      WRITE (6, P" + std::to_string(n - 1) + ") 1\n      END\n";
+  mTree = parse(text);
+  const auto* write = dynamic_cast<const Write*>(body(*mTree).stmts.back());
+  ASSERT_NE(write, nullptr);
+  ASSERT_NE(write->format, nullptr);
+  EXPECT_EQ(write->format->text, "(I5)");
 }
 
 // ============================================================

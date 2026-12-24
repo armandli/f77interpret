@@ -49,28 +49,33 @@ bool constant_convertible(TY from, TY to) {
   return true;
 }
 
-// Names of the variables an array bound uses.
+// The operands of an expression node, in source order: walks over a
+// long sum, a deep tree, take them from a stack rather than recursing.
+s::vector<const ASTNode*> operands(const ASTNode* node) {
+  if (auto* u = dynamic_cast<const UnaryOp*>(node)) return {u->expr};
+  if (auto* b = dynamic_cast<const BinaryOp*>(node))
+    return {b->left, b->right};
+  if (auto* c = dynamic_cast<const Call*>(node))
+    return {c->arguments.begin(), c->arguments.end()};
+  if (auto* i = dynamic_cast<const Indexing*>(node))
+    return {i->indexes->indexes.begin(), i->indexes->indexes.end()};
+  return {};
+}
+
+// Names of the variables an array bound uses, in source order.
 s::vector<s::string_view> bound_vars(const ASTNode* node) {
   s::vector<s::string_view> names;
-  if (auto* v = dynamic_cast<const Var*>(node)) {
-    names.push_back(v->name);
-  } else if (auto* u = dynamic_cast<const UnaryOp*>(node)) {
-    names = bound_vars(u->expr);
-  } else if (auto* b = dynamic_cast<const BinaryOp*>(node)) {
-    names = bound_vars(b->left);
-    s::vector<s::string_view> right = bound_vars(b->right);
-    names.insert(names.end(), right.begin(), right.end());
-  } else if (auto* c = dynamic_cast<const Call*>(node)) {
-    for (const ASTNode* arg : c->arguments) {
-      s::vector<s::string_view> more = bound_vars(arg);
-      names.insert(names.end(), more.begin(), more.end());
+  s::vector<const ASTNode*> todo{node};
+  while (not todo.empty()) {
+    const ASTNode* n = todo.back();
+    todo.pop_back();
+    if (auto* v = dynamic_cast<const Var*>(n)) {
+      names.push_back(v->name);
+    } else if (auto* i = dynamic_cast<const Indexing*>(n)) {
+      names.push_back(i->variable->name);
     }
-  } else if (auto* i = dynamic_cast<const Indexing*>(node)) {
-    names.push_back(i->variable->name);
-    for (const ASTNode* index : i->indexes->indexes) {
-      s::vector<s::string_view> more = bound_vars(index);
-      names.insert(names.end(), more.begin(), more.end());
-    }
+    s::vector<const ASTNode*> next = operands(n);
+    todo.insert(todo.end(), next.rbegin(), next.rend());
   }
   return names;
 }
@@ -78,20 +83,13 @@ s::vector<s::string_view> bound_vars(const ASTNode* node) {
 // Function references in an expression, outermost first.
 s::vector<const Call*> calls_of(const ASTNode* node) {
   s::vector<const Call*> calls;
-  auto add = [&](const ASTNode* sub) {
-    s::vector<const Call*> more = calls_of(sub);
-    calls.insert(calls.end(), more.begin(), more.end());
-  };
-  if (auto* u = dynamic_cast<const UnaryOp*>(node)) {
-    add(u->expr);
-  } else if (auto* b = dynamic_cast<const BinaryOp*>(node)) {
-    add(b->left);
-    add(b->right);
-  } else if (auto* c = dynamic_cast<const Call*>(node)) {
-    calls.push_back(c);
-    for (const ASTNode* arg : c->arguments) add(arg);
-  } else if (auto* i = dynamic_cast<const Indexing*>(node)) {
-    for (const ASTNode* index : i->indexes->indexes) add(index);
+  s::vector<const ASTNode*> todo{node};
+  while (not todo.empty()) {
+    const ASTNode* n = todo.back();
+    todo.pop_back();
+    if (auto* c = dynamic_cast<const Call*>(n)) calls.push_back(c);
+    s::vector<const ASTNode*> next = operands(n);
+    todo.insert(todo.end(), next.rbegin(), next.rend());
   }
   return calls;
 }
@@ -693,6 +691,9 @@ void Parser::parse_parameter(CmpStmt& body) {
     sym.param = node.get();
     sym.type = type;
     sym.typed = true;
+    // folded now, when the PARAMETERs it names are folded already: at its
+    // first use, a chain of 50000 PARAMETERs would recurse once per link
+    if (type.type == TY::CHARACTER) param_chars(*node);
     append(body.stmts, s::move(node));
     label = kInvalidLabel;
   } while (accept(TT::COMMA));
@@ -928,6 +929,7 @@ s::unique_ptr<ASTNode> Parser::parse_implied_do(
     bool io)
 {
   const Token& open = peek();
+  NestingGuard guard(*this, open, "implied DO list");
   expect(TT::LPAREN, "'('");
   s::vector<s::unique_ptr<ASTNode>> items;
   while (not (is_name(peek().type) and tok(mPos + 1).type == TT::EQUALS)) {

@@ -195,7 +195,7 @@ inline s::vector<ASTNode*> release_all(s::vector<Expr> exprs) {
 inline Expr make_unary(UOP op, Expr operand, FunType type) {
   auto node = s::make_unique<UnaryOp>(op, operand.node.get(), type);
   operand.node.release();
-  return Expr{s::move(node), type};
+  return Expr{s::move(node), type, operand.depth + 1};
 }
 
 inline Expr make_var(s::string_view name, FunType type) {
@@ -204,6 +204,37 @@ inline Expr make_var(s::string_view name, FunType type) {
 
 inline s::string quoted(s::string_view name) {
   return "'" + s::string(name) + "'";
+}
+
+// Folds node, a chain of binary operations, in a loop: a long sum is a
+// tree as deep as it is long, too deep to recurse along (ADR-045).
+// follow(op) tells whether the chain goes on through op; the operand where
+// it ends, the left operand of its innermost operation, is folded by leaf,
+// then each operation from the innermost out by step(op, the value of its
+// left operand), which folds the right operand itself. A single operation
+// allocates nothing.
+template <typename Follow, typename Leaf, typename Step>
+auto fold_left_chain(
+    const ASTNode* node,
+    Follow follow,
+    Leaf leaf,
+    Step step)
+{
+  auto link = [&](const ASTNode* n) {
+    auto* op = dynamic_cast<const BinaryOp*>(n);
+    return op != nullptr and follow(*op) ? op : nullptr;
+  };
+  const BinaryOp* outer = link(node);
+  if (outer == nullptr) return leaf(node);
+  const BinaryOp* below = link(outer->left);
+  if (below == nullptr) return step(*outer, leaf(outer->left));
+  s::vector<const BinaryOp*> chain{outer};
+  for (; below != nullptr; below = link(below->left))
+    chain.push_back(below);
+  auto value = leaf(chain.back()->left);
+  for (s::size_t i = chain.size(); i-- > 0;)
+    value = step(*chain[i], s::move(value));
+  return value;
 }
 
 // Subscript and substring expressions of a DATA or EQUIVALENCE item.

@@ -45,6 +45,13 @@ Executing a program is not implemented yet: a file given without
 `--debug-parser` is parsed, syntax errors are reported, and the run ends with
 exit code 1. The REPL starts only when no file is given.
 
+Expressions and implied DO lists may nest 256 levels deep (parentheses,
+arguments, subscripts); deeper input is reported as `expression nested too
+deeply (limit 256)`. Statement blocks and operator chains (a sum of any
+number of terms) have no limit. In the `--debug-parser` output, lines
+nested deeper than 100 levels keep the indentation of level 100 and start
+with their depth, as in `[150] DoWhile`.
+
 An `INCLUDE 'name'` line is replaced by the lines of the named file, looked
 up in the main file's directory and then in each `-I` (`--include-path`)
 directory in order, as gfortran does. Errors in included lines name the

@@ -188,9 +188,13 @@ const ASTNode* Parser::non_constant(
   }
   if (auto* u = dynamic_cast<const UnaryOp*>(node))
     return non_constant(u->expr, env);
-  if (auto* b = dynamic_cast<const BinaryOp*>(node)) {
-    if (const ASTNode* bad = non_constant(b->left, env)) return bad;
-    return non_constant(b->right, env);
+  if (dynamic_cast<const BinaryOp*>(node) != nullptr) {
+    return fold_left_chain(
+        node, [](const BinaryOp&) { return true; },
+        [&](const ASTNode* n) { return non_constant(n, env); },
+        [&](const BinaryOp& b, const ASTNode* bad) {
+          return bad != nullptr ? bad : non_constant(b.right, env);
+        });
   }
   if (auto* c = dynamic_cast<const Call*>(node)) {
     if (not intrinsic_of(c->name, resolve(c->name))) return node;
@@ -231,10 +235,6 @@ s::optional<long long> Parser::const_int(
     const Token& at,
     const ConstEnv& env) const
 {
-  auto overflow = [&](s::size_t kind) {
-    error(at, "constant expression exceeds the range of INTEGER*" +
-          s::to_string(kind));
-  };
   // Var first: DATA subscripts evaluated trip by trip are mostly implied-DO
   // variables, and a failed dynamic_cast costs a type name comparison
   // a PARAMETER's value was folded once, when it was defined
@@ -256,7 +256,7 @@ s::optional<long long> Parser::const_int(
       return static_cast<s::int32_t>(
           static_cast<s::uint32_t>(boz_bits(lit->value)));
     s::size_t n = leading_number(lit->value);
-    if (n > INT32_MAX) overflow(default_size(TY::INTEGER));
+    if (n > INT32_MAX) int_overflow(at, default_size(TY::INTEGER));
     return static_cast<long long>(n);
   }
   // a REAL, DOUBLE, ... operation is not folded here: without the check
@@ -277,8 +277,23 @@ s::optional<long long> Parser::const_int(
   }
   auto* b = dynamic_cast<const BinaryOp*>(node);
   if (b == nullptr or not integer_or_unknown(b->rtype)) return s::nullopt;
-  s::optional<long long> l = const_int(b->left, at, env);
-  s::optional<long long> r = const_int(b->right, at, env);
+  return fold_left_chain(
+      node, [](const BinaryOp& op) { return integer_or_unknown(op.rtype); },
+      [&](const ASTNode* n) { return const_int(n, at, env); },
+      [&](const BinaryOp& op, s::optional<long long> l) {
+        s::optional<long long> r = const_int(op.right, at, env);
+        return int_operation(op, l, r, at);
+      });
+}
+
+// op applied to the values l and r of its operands, nullopt when either is
+// not known.
+s::optional<long long> Parser::int_operation(
+    const BinaryOp& op,
+    s::optional<long long> l,
+    s::optional<long long> r,
+    const Token& at) const
+{
   if (not l or not r) return s::nullopt;
   // + - * / wrap around in the operation's kind, as in gfortran
   // -std=legacy (PARAMETER (I = 2147483647 + 1) is -2147483648) and at run
@@ -286,23 +301,23 @@ s::optional<long long> Parser::const_int(
   // the wrapped value
   long long out = 0;
   bool overflowed = false;
-  switch (b->op) {
+  switch (op.op) {
   case BOP::ADD:
     __builtin_add_overflow(*l, *r, &out);
-    return wrapped(out, b->rtype);
+    return wrapped(out, op.rtype);
 
   case BOP::SUB:
     __builtin_sub_overflow(*l, *r, &out);
-    return wrapped(out, b->rtype);
+    return wrapped(out, op.rtype);
 
   case BOP::MUL:
     __builtin_mul_overflow(*l, *r, &out);
-    return wrapped(out, b->rtype);
+    return wrapped(out, op.rtype);
 
   case BOP::DIV:
     if (*r == 0) error(at, "division by zero in a constant expression");
     out = *l == INT64_MIN and *r == -1 ? INT64_MIN : *l / *r;
-    return wrapped(out, b->rtype);
+    return wrapped(out, op.rtype);
 
   // gfortran: "Result of exponentiation exceeds the range of INTEGER(4)"
   case BOP::POW:
@@ -323,8 +338,8 @@ s::optional<long long> Parser::const_int(
   break; default:
     return s::nullopt;
   }
-  if (overflowed or not fits_integer_kind(out, integer_kind(b->rtype)))
-    overflow(integer_kind(b->rtype));
+  if (overflowed or not fits_integer_kind(out, integer_kind(op.rtype)))
+    int_overflow(at, integer_kind(op.rtype));
   return out;
 }
 
@@ -422,13 +437,29 @@ s::optional<double> Parser::const_real(
     if (not n) return s::nullopt;
     return static_cast<double>(*n);
   }
-  if (b->rtype.type != TY::REAL and b->rtype.type != TY::DOUBLE)
-    return s::nullopt;
-  s::optional<double> l = const_real(b->left, at);
-  s::optional<double> r = const_real(b->right, at);
+  auto real = [](const BinaryOp& op) {
+    return op.rtype.type == TY::REAL or op.rtype.type == TY::DOUBLE;
+  };
+  if (not real(*b)) return s::nullopt;
+  return fold_left_chain(
+      node, real, [&](const ASTNode* n) { return const_real(n, at); },
+      [&](const BinaryOp& op, s::optional<double> l) {
+        s::optional<double> r = const_real(op.right, at);
+        return real_operation(op, l, r, at);
+      });
+}
+
+// op applied to the values l and r of its operands, nullopt when either is
+// not known or a negative base has a REAL exponent.
+s::optional<double> Parser::real_operation(
+    const BinaryOp& op,
+    s::optional<double> l,
+    s::optional<double> r,
+    const Token& at) const
+{
   if (not l or not r) return s::nullopt;
   double out = 0;
-  switch (b->op) {
+  switch (op.op) {
   case BOP::ADD:
     out = *l + *r;
 
@@ -448,14 +479,14 @@ s::optional<double> Parser::const_real(
   break; case BOP::POW:
     if (*l == 0 and *r < 0)
       error(at, "division by zero in a constant expression");
-    if (*l < 0 and node_type(b->right).type != TY::INTEGER)
+    if (*l < 0 and node_type(op.right).type != TY::INTEGER)
       return s::nullopt;
     out = s::pow(*l, *r);
 
   break; default:
     return s::nullopt;
   }
-  if (b->rtype.type == TY::REAL and b->rtype.size == 4) return to_float(out);
+  if (op.rtype.type == TY::REAL and op.rtype.size == 4) return to_float(out);
   return out;
 }
 
@@ -464,14 +495,22 @@ s::optional<double> Parser::const_real(
 void Parser::check_const_division(const ASTNode* node, const Token& at) const {
   if (auto* u = dynamic_cast<const UnaryOp*>(node)) {
     check_const_division(u->expr, at);
-  } else if (auto* b = dynamic_cast<const BinaryOp*>(node)) {
-    check_const_division(b->left, at);
-    check_const_division(b->right, at);
-    s::optional<double> divisor =
-        b->op == BOP::DIV ? const_real(b->right, at) : s::nullopt;
-    if ((divisor and *divisor == 0) or
-        (b->op == BOP::DIV and zero_complex(b->right, at)))
-      error(at, "division by zero in a constant expression");
+  } else if (dynamic_cast<const BinaryOp*>(node) != nullptr) {
+    fold_left_chain(
+        node, [](const BinaryOp&) { return true; },
+        [&](const ASTNode* n) {
+          check_const_division(n, at);
+          return true;
+        },
+        [&](const BinaryOp& b, bool) {
+          check_const_division(b.right, at);
+          s::optional<double> divisor =
+              b.op == BOP::DIV ? const_real(b.right, at) : s::nullopt;
+          if ((divisor and *divisor == 0) or
+              (b.op == BOP::DIV and zero_complex(b.right, at)))
+            error(at, "division by zero in a constant expression");
+          return true;
+        });
   } else if (auto* c = dynamic_cast<const Call*>(node)) {
     for (const ASTNode* arg : c->arguments)
       check_const_division(arg, at);
@@ -522,20 +561,24 @@ bool Parser::scan_division(const ASTNode* node, const Token& at) const {
   }
   if (auto* u = dynamic_cast<const UnaryOp*>(node))
     return scan_division(u->expr, at);
-  if (auto* b = dynamic_cast<const BinaryOp*>(node)) {
-    bool left = scan_division(b->left, at);
-    bool right = scan_division(b->right, at);
-    if (not left or not right) return false;
-    if (b->op == BOP::DIV) {
-      s::optional<double> divisor = const_real(b->right, at);
-      if ((divisor and *divisor == 0) or zero_complex(b->right, at))
-        error(at, "division by zero in a constant expression");
-    } else if (b->op == BOP::POW) {
-      // 0**(-1), 0.0**(-1)
-      if (b->rtype.type == TY::INTEGER) const_int(node, at);
-      else const_real(node, at);
-    }
-    return true;
+  if (dynamic_cast<const BinaryOp*>(node) != nullptr) {
+    return fold_left_chain(
+        node, [](const BinaryOp&) { return true; },
+        [&](const ASTNode* n) { return scan_division(n, at); },
+        [&](const BinaryOp& b, bool left) {
+          bool right = scan_division(b.right, at);
+          if (not left or not right) return false;
+          if (b.op == BOP::DIV) {
+            s::optional<double> divisor = const_real(b.right, at);
+            if ((divisor and *divisor == 0) or zero_complex(b.right, at))
+              error(at, "division by zero in a constant expression");
+          } else if (b.op == BOP::POW) {
+            // 0**(-1), 0.0**(-1)
+            if (b.rtype.type == TY::INTEGER) const_int(&b, at);
+            else const_real(&b, at);
+          }
+          return true;
+        });
   }
   if (auto* c = dynamic_cast<const Call*>(node)) {
     bool constant = intrinsic_of(c->name, resolve(c->name)).has_value();
@@ -628,22 +671,18 @@ s::optional<long long> Parser::fold_intrinsic(
       return sign_extended(
           boz_bits(static_cast<const Lit*>(args[0])->value), kind);
     }
-    auto overflow = [&]() {
-      error(at, "constant expression exceeds the range of INTEGER*" +
-            s::to_string(kind));
-    };
     // one of the two folds, by the argument's type: trying both would
     // double the work at every nesting level
     if (integer_or_unknown(node_type(args[0]))) {
       s::optional<long long> n = const_int(args[0], at, env);
-      if (n and not fits_integer_kind(*n, kind)) overflow();
+      if (n and not fits_integer_kind(*n, kind)) int_overflow(at, kind);
       return n;
     }
     s::optional<double> r = const_real(args[0], at);
     if (not r) return s::nullopt;
     s::optional<long long> v =
         truncated(name.ends_with("NINT") ? s::round(*r) : *r, kind);
-    if (not v) overflow();
+    if (not v) int_overflow(at, kind);
     return v;
   }
   s::vector<long long> values;
@@ -663,8 +702,7 @@ s::optional<long long> Parser::fold_intrinsic(
   s::size_t kind = integer_kind(call.rtype);
   auto fitting = [&](long long v) {
     if (not fits_integer_kind(v, kind))
-      error(at, "constant expression exceeds the range of INTEGER*" +
-            s::to_string(kind));
+      int_overflow(at, kind);
     return v;
   };
   long long minus_a = 0;

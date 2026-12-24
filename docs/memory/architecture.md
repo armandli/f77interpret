@@ -94,6 +94,7 @@ classDiagram
             #flush(tokens vector~Token~, st Squeezed) void
             #scan(tokens vector~Token~, st Squeezed, text string_view, from size_t, int_only bool) void
             #split_statement(tokens vector~Token~, first size_t, st Squeezed, text string_view) void
+            #split_keywords(tokens vector~Token~, first size_t, st Squeezed, text string_view) size_t
             #split_type(tokens vector~Token~, first size_t, st Squeezed, text string_view) void
             #split(tokens vector~Token~, at size_t, length size_t, type TT, st Squeezed, text string_view, int_only bool) void
             #rescan(tokens vector~Token~, at size_t, st Squeezed, text string_view) void
@@ -143,7 +144,7 @@ classDiagram
             +content() string
             +source_map() const SourceMap&
             -tokenize()
-            -splice(file path, index uint32_t, open vector~path~) void
+            -splice() void
             -find_include(name string) path
         }
         class TY {
@@ -168,12 +169,17 @@ classDiagram
             +ASTNode()
             +ASTNode(label int)
             +~ASTNode() virtual
+            +take_children(out vector~ASTNode*~) void virtual
+            #delete_children() void
+            #take(out vector~ASTNode*~, child T*)$ void
+            #take_all(out vector~ASTNode*~, list vector~ASTNode*~)$ void
         }
         class CmpStmt {
             +vector~ASTNode*~ stmts
             +CmpStmt()
             +CmpStmt(other CmpStmt)
             +~CmpStmt() override
+            +take_children(out vector~ASTNode*~) void
         }
         class Sub {
             +string_view name
@@ -585,6 +591,7 @@ classDiagram
         class Expr {
             +unique_ptr~ASTNode~ node
             +FunType type
+            +int depth
         }
         class NameInfo {
             +FunType type
@@ -770,8 +777,15 @@ classDiagram
             +sign_extended(bits unsigned long long, size size_t) long long
             +boz_arguments(name string_view) size_t
             +node_type(node ASTNode*) FunType
+            +fold_left_chain(node ASTNode*, follow Follow, leaf Leaf, step Step) auto
+        }
+        class NestingGuard {
+            +Parser& parser
+            +NestingGuard(parser Parser, at Token, what string_view)
+            +~NestingGuard()
         }
         class Parser {
+            +MAX_NESTING$ int
             -vector~Token~& mTokens
             -const SourceMap* mMap
             -SymbolTable* mSymbols
@@ -793,6 +807,7 @@ classDiagram
             -long long mDataBudget
             -size_t mLengthAt
             -int mLabel
+            -int mNesting
             -bool mInterface
             -bool mExecStmt
             -bool mDirectArg
@@ -904,7 +919,9 @@ classDiagram
             #non_constant(node ASTNode*, env ConstEnv) ASTNode*
             #non_constant_reason(node ASTNode*) string
             #const_int(node ASTNode*, at Token, env ConstEnv) optional~long long~
+            #int_operation(op BinaryOp, l optional~long long~, r optional~long long~, at Token) optional~long long~
             #const_real(node ASTNode*, at Token) optional~double~
+            #real_operation(op BinaryOp, l optional~double~, r optional~double~, at Token) optional~double~
             #fold_intrinsic(call Call, at Token, env ConstEnv) optional~long long~
             #array_size(sym Symbol, at Token) optional~long long~
             #check_data_item(item ASTNode*, active ConstEnv, at Token) void
@@ -987,6 +1004,24 @@ classDiagram
         class ASTPrinter {
             +print(out ostream, root ASTNode*) ostream
             +print(out ostream, stmt CmpStmt) ostream
+            #run(out ostream, first Task) ostream
+            #indent(out ostream, depth int) ostream
+            #print_node(out ostream, node ASTNode*, depth int) Tasks
+            #print_cmpstmt(out ostream, stmt CmpStmt, depth int) Tasks
+            #node_task(node ASTNode*, depth int)$ Task
+            #block_task(block CmpStmt, depth int)$ Task
+            #line_task(text string, depth int)$ Task
+        }
+        class Task {
+            +string text
+            +const ASTNode* node
+            +const CmpStmt* block
+            +int depth
+            +PK kind
+        }
+        class PK {
+            <<enumeration>>
+            NODE BLOCK LINE
         }
         class TokenDebugPrinter {
             +print(token Token) void
@@ -1034,6 +1069,9 @@ classDiagram
     Parser --> UnitState : owns
     Parser --> typing_h : types expressions and intrinsics
     Parser --> parser_util_h : uses
+    Parser --> NestingGuard : one per nesting level (MAX_NESTING)
+    ASTPrinter --> Task : stack of tasks
+    Task --> PK : kind
     UnitState --> Deferred : queues END checks
     UnitState --> Construct : open IF and DO stack
     UnitState --> PendingEntry : ENTRY checks at END
