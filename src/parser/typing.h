@@ -79,6 +79,9 @@ s::optional<s::reference_wrapper<const IntrinsicInfo>> find_intrinsic(
 // names, binary search): not typed here, but it needs no type under
 // IMPLICIT NONE.
 bool is_gnu_intrinsic(s::string_view name);
+// Position of the KIND argument of a function of that list, 0 for none:
+// SCAN(STRING, SET, BACK, KIND) has 3.
+s::uint8_t gnu_kind_index(s::string_view name);
 // A subroutine gfortran knows (EXIT, FLUSH, GETARG, ETIME, SLEEP, ...; 74
 // names probed with CALL, binary search).
 bool is_gnu_intrinsic_subroutine(s::string_view name);

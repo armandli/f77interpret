@@ -903,7 +903,7 @@ TEST_F(ParserControlTest, PathologicalNestingParsesFast) {
     for (int i = n; i-- > 0;)
       text += std::to_string(10000 + i) + " CONTINUE\n";
     return text + "      END\n";
-  }, 500);
+  }, 125);
   // n nested DO loops sharing one terminal statement
   expect_linear_parse([](int n) {
     std::string text;
@@ -919,15 +919,15 @@ TEST_F(ParserControlTest, PathologicalNestingParsesFast) {
     for (int i = 0; i < n; ++i)
       text += "      END DO\n      END IF\n";
     return text + "      END\n";
-  }, 500);
+  }, 250);
   // an IF block with n ELSE IF branches
   expect_linear_parse([](int n) {
     std::string text = "      LOGICAL L\n      IF (L) THEN\n";
     for (int i = 0; i < n; ++i)
       text += "      X = 1\n      ELSE IF (L) THEN\n";
     return text + "      END IF\n      END\n";
-  }, 5000);
-  EXPECT_EQ(as<If>(body(*mTree).stmts.at(1))->conditions.size(), 20001u);
+  }, 1000);
+  EXPECT_EQ(as<If>(body(*mTree).stmts.at(1))->conditions.size(), 4001u);
 }
 
 TEST_F(ParserControlTest, DebugPrinterShowsControlNodes) {

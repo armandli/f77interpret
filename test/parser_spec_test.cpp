@@ -339,8 +339,8 @@ TEST_F(ParserSpecTest, AssumedLengthExternalFunction) {
      "line 3: function 'F' is declared CHARACTER*(*) and "
      "cannot be referenced since it is not a dummy argument"},
     {{"SUBROUTINE S(N)", "CHARACTER*(*) F", "PRINT *, F(N)"},
-     "line 3: function 'F' is declared CHARACTER*(*) and "
-     "cannot be referenced since it is not a dummy argument"},
+     "line 2: 'F' of length (*) must be a dummy argument, PARAMETER or a "
+     "function result"},
     {{"CHARACTER*(*) F", "EXTERNAL F", "CHARACTER*4 C", "C = F(1) // 'X'"},
      "line 4: function 'F' is declared CHARACTER*(*) and "
      "cannot be referenced since it is not a dummy argument"},
@@ -834,39 +834,36 @@ TEST_F(ParserSpecTest, DataSubscriptsAndBounds) {
 // Nested implied DOs cost a bounded number of evaluation steps; past the
 // budget the checks are left to the interpreter (gfortran takes 0.01 s).
 TEST_F(ParserSpecTest, DeeplyNestedDataParsesFast) {
-  auto start = std::chrono::steady_clock::now();
-  EXPECT_EQ(error_of(
-      "      REAL A(10)\n"
-      "      DATA ((((A(1),I=1,J),J=1,K),K=1,L),L=1,400) /1.0/\n"
-      "      DATA ((((((((((((((A(1),I0=1,2),I1=1,2),I2=1,2),I3=1,2),I4=1\n"
-      "     &,2),I5=1,2),I6=1,2),I7=1,2),I8=1,2),I9=1,2),I10=1,2),I11=1,2\n"
-      "     &),I12=1,2),I13=1,2) /16384*1.0/\n"
-      "      END\n"), "");
-  std::chrono::duration<double> elapsed =
-      std::chrono::steady_clock::now() - start;
-  EXPECT_LT(elapsed.count(), 1.0);
+  // 4 triangular levels up to 25 n (n**4 steps), 14 levels of 2048 n steps
+  expect_linear_parse([](int n) {
+    return "      REAL A(10)\n"
+           "      DATA ((((A(1),I=1,J),J=1,K),K=1,L),L=1," +
+           std::to_string(25 * n) + ") /1.0/\n"
+           "      DATA ((((((((((((((A(1),I0=1,2),I1=1,2),I2=1,2),I3=1,2),\n"
+           "     &I4=1,2),I5=1,2),I6=1,2),I7=1,2),I8=1,2),I9=1,2),I10=1,2)\n"
+           "     &,I11=1," + std::to_string(n) + "),I12=1,2),I13=1,2) /" +
+           std::to_string(8192 * n) + "*1.0/\n      END\n";
+  }, 4);
 }
 
 // Each PARAMETER is folded once and referenced by its cached value, so a
 // chain whose every link uses the previous one several times stays linear.
 TEST_F(ParserSpecTest, ParameterChainsParseFast) {
-  std::string text = "      PARAMETER (I0 = 1, R0 = 2.0)\n";
-  for (int k = 1; k <= 40; ++k) {
-    std::string i = "I" + std::to_string(k);
-    std::string p = "I" + std::to_string(k - 1);
-    std::string r = "R" + std::to_string(k);
-    std::string q = "R" + std::to_string(k - 1);
-    text += "      PARAMETER (" + i + " = " + p + " + " + p + " - " + p +
-            ")\n";
-    text += "      PARAMETER (" + r + " = " + q + " / " + q + " * " + q +
-            ")\n";
-  }
-  text += "      CHARACTER*(I40) S\n      END\n";
-  auto start = std::chrono::steady_clock::now();
-  mTree = parse(text);
-  std::chrono::duration<double> elapsed =
-      std::chrono::steady_clock::now() - start;
-  EXPECT_LT(elapsed.count(), 1.0);
+  expect_linear_parse([](int n) {
+    std::string text = "      PARAMETER (I0 = 1, R0 = 2.0)\n";
+    for (int k = 1; k <= n; ++k) {
+      std::string i = "I" + std::to_string(k);
+      std::string p = "I" + std::to_string(k - 1);
+      std::string r = "R" + std::to_string(k);
+      std::string q = "R" + std::to_string(k - 1);
+      text += "      PARAMETER (" + i + " = " + p + " + " + p + " - " + p +
+              ")\n";
+      text += "      PARAMETER (" + r + " = " + q + " / " + q + " * " + q +
+              ")\n";
+    }
+    return text + "      CHARACTER*(I" + std::to_string(n) +
+           ") S\n      END\n";
+  }, 10);
   EXPECT_EQ(symbols(*mTree).type_of("S").size, 1u);
   EXPECT_EQ(symbols(*mTree).find("R40")->get().param->real_value, 2.0);
 }
@@ -1115,6 +1112,100 @@ TEST_F(ParserSpecTest, KindArgumentResults) {
   });
 }
 
+// KIND= (Fortran 90) stands at the KIND argument's position; an optional
+// argument omitted before it has no node (gfortran -std=legacy).
+TEST_F(ParserSpecTest, KindKeywordArgument) {
+  struct Case {
+    const char* expr;
+    TY type;
+    std::size_t size;
+    const char* tree;
+  };
+  const Case cases[] = {
+    {"INT(2.5, KIND=8)", TY::INTEGER, 8, "INT(2.5,8)"},
+    {"INT(2.5, K IND = (4+4))", TY::INTEGER, 8, "INT(2.5,(+ 4 4))"},
+    {"NINT(2.5, KIND=2)", TY::INTEGER, 2, "NINT(2.5,2)"},
+    {"ICHAR('A', KIND=8)", TY::INTEGER, 8, "ICHAR('A',8)"},
+    {"LEN('A', KIND=1)", TY::INTEGER, 1, "LEN('A',1)"},
+    {"INDEX('A', 'B', KIND=8)", TY::INTEGER, 8, "INDEX('A','B',_,8)"},
+    {"INDEX('A', 'B', .TRUE., KIND=8)", TY::INTEGER, 8,
+     "INDEX('A','B',.TRUE.,8)"},
+    {"REAL(1, KIND=8)", TY::DOUBLE, 8, "REAL(1,8)"},
+    {"AINT(1D0, KIND=4)", TY::REAL, 4, "AINT(1D0,4)"},
+    {"ANINT(1.5, KIND=8)", TY::DOUBLE, 8, "ANINT(1.5,8)"},
+    {"CMPLX(1.0, KIND=8)", TY::COMPLEX, 16, "CMPLX(1.0,_,8)"},
+    {"CMPLX(1.0, 2.0, KIND=8)", TY::COMPLEX, 16, "CMPLX(1.0,2.0,8)"},
+    {"CMPLX((1.0,2.0), KIND=4)", TY::COMPLEX, 8, "CMPLX((1.0,2.0),_,4)"},
+    {"CMPLX(Z'3F800000', KIND=4)", TY::COMPLEX, 8,
+     "CMPLX(Z'3F800000',_,4)"},
+    // functions beyond the F77 table keep the type of their name
+    {"FLOOR(2.5, KIND=8)", TY::REAL, 4, "FLOOR(2.5,8)"},
+    {"SCAN('A', 'B', KIND=8)", TY::REAL, 4, "SCAN('A','B',_,8)"},
+  };
+  for (const Case& c : cases) {
+    const ASTNode* e = parse_expr(c.expr, {}, "COMPLEX*32");
+    EXPECT_EQ(expr_type(e).type, c.type) << c.expr;
+    EXPECT_EQ(expr_type(e).size, c.size) << c.expr;
+    EXPECT_EQ(sexpr(e), c.tree);
+  }
+  parse_expr("CMPLX(1.0, KIND=8)", {}, "COMPLEX*16");
+  EXPECT_NE(printed().find("(omitted)\n"), std::string::npos);
+  // folded like the positional form, also in declarations, where KIND is no
+  // name that needs a type
+  mTree = parse(source({
+    "IMPLICIT NONE", "INTEGER K, N, I", "PARAMETER (N = 2)",
+    "PARAMETER (K = INT(Z'FFFF', KIND=N))", "REAL A(INT(2.5, KIND=8))",
+    "CHARACTER C", "C = CHAR(65, KIND=1)",
+    "WRITE (INT(6.0, KIND=4), *) (INT(A(1), KIND=8), I = 1, 2)", "END",
+  }));
+  EXPECT_EQ(symbols(*mTree).find("K")->get().param->int_value, -1);
+  expect_errors({
+    // gfortran: Missing keyword name in actual argument list
+    {{"K = INT(2.5, KIND=8, 3)"},
+     "line 1: argument without a keyword after KIND= in call to 'INT'"},
+    {{"K = INT(2.5, KIND=8, KIND=8)"},
+     "line 1: duplicate KIND= in call to 'INT'"},
+    {{"K = INT(2.5, 8, KIND=8)"},
+     "line 1: too many arguments in call to 'INT'"},
+    {{"K = INT(KIND=8)"}, "line 1: missing actual argument in call to 'INT'"},
+    {{"K = INDEX('AB', KIND=8)"},
+     "line 1: missing actual argument in call to 'INDEX'"},
+    {{"K = INT(2.5, KIND=)"}, "line 1: unexpected ')'"},
+    {{"K = INT(2.5, KIND=3)"}, "line 1: invalid kind 3 for INTEGER in INT"},
+    {{"K = INT(2.5, KIND=N)"},
+     "line 1: KIND argument of INT must be a constant"},
+    {{"K = INT(2.5, KIND=1.0)"},
+     "line 1: KIND argument of INT must be INTEGER, not REAL"},
+    {{"Z = CMPLX((1.0,2.0), 1.0, KIND=8)"},
+     "line 1: a second argument of CMPLX is not allowed when the first is "
+     "COMPLEX"},
+    {{"Z = 1.0 / CMPLX(0.0, KIND=8)"},
+     "line 1: division by zero in a constant expression"},
+    {{"PARAMETER (K = INT(70000.7, KIND=2))"},
+     "line 1: constant expression exceeds the range of INTEGER*2"},
+    // CHAR's KIND is checked too (gfortran: Invalid kind for CHARACTER)
+    {{"CHARACTER C", "C = CHAR(65, 2)"},
+     "line 2: invalid kind 2 for CHARACTER in CHAR"},
+    {{"CHARACTER C", "C = CHAR(65, KIND=N)"},
+     "line 2: KIND argument of CHAR must be a constant"},
+    // the names that take none, other keywords and other procedures
+    {{"X = ABS(1.5, KIND=4)"},
+     "line 1: keyword argument 'KIND' of 'ABS' is not supported (only KIND= "
+     "of the intrinsic functions that take it)"},
+    {{"K = INT(A=2.5)"},
+     "line 1: keyword argument 'A' of 'INT' is not supported (only KIND= of "
+     "the intrinsic functions that take it)"},
+    {{"EXTERNAL INT", "K = INT(2, KIND=8)"},
+     "line 2: keyword argument 'KIND' of 'INT' is not supported (only KIND= "
+     "of the intrinsic functions that take it)"},
+    {{"CALL S(KIND=8)"},
+     "line 1: keyword argument 'KIND' of 'S' is not supported (only KIND= "
+     "of the intrinsic functions that take it)"},
+    {{"INTEGER INT(3)", "K = INT(2, KIND=8)"},
+     "line 2: expected ')', found '='"},
+  });
+}
+
 // gfortran -std=legacy argument counts: "Too many arguments in call to
 // 'ifix'" (the specific names take no KIND), "Missing actual argument 'p'
 // in call to 'mod'", "Intrinsic 'max' at (1) must have at least two
@@ -1281,6 +1372,106 @@ TEST_F(ParserSpecTest, StatementFunctionErrors) {
      "line 2: statement function dummy argument 'G' must not be an array "
      "or statement function name"},
     {{"SUBROUTINE S(A, A)"}, "line 1: duplicate dummy argument 'A'"},
+  });
+}
+
+// ============================================================
+// Substrings in DATA and EQUIVALENCE
+// ============================================================
+
+// A constant substring is a DATA value of the length its bounds give
+// (Fortran 90, gfortran -std=legacy accepts it).
+TEST_F(ParserSpecTest, SubstringDataValues) {
+  mTree = parse(source({
+    "PARAMETER (N = 2)", "CHARACTER*2 A, B(3), C /'ABC'(1:1+1)/",
+    "DATA A /'ABC'(2:)/, B /N*\"DEF\"(:N), 'X'(2:1)/", "END",
+  }));
+  std::vector<const Data*> data = nodes_of<Data>(body(*mTree));
+  ASSERT_EQ(data.size(), 3u);
+  EXPECT_EQ(list(data[0]->values), "'ABC'{1:(+ 1 1)}");
+  EXPECT_EQ(list(data[1]->values), "'ABC'{2:_}");
+  EXPECT_EQ(list(data[2]->values), "N*\"DEF\"{_:N} 'X'{2:1}");
+  EXPECT_EQ(expr_type(data[0]->values.at(0)).size, 2u);
+  EXPECT_EQ(expr_type(data[1]->values.at(0)).size, 2u);
+  EXPECT_FALSE(expr_type(data[1]->values.at(0)).varlen);
+  EXPECT_EQ(expr_type(data[2]->values.at(1)).size, 0u);
+  expect_errors({
+    {{"CHARACTER*2 C", "DATA C /'ABC'(1:9)/"},
+     "line 2: substring end index 9 exceeds the length 3 of the string"},
+    {{"CHARACTER*2 C", "DATA C /'ABC'(0:2)/"},
+     "line 2: substring start index 0 is less than one"},
+    {{"CHARACTER*2 C", "DATA C /'ABC'(1:N)/"},
+     "line 2: substring in a DATA value list: 'N' is not a constant"},
+    {{"CHARACTER*2 C", "DATA C /'ABC'(1.0:2)/"},
+     "line 2: substring start index must be INTEGER, not REAL"},
+    {{"CHARACTER*2 C", "DATA C /'ABC'(2)/"}, "line 2: expected '/', found '('"},
+    {{"CHARACTER*2 C", "DATA C /'ABC'(1:2)(1:1)/"},
+     "line 2: expected '/', found '('"},
+    {{"CHARACTER*2 C", "DATA C /-'ABC'(1:2)/"},
+     "line 2: sign before a non-numeric DATA value"},
+    {{"CHARACTER*2 C", "DATA C /2*'ABC'(1:2)/"},
+     "line 2: DATA statement has more values than variables"},
+    {{"DATA I /'ABC'(1:2)/"},
+     "line 1: incompatible types in DATA statement: CHARACTER value for "
+     "INTEGER variable"},
+    // gfortran takes no substring of a PARAMETER there
+    {{"CHARACTER*3 P", "PARAMETER (P = 'ABC')", "CHARACTER*2 C",
+      "DATA C /P(1:2)/"}, "line 4: expected '/', found '('"},
+  });
+}
+
+// Substring bounds of an EQUIVALENCE item are checked against the length
+// its name has at the end of the unit; the item must not be empty.
+TEST_F(ParserSpecTest, EquivalenceSubstrings) {
+  expect_errors({
+    {{"IMPLICIT CHARACTER*1 (C)", "EQUIVALENCE (C(1:4), D)",
+      "CHARACTER*10 C"}, ""},
+    {{"IMPLICIT CHARACTER*1 (C)", "EQUIVALENCE (D, C(2)(1:4)), (E, F)",
+      "CHARACTER*10 C(3)"}, ""},
+    {{"EQUIVALENCE (C(1:4), D)", "CHARACTER*10 C"}, ""},
+    {{"CHARACTER*10 C", "EQUIVALENCE (C(3:10), X), (C(1:), Y)"}, ""},
+    {{"CHARACTER*10 C", "EQUIVALENCE (C(3:11), X)"},
+     "line 2: substring end index 11 exceeds the length 10 of the string"},
+    {{"IMPLICIT CHARACTER*1 (C)", "EQUIVALENCE (C(1:14), D)",
+      "CHARACTER*10 C"},
+     "line 2: substring end index 14 exceeds the length 10 of the string"},
+    {{"IMPLICIT CHARACTER*1 (C)", "EQUIVALENCE (C(1:4), D)"},
+     "line 2: substring end index 4 exceeds the length 1 of the string"},
+    {{"IMPLICIT CHARACTER*10 (C)", "EQUIVALENCE (C(1:4), D)",
+      "CHARACTER*2 C"},
+     "line 2: substring end index 4 exceeds the length 2 of the string"},
+    {{"CHARACTER*10 C", "EQUIVALENCE (C(0:1), D)"},
+     "line 2: substring start index 0 is less than one"},
+    {{"CHARACTER*10 C", "EQUIVALENCE (C(11:), D)"},
+     "line 2: substring of length zero in EQUIVALENCE"},
+    {{"CHARACTER*10 C", "EQUIVALENCE (C(3:2), D)"},
+     "line 2: substring of length zero in EQUIVALENCE"},
+    {{"EQUIVALENCE (C(1:4), D)"},
+     "line 1: substring of a non-CHARACTER value"},
+    {{"IMPLICIT CHARACTER*10 (C)", "EQUIVALENCE (C(1:4), D)",
+      "DIMENSION C(3)"},
+     "line 2: substring of the array 'C' in EQUIVALENCE"},
+  });
+}
+
+// Constant substring bounds are checked in every place a substring stands.
+TEST_F(ParserSpecTest, SubstringBoundsEverywhere) {
+  expect_errors({
+    {{"CHARACTER*10 C", "DATA C(1:11) /'A'/"},
+     "line 2: substring end index 11 exceeds the length 10 of the string"},
+    {{"CHARACTER*10 C", "DATA C(1:10) /'A'/"}, ""},
+    {{"CHARACTER*10 C(2)", "DATA (C(I)(1:11), I = 1, 2) /2*'A'/"},
+     "line 2: substring end index 11 exceeds the length 10 of the string"},
+    {{"CHARACTER*10 C, F", "F(I) = C(1:11)"},
+     "line 2: substring end index 11 exceeds the length 10 of the string"},
+    {{"CHARACTER*10 F, C", "F(C) = C(1:11)"},
+     "line 2: substring end index 11 exceeds the length 10 of the string"},
+    {{"CHARACTER*10 F, C", "F(C) = C(1:10)"}, ""},
+    // the length of a CHARACTER*(*) dummy is unknown, its first index is 1
+    {{"SUBROUTINE S(C)", "CHARACTER*(*) C", "C(1:100) = 'A'",
+      "PRINT *, C(1:100), C(0:N), C(0:)"}, ""},
+    {{"SUBROUTINE S(C)", "CHARACTER*(*) C", "PRINT *, C(0:100)"},
+     "line 3: substring start index 0 is less than one"},
   });
 }
 

@@ -85,9 +85,12 @@ protected:
   // known: a COMMON statement may follow the array bound that uses its
   // variable; an ASSIGN may follow the assigned GO TO using its variable.
   // In BLOCK DATA, a DATA variable must be in COMMON (BLOCK_DATA_COMMON).
+  // An ENTRY may make the CHARACTER*(*) function of an earlier reference a
+  // dummy (ASSUMED_FUNCTION), a CALL the ENTRY dummy passed as an argument
+  // before its ENTRY a procedure (ENTRY_DUMMY).
   enum class DK : int {
     BOUND_VAR, ASSUMED_LENGTH, SAVED_BLOCK, ASSIGNED_GOTO, ASSIGNED_FORMAT,
-    BLOCK_DATA_COMMON, LENGTH_VAR, AUTOMATIC,
+    BLOCK_DATA_COMMON, LENGTH_VAR, AUTOMATIC, ASSUMED_FUNCTION, ENTRY_DUMMY,
   };
   // kind of program unit
   enum class UK : int { MAIN, SUBROUTINE, FUNCTION, BLOCK_DATA };
@@ -109,7 +112,10 @@ protected:
     bool is_array;
     bool stmt_func;
     bool param;      // PARAMETER constant
-    bool procedure;  // named in an EXTERNAL or INTRINSIC statement
+    // named in an EXTERNAL or INTRINSIC statement, or referenced as a
+    // function or subroutine
+    bool procedure;
+    bool subroutine; // named by a CALL or a SUBROUTINE interface
     // NAME(...) references the intrinsic NAME if there is one: the name is
     // not EXTERNAL, a dummy, a statement function, an array, a PARAMETER or
     // in COMMON
@@ -226,6 +232,7 @@ protected:
     // interpreter
     long long data_steps = 500000;
     s::uint32_t implicit_letters = 0;  // bit i: letter 'A' + i was given a type
+    s::size_t first_ref = 0;     // the unit's first entry of mGlobalRefs
     int clock = 0;               // next Block::enter / Block::exit number
     UK kind = UK::MAIN;
     bool executable = false;     // an executable statement was seen
@@ -410,21 +417,21 @@ protected:
   bool at_unit_header() const;
   void check_unit_name(const Token& name, s::string_view what) const;
   void check_order(const Token& start, StmtKind stmt) const;
-  // Only the specification part (a later type statement must agree) and
-  // subprograms (a later ENTRY must not name a variable) need the mark.
+  // A later type statement must agree, a later ENTRY or CALL must not name
+  // a variable.
   void note_use(s::string_view name) {
-    if (mUnit.executable and not subprogram()) return;
     Symbol& sym = mSymbols->declare(name);
     sym.used = true;
     if (mExecStmt and mStmtName.empty()) sym.exec_used = true;
   }
-  // a bare name passed as an actual argument that is no procedure: still a
-  // variable a later ENTRY must not make a dummy
+  // a bare name passed as an actual argument: unless it is a procedure, a
+  // later ENTRY must not make it a dummy (DK::ENTRY_DUMMY)
   void note_arg_use(s::string_view name) {
     if (mExecStmt and mStmtName.empty() and subprogram())
       mSymbols->declare(name).exec_used = true;
   }
   void note_call(const Token& name);
+  void check_call(const Token& name) const;
   // a dummy procedure is not a global name
   void add_global_ref(
       const Token& name,
@@ -696,6 +703,11 @@ protected:
       BOP op,
       const Expr& left,
       const Expr& right) const;
+  void check_hollerith(
+      const Token& op_tok,
+      const Expr& left,
+      const Expr& right) const;
+  void check_hollerith(const Token& sign, const Expr& operand) const;
   Expr parse_concat();
   Expr parse_additive();
   Expr parse_signed_term();
@@ -706,8 +718,19 @@ protected:
   Expr parse_literal();
   Expr parse_name_ref();
   Expr parse_array_element(s::string_view name, FunType type);
-  Expr parse_substring(Expr target);
-  s::vector<Expr> parse_arg_list(bool alt_returns, s::size_t boz = 0);
+  // equivalence: the target's type is not final yet, retype_equivalenced
+  // checks the bounds
+  Expr parse_substring(Expr target, bool equivalence = false);
+  void check_substring(
+      const Substring& sub,
+      FunType whole,
+      const Token& at,
+      bool equivalence) const;
+  s::vector<Expr> parse_arg_list(
+      const Token& name,
+      bool alt_returns,
+      s::size_t boz = 0,
+      s::size_t kind = 0);
   void check_stmt_func_args(
       const Token& name,
       const s::vector<Expr>& args) const;

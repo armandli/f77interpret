@@ -44,6 +44,11 @@ struct Symbol {
   bool exec_used : 1 = false;
   // referenced as a function or by CALL (not an intrinsic)
   bool called : 1 = false;
+  // referenced as a function in an executable statement, intrinsics
+  // included: no longer a variable or subroutine
+  bool func_ref : 1 = false;
+  // named by a CALL or a SUBROUTINE interface: a subroutine
+  bool sub_ref : 1 = false;
 };
 
 // Names declared in one program unit plus its IMPLICIT typing rules. Lookup

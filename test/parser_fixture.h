@@ -1,9 +1,11 @@
 #ifndef F77INTERPRET_TEST_PARSER_FIXTURE_H
 #define F77INTERPRET_TEST_PARSER_FIXTURE_H
 
-#include <chrono>
+#include <algorithm>
+#include <ctime>
 #include <functional>
 #include <initializer_list>
+#include <limits>
 #include <list>
 #include <memory>
 #include <string>
@@ -95,6 +97,40 @@ inline FunType expr_type(const ASTNode* node) {
   return FunType(TY::VOID);
 }
 
+// CPU seconds that calling run repeat times takes.
+inline double cpu_seconds(const std::function<void()>& run, int repeat) {
+  std::clock_t start = std::clock();
+  for (int i = 0; i < repeat; ++i) run();
+  return static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;
+}
+
+// large, the work of small at 4 times its size, must take less than 8 times
+// as long: about 4 times for linear or n log n work, 16 for quadratic. The
+// times are CPU time: under machine load the wall-clock time of a long run
+// includes other processes' time slices, that of a short one often does
+// not. Each timing repeats the work so often that small takes about 20 ms,
+// far above timer resolution. The times are the best of 3 alternating runs;
+// while the ratio is too large, up to 9 more are added to them, which evens
+// out slow cores and cold caches and brings quadratic work only closer to
+// 16.
+inline void expect_linear_time(
+    const std::function<void()>& small,
+    const std::function<void()>& large,
+    const std::string& what)
+{
+  int repeat = static_cast<int>(
+      0.02 / std::max(cpu_seconds(small, 1), 1e-5)) + 1;
+  double one = std::numeric_limits<double>::infinity();
+  double four = one;
+  for (int run = 1; run <= 12; ++run) {
+    one = std::min(one, cpu_seconds(small, repeat));
+    four = std::min(four, cpu_seconds(large, repeat));
+    if (run >= 3 and four < 8.0 * one) return;
+  }
+  ADD_FAILURE() << "time not linear, " << what << ": " << one
+                << " s, 4 times the size: " << four << " s";
+}
+
 } // namespace parser_test
 
 struct ParserTest : ::testing::Test {
@@ -138,40 +174,22 @@ protected:
     return "";
   }
 
-  // Parsing make(4 * n) must take less than 8 times as long as make(n):
-  // about 4 times for linear or n log n work, 16 for quadratic. A ratio,
-  // unlike a wall-clock limit, holds under machine load, which slows both
-  // sizes alike; each size is timed as the best of two runs, a load burst
-  // that still skews one attempt is retried (super-linear work fails every
-  // attempt), and the slack covers timer resolution. mTree is left holding
-  // make(4 * n).
+  // Parsing make(4 * n) must take time linear in the size
+  // (expect_linear_time). mTree is left holding make(4 * n).
   void expect_linear_parse(
       const std::function<std::string(int)>& make,
       int n)
   {
+    // both sizes free their own tree: neither pays for the other's
+    auto run = [this](const std::string& text) {
+      mTree = parse(text);
+      mTree.reset();
+    };
     std::string small = make(n);
     std::string large = make(4 * n);
-    double one = 0.0;
-    double four = 0.0;
-    for (int attempt = 0; attempt < 3; ++attempt) {
-      one = best_parse_seconds(small);
-      four = best_parse_seconds(large);
-      if (four < 8.0 * one + 0.01) return;
-    }
-    ADD_FAILURE() << "parse time not linear: n = " << n << ": " << one
-                  << " s, 4n: " << four << " s";
-  }
-
-  double best_parse_seconds(const std::string& text) {
-    double best = 0.0;
-    for (int run = 0; run < 2; ++run) {
-      auto start = std::chrono::steady_clock::now();
-      mTree = parse(text);
-      std::chrono::duration<double> elapsed =
-          std::chrono::steady_clock::now() - start;
-      if (run == 0 or elapsed.count() < best) best = elapsed.count();
-    }
-    return best;
+    parser_test::expect_linear_time([&] { run(small); }, [&] { run(large); },
+                                    "parsing n = " + std::to_string(n));
+    mTree = parse(large);
   }
 
   const CmpStmt& body(const TransUnit& tu, std::size_t unit = 0) {

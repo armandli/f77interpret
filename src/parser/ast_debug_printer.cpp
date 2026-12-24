@@ -892,7 +892,8 @@ ASTPrinter::Tasks ASTPrinter::print_call(
   if (!node.arguments.empty()) {
     todo.push_back(line_task("arguments:", depth + 1));
     for (const ASTNode* arg : node.arguments)
-      todo.push_back(node_task(arg, depth + 2));
+      todo.push_back(arg != nullptr ? node_task(arg, depth + 2)
+                                    : line_task("(omitted)", depth + 2));
   }
   return todo;
 }

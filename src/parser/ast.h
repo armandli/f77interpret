@@ -668,6 +668,8 @@ struct Return : ASTNode {
 
 struct Call : ASTNode {
   s::string_view name;
+  // positional: KIND= stands at its position, and an optional argument
+  // omitted before it is nullptr (the Y of CMPLX(X, KIND=8))
   s::vector<ASTNode*> arguments;
   FunType rtype;
 

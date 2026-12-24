@@ -536,10 +536,13 @@ bool Parser::zero_complex(const ASTNode* node, const Token& at) const {
   if (auto* c = dynamic_cast<const Call*>(node)) {
     s::string name = SymbolTable::key(c->name);
     if ((name != "CMPLX" and name != "DCMPLX") or c->arguments.empty() or
-        c->arguments.size() > 2 or
         not intrinsic_of(c->name, resolve(c->name)))
       return false;
-    for (const ASTNode* arg : c->arguments) {
+    // the parts, not a KIND argument; CMPLX(0.0, KIND=8) omits the second
+    s::size_t parts = s::min<s::size_t>(c->arguments.size(), 2);
+    for (s::size_t i = 0; i < parts; ++i) {
+      const ASTNode* arg = c->arguments[i];
+      if (arg == nullptr) continue;
       s::optional<double> x = const_real(arg, at);
       if (not x or *x != 0) return false;
     }
@@ -583,7 +586,7 @@ bool Parser::scan_division(const ASTNode* node, const Token& at) const {
   if (auto* c = dynamic_cast<const Call*>(node)) {
     bool constant = intrinsic_of(c->name, resolve(c->name)).has_value();
     for (const ASTNode* arg : c->arguments)
-      constant = scan_division(arg, at) and constant;
+      if (arg != nullptr) constant = scan_division(arg, at) and constant;
     if (constant and c->rtype.type == TY::INTEGER) const_int(node, at);
     else if (constant) const_real(node, at);
     return constant;

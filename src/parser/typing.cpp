@@ -153,7 +153,7 @@ const umap<s::string, IntrinsicInfo>& intrinsic_table() {
     {"CLOG", specific(TY::COMPLEX, C8)}, {"CSIN", specific(TY::COMPLEX, C8)},
     {"CCOS", specific(TY::COMPLEX, C8)},
     {"DCMPLX", fixed(C16, NUMERIC, 1, 2)}, {"DCONJG", specific(C16, C16)},
-    {"CHAR", fixed(TY::CHARACTER, INT, 1, 2)},
+    {"CHAR", fixed(TY::CHARACTER, INT, 1, 2, 1)},
     {"LGE", fixed(TY::LOGICAL, CHR, 2, 2)},
     {"LGT", fixed(TY::LOGICAL, CHR, 2, 2)},
     {"LLE", fixed(TY::LOGICAL, CHR, 2, 2)},
@@ -223,6 +223,22 @@ constexpr s::array<s::string_view, 233> GNU_INTRINSICS = {
   "ZABS", "ZCOS", "ZCOTAN", "ZEXP", "ZLOG", "ZSIN", "ZSQRT",
 };
 static_assert(s::is_sorted(GNU_INTRINSICS.begin(), GNU_INTRINSICS.end()));
+
+struct KindIndex {
+  s::string_view name;
+  s::uint8_t index;
+};
+
+// The GNU_INTRINSICS that take a KIND argument, sorted by name (every name
+// was probed with KIND=8).
+constexpr s::array<KindIndex, 20> GNU_KIND_INDEXES = {{
+  {"ACHAR", 1}, {"CEILING", 1}, {"COUNT", 2}, {"FINDLOC", 4}, {"FLOOR", 1},
+  {"IACHAR", 1}, {"LBOUND", 2}, {"LEN_TRIM", 1}, {"LNBLNK", 1},
+  {"LOGICAL", 1}, {"MASKL", 1}, {"MASKR", 1}, {"MAXLOC", 3}, {"MINLOC", 3},
+  {"SCAN", 3}, {"SHAPE", 1}, {"SIZE", 2}, {"STORAGE_SIZE", 1},
+  {"UBOUND", 2}, {"VERIFY", 3},
+}};
+static_assert(s::ranges::is_sorted(GNU_KIND_INDEXES, {}, &KindIndex::name));
 
 // Subroutines gfortran -std=legacy knows, sorted: each name was probed as
 // INTRINSIC NAME then CALL NAME (the candidates are the lowercase names in
@@ -345,6 +361,13 @@ bool is_gnu_intrinsic(s::string_view name) {
   s::string key = SymbolTable::key(name);
   return s::binary_search(GNU_INTRINSICS.begin(), GNU_INTRINSICS.end(),
                           s::string_view(key));
+}
+
+s::uint8_t gnu_kind_index(s::string_view name) {
+  s::string key = SymbolTable::key(name);
+  auto it = s::ranges::lower_bound(GNU_KIND_INDEXES, s::string_view(key), {},
+                                   &KindIndex::name);
+  return it != GNU_KIND_INDEXES.end() and it->name == key ? it->index : 0;
 }
 
 bool is_gnu_intrinsic_subroutine(s::string_view name) {

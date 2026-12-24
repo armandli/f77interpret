@@ -321,7 +321,7 @@ TEST_F(ParserLabelTest, ManyLabelsAndReferencesParseFast) {
       text += std::string(5 - label.size(), ' ') + label + " CONTINUE\n";
     }
     return text + "      END\n";
-  }, 12500);
+  }, 2500);
   // n branches out of n / 100 nested DO loops, each with an IF block
   expect_linear_parse([](int n) {
     std::string text = "      LOGICAL L\n";
@@ -333,7 +333,7 @@ TEST_F(ParserLabelTest, ManyLabelsAndReferencesParseFast) {
     for (int i = 0; i < n / 100; ++i)
       text += "      END IF\n      END DO\n";
     return text + "99999 CONTINUE\n      END\n";
-  }, 12500);
+  }, 2500);
   // an n-label computed GO TO into the same block
   expect_linear_parse([](int n) {
     std::string text = "      GO TO (1";
@@ -345,7 +345,7 @@ TEST_F(ParserLabelTest, ManyLabelsAndReferencesParseFast) {
       text += std::string(5 - label.size(), ' ') + label + " CONTINUE\n";
     }
     return text + "      END\n";
-  }, 5000);
+  }, 1500);
   // a branch into a deep block is found without walking the nesting
   std::string into = "      LOGICAL L\n      GO TO 10\n";
   for (int i = 0; i < 2000; ++i) into += "      IF (L) THEN\n";

@@ -1,10 +1,11 @@
-#include <chrono>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include <format.h>
+
+#include <parser_fixture.h>
 
 // The format specification parser. Expected acceptance and rejection come
 // from gfortran -std=legacy -fsyntax-only on FORMAT statements.
@@ -238,25 +239,36 @@ TEST(FormatTest, TrailingTextOnlyAfterAConstantFormat) {
 }
 
 TEST(FormatTest, DeepAndLongFormatsParseFast) {
-  std::string deep = "(" + std::string(100000, '(') + "I5" +
-                     std::string(100000, ')') + ")";
-  std::string wide = "(I5";
-  for (int i = 0; i < 100000; ++i)
-    wide += ",F10.2";
-  wide += ")";
-  auto start = std::chrono::steady_clock::now();
-  auto deep_items = parse_format(deep, false);
-  auto wide_items = parse_format(wide, false);
-  std::string text = format_items_text(deep, *deep_items);
-  std::chrono::duration<double> elapsed =
-      std::chrono::steady_clock::now() - start;
-  ASSERT_TRUE(deep_items.has_value());
-  ASSERT_TRUE(wide_items.has_value());
-  EXPECT_EQ(deep_items->size(), 100001u);
-  EXPECT_EQ(deep_items->front().length, 100000u);
-  EXPECT_EQ(wide_items->size(), 100001u);
-  EXPECT_EQ(text.size(), 200002u);
-  EXPECT_LT(elapsed.count(), 1.0);
+  auto deep = [](int n) {
+    return "(" + std::string(n, '(') + "I5" + std::string(n, ')') + ")";
+  };
+  auto wide = [](int n) {
+    std::string text = "(I5";
+    for (int i = 0; i < n; ++i)
+      text += ",F10.2";
+    return text + ")";
+  };
+  auto print = [](const std::string& text) {
+    auto items = parse_format(text, false);
+    ASSERT_TRUE(items.has_value());
+    format_items_text(text, *items);
+  };
+  std::string small = deep(25000);
+  std::string large = deep(100000);
+  parser_test::expect_linear_time([&] { print(small); },
+                                  [&] { print(large); }, "nested groups");
+  auto items = parse_format(large, false);
+  ASSERT_TRUE(items.has_value());
+  EXPECT_EQ(items->size(), 100001u);
+  EXPECT_EQ(items->front().length, 100000u);
+  EXPECT_EQ(format_items_text(large, *items).size(), 200002u);
+  small = wide(25000);
+  large = wide(100000);
+  parser_test::expect_linear_time([&] { print(small); },
+                                  [&] { print(large); }, "descriptors");
+  items = parse_format(large, false);
+  ASSERT_TRUE(items.has_value());
+  EXPECT_EQ(items->size(), 100001u);
 }
 
 } // namespace f77i
