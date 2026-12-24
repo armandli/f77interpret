@@ -443,7 +443,7 @@ classDiagram
             <<enumeration>>
             UNIT FMT REC IOSTAT ERR END FILE STATUS ACCESS FORM RECL BLANK
             EXIST OPENED NUMBER NAMED NAME SEQUENTIAL DIRECT FORMATTED
-            UNFORMATTED NEXTREC
+            UNFORMATTED NEXTREC ACTION POSITION
         }
         class IoSpec {
             +ASTNode* value

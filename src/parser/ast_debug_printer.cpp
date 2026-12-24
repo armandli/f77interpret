@@ -642,6 +642,8 @@ const char* ASTPrinter::ios_name(IOS kind) const {
     case IOS::FORMATTED:   return "FORMATTED";
     case IOS::UNFORMATTED: return "UNFORMATTED";
     case IOS::NEXTREC:     return "NEXTREC";
+    case IOS::ACTION:      return "ACTION";
+    case IOS::POSITION:    return "POSITION";
     default:               return "UNKNOWN";
   }
 }

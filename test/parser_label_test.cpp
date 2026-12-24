@@ -1,4 +1,3 @@
-#include <chrono>
 #include <initializer_list>
 #include <string>
 #include <vector>
@@ -40,14 +39,6 @@ protected:
         text += source({line});
       EXPECT_EQ(error_of(text), c.error) << text;
     }
-  }
-
-  double parse_seconds(const std::string& text) {
-    auto start = std::chrono::steady_clock::now();
-    mTree = parse(text);
-    std::chrono::duration<double> elapsed =
-        std::chrono::steady_clock::now() - start;
-    return elapsed.count();
   }
 };
 
@@ -320,38 +311,41 @@ TEST_F(ParserLabelTest, LegacyProgramParses) {
 // ============================================================
 
 TEST_F(ParserLabelTest, ManyLabelsAndReferencesParseFast) {
-  // 99999 labels, each the target of a branch before it
-  std::string labels;
-  for (int i = 1; i <= 99999; ++i)
-    labels += "      GO TO " + std::to_string(i) + "\n";
-  for (int i = 1; i <= 99999; ++i) {
-    std::string label = std::to_string(i);
-    labels += std::string(5 - label.size(), ' ') + label + " CONTINUE\n";
-  }
-  labels += "      END\n";
-  // 100000 branches out of 2000 nested DO loops and IF blocks
-  std::string deep = "      LOGICAL L\n";
-  for (int i = 0; i < 1000; ++i)
-    deep += "      DO I" + std::to_string(i) + " = 1, 2\n"
-            "      IF (L) THEN\n";
-  for (int i = 0; i < 100000; ++i)
-    deep += "      IF (L) GO TO 99999\n";
-  for (int i = 0; i < 1000; ++i)
-    deep += "      END IF\n      END DO\n";
-  deep += "99999 CONTINUE\n      END\n";
-  // a 20000-label computed GO TO into the same block
-  std::string table = "      GO TO (1";
-  for (int i = 2; i <= 20000; ++i)
-    table += "\n     +," + std::to_string(i);
-  table += "), I\n";
-  for (int i = 1; i <= 20000; ++i) {
-    std::string label = std::to_string(i);
-    table += std::string(5 - label.size(), ' ') + label + " CONTINUE\n";
-  }
-  table += "      END\n";
-  EXPECT_LT(parse_seconds(labels), 2.0);
-  EXPECT_LT(parse_seconds(deep), 2.0);
-  EXPECT_LT(parse_seconds(table), 2.0);
+  // n labels, each the target of a branch before it
+  expect_linear_parse([](int n) {
+    std::string text;
+    for (int i = 1; i <= n; ++i)
+      text += "      GO TO " + std::to_string(i) + "\n";
+    for (int i = 1; i <= n; ++i) {
+      std::string label = std::to_string(i);
+      text += std::string(5 - label.size(), ' ') + label + " CONTINUE\n";
+    }
+    return text + "      END\n";
+  }, 12500);
+  // n branches out of n / 100 nested DO loops, each with an IF block
+  expect_linear_parse([](int n) {
+    std::string text = "      LOGICAL L\n";
+    for (int i = 0; i < n / 100; ++i)
+      text += "      DO I" + std::to_string(i) + " = 1, 2\n"
+              "      IF (L) THEN\n";
+    for (int i = 0; i < n; ++i)
+      text += "      IF (L) GO TO 99999\n";
+    for (int i = 0; i < n / 100; ++i)
+      text += "      END IF\n      END DO\n";
+    return text + "99999 CONTINUE\n      END\n";
+  }, 12500);
+  // an n-label computed GO TO into the same block
+  expect_linear_parse([](int n) {
+    std::string text = "      GO TO (1";
+    for (int i = 2; i <= n; ++i)
+      text += "\n     +," + std::to_string(i);
+    text += "), I\n";
+    for (int i = 1; i <= n; ++i) {
+      std::string label = std::to_string(i);
+      text += std::string(5 - label.size(), ' ') + label + " CONTINUE\n";
+    }
+    return text + "      END\n";
+  }, 5000);
   // a branch into a deep block is found without walking the nesting
   std::string into = "      LOGICAL L\n      GO TO 10\n";
   for (int i = 0; i < 2000; ++i) into += "      IF (L) THEN\n";

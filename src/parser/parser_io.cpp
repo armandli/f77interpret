@@ -67,9 +67,11 @@ constexpr SpecInfo SPECS[] = {
   {"FORMATTED",   IOS::FORMATTED,   TY::CHARACTER, IQ},
   {"UNFORMATTED", IOS::UNFORMATTED, TY::CHARACTER, IQ},
   {"NEXTREC",     IOS::NEXTREC,     TY::INTEGER,   IQ},
+  {"ACTION",      IOS::ACTION,      TY::CHARACTER, OP | IQ},
+  {"POSITION",    IOS::POSITION,    TY::CHARACTER, OP | IQ},
 };
 static_assert(sizeof(SPECS) / sizeof(SPECS[0]) ==
-              static_cast<s::size_t>(IOS::NEXTREC) + 1);
+              static_cast<s::size_t>(IOS::POSITION) + 1);
 
 // longest constant character value folded for a format or a specifier;
 // real formats are far shorter, and each use parses the value again
@@ -88,10 +90,11 @@ const SpecInfo* find_spec(s::string_view name) {
   return nullptr;
 }
 
-// Specifiers of Fortran 90 and later that gfortran also accepts.
+// Specifiers of Fortran 90 and later that gfortran also accepts, rejected
+// by decision (ADR-030); ACTION and POSITION are in SPECS.
 bool later_spec(s::string_view name) {
-  for (s::string_view later : {"ACTION", "POSITION", "DELIM", "PAD",
-                               "IOLENGTH", "ADVANCE", "SIZE", "EOR", "NML",
+  for (s::string_view later : {"DELIM", "PAD", "IOLENGTH", "ADVANCE",
+                               "SIZE", "EOR", "NML", "READ", "WRITE",
                                "READWRITE", "NEWUNIT", "IOMSG", "ENCODING",
                                "DECIMAL", "ROUND", "SIGN", "ASYNCHRONOUS",
                                "POS", "ID", "PENDING", "STREAM", "CONVERT"})
@@ -411,10 +414,14 @@ void Parser::check_control_list(
     error(at, "UNIT=* needs a format");
 }
 
-// Constant STATUS=, ACCESS=, FORM= and BLANK= values must be F77 values
-// (any case, trailing blanks ignored); gfortran also rejects SCRATCH with
-// FILE=, NEW without FILE=, BLANK= for an unformatted file and RECL=
-// below 1.
+// Constant STATUS=, ACCESS=, FORM=, BLANK=, ACTION= and POSITION= values
+// must be ones gfortran knows (any case, trailing blanks ignored), with the
+// legacy STATUS='REPLACE' and ACCESS='APPEND' (VAX, g77: sequential,
+// positioned at the end); ACCESS='STREAM' is rejected by decision
+// (ADR-030). gfortran also rejects SCRATCH with FILE=, NEW or REPLACE
+// without FILE=, BLANK= for an unformatted file, RECL= below 1 and
+// POSITION= with direct access; ACCESS='APPEND' with another POSITION= is
+// its run-time error.
 void Parser::check_open_close(
     const IoStmt& node,
     IOK stmt,
@@ -436,17 +443,26 @@ void Parser::check_open_close(
     choice(IOS::STATUS, {"KEEP", "DELETE"});
     return;
   }
-  s::string status = choice(IOS::STATUS, {"OLD", "NEW", "SCRATCH", "UNKNOWN"});
-  choice(IOS::ACCESS, {"SEQUENTIAL", "DIRECT"});
+  s::string status =
+      choice(IOS::STATUS, {"OLD", "NEW", "SCRATCH", "REPLACE", "UNKNOWN"});
+  if (spec_text(node, IOS::ACCESS) == "STREAM")
+    error(at, "ACCESS='STREAM' (Fortran 2003) is not supported in OPEN");
+  s::string access = choice(IOS::ACCESS, {"SEQUENTIAL", "DIRECT", "APPEND"});
   s::string form = choice(IOS::FORM, {"FORMATTED", "UNFORMATTED"});
   choice(IOS::BLANK, {"NULL", "ZERO"});
+  choice(IOS::ACTION, {"READ", "WRITE", "READWRITE"});
+  s::string position = choice(IOS::POSITION, {"ASIS", "REWIND", "APPEND"});
   bool file = node.spec(IOS::FILE) != nullptr;
   if (status == "SCRATCH" and file)
     error(at, "OPEN with STATUS='SCRATCH' cannot have FILE=");
-  if (status == "NEW" and not file)
-    error(at, "OPEN with STATUS='NEW' needs FILE=");
+  if ((status == "NEW" or status == "REPLACE") and not file)
+    error(at, "OPEN with STATUS=" + quoted(status) + " needs FILE=");
   if (form == "UNFORMATTED" and node.spec(IOS::BLANK) != nullptr)
     error(at, "BLANK= is not allowed with FORM='UNFORMATTED'");
+  if (access == "DIRECT" and node.spec(IOS::POSITION) != nullptr)
+    error(at, "POSITION= is not allowed with ACCESS='DIRECT'");
+  if (access == "APPEND" and not position.empty() and position != "APPEND")
+    error(at, "ACCESS='APPEND' conflicts with POSITION=" + quoted(position));
   if (const IoSpec* recl = node.spec(IOS::RECL)) {
     s::optional<long long> n = const_int(recl->value, at);
     if (n and *n <= 0) error(at, "RECL= must be positive");
@@ -468,10 +484,11 @@ s::optional<s::string> Parser::spec_text(const IoStmt& node, IOS kind) const {
 }
 
 // Value of a constant CHARACTER expression: quoted constants, PARAMETERs
-// (at their declared length, as gfortran pads or truncates them) and
-// concatenations of those; nullopt for anything else, or when folding
-// would exceed CONST_CHAR_STEPS or MAX_CONST_CHARS. A PARAMETER is folded
-// once (param_chars), so chains of PARAMETERs cost their own size.
+// (at their declared length, as gfortran pads or truncates them),
+// substrings with constant bounds and concatenations of those; nullopt
+// for anything else, or when folding would exceed CONST_CHAR_STEPS or
+// MAX_CONST_CHARS. A PARAMETER is folded once (param_chars), so chains of
+// PARAMETERs cost their own size.
 s::optional<s::string> Parser::const_chars(const ASTNode* node) const {
   int steps = CONST_CHAR_STEPS;
   auto fold = [&](this auto& self, const ASTNode* n)
@@ -487,6 +504,21 @@ s::optional<s::string> Parser::const_chars(const ASTNode* node) const {
       auto sym = mSymbols->find(v->name);
       if (not sym or not sym->get().is_param()) return s::nullopt;
       return param_chars(*sym->get().param);
+    }
+    if (auto* sub = dynamic_cast<const Substring*>(n)) {
+      s::optional<s::string> whole = self(sub->target);
+      if (not whole) return s::nullopt;
+      long long size = static_cast<long long>(whole->size());
+      s::optional<long long> from =
+          sub->first ? const_int(sub->first, peek()) : 1;
+      s::optional<long long> to =
+          sub->last ? const_int(sub->last, peek()) : size;
+      // parse_substring checked constant bounds of a fixed-length target
+      if (not from or not to) return s::nullopt;
+      if (*from > *to) return s::string();
+      if (*from < 1 or *to > size) return s::nullopt;
+      return whole->substr(static_cast<s::size_t>(*from - 1),
+                           static_cast<s::size_t>(*to - *from + 1));
     }
     auto* cat = dynamic_cast<const BinaryOp*>(n);
     if (cat == nullptr or cat->op != BOP::CAT) return s::nullopt;

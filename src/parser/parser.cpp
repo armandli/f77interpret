@@ -1791,9 +1791,17 @@ Expr Parser::parse_primary() {
   if (mPos >= mEnd) unexpected(peek());
   switch (peek().type) {
   case TT::INT_LITERAL: case TT::RL_LITERAL: case TT::DBL_LITERAL:
-  case TT::CMPX_LITERAL: case TT::CHR_LITERAL: case TT::HOLLERITH:
-  case TT::TRUE: case TT::FALSE:
+  case TT::CMPX_LITERAL: case TT::HOLLERITH: case TT::TRUE: case TT::FALSE:
     return parse_literal();
+
+  // a substring of a constant, '(I5)X'(1:4), is Fortran 90 that gfortran
+  // -std=legacy accepts
+  case TT::CHR_LITERAL: {
+    Expr literal = parse_literal();
+    if (at(TT::LPAREN) and group_has_colon(mPos))
+      return parse_substring(s::move(literal));
+    return literal;
+  }
 
   // gfortran -std=legacy: "BOZ literal constant at (1) is neither a DATA
   // statement value nor an actual argument of INT/REAL/DBLE/CMPLX"
@@ -2114,17 +2122,41 @@ Expr Parser::parse_array_element(s::string_view name, FunType type) {
 }
 
 // target ( [first] : [last] ); the length is not known statically.
+// Constant bounds of a nonempty substring must lie in a target of fixed
+// length (gfortran: "Substring start index at (1) is less than one",
+// "Substring end index at (1) exceeds the string length").
 Expr Parser::parse_substring(Expr target) {
   const Token& open = peek();
   if (target.type.type != TY::CHARACTER and target.type.type != TY::UNKNOWN)
     error(open, "substring of a non-CHARACTER value");
   expect(TT::LPAREN, "'('");
+  // gfortran: "Substring end index at (1) must be of type INTEGER"
+  auto index = [&](const char* which) {
+    Expr e = parse_expr();
+    TY type = e.type.type;
+    if (type != TY::INTEGER and type != TY::UNKNOWN)
+      error(open, s::string("substring ") + which + " index must be "
+            "INTEGER, not " + type_text(e.type));
+    return s::move(e.node);
+  };
   s::unique_ptr<ASTNode> first;
-  if (not at(TT::COLON)) first = parse_expr().node;
+  if (not at(TT::COLON)) first = index("start");
   expect(TT::COLON, "':'");
   s::unique_ptr<ASTNode> last;
-  if (not at(TT::RPAREN)) last = parse_expr().node;
+  if (not at(TT::RPAREN)) last = index("end");
   expect(TT::RPAREN, "')'");
+  FunType whole = target.type;
+  if (whole.type == TY::CHARACTER and not whole.varlen) {
+    long long size = static_cast<long long>(whole.size);
+    s::optional<long long> from = first ? const_int(first.get(), open) : 1;
+    s::optional<long long> to = last ? const_int(last.get(), open) : size;
+    if (from and to and *from <= *to and *from < 1)
+      error(open, "substring start index " + s::to_string(*from) +
+            " is less than one");
+    if (from and to and *from <= *to and *to > size)
+      error(open, "substring end index " + s::to_string(*to) +
+            " exceeds the length " + s::to_string(size) + " of the string");
+  }
   FunType type(TY::CHARACTER, VT::VARLEN);
   auto node = s::make_unique<Substring>(
       target.node.get(), first.get(), last.get(), type);

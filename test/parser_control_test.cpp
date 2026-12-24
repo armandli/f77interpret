@@ -1,6 +1,5 @@
 #include <cstddef>
 
-#include <chrono>
 #include <initializer_list>
 #include <sstream>
 #include <stdexcept>
@@ -71,15 +70,6 @@ protected:
     std::ostringstream out;
     ASTPrinter().print(out, mTree.get());
     return out.str();
-  }
-
-  // seconds to parse text
-  double parse_seconds(const std::string& text) {
-    auto start = std::chrono::steady_clock::now();
-    mTree = parse(text);
-    std::chrono::duration<double> elapsed =
-        std::chrono::steady_clock::now() - start;
-    return elapsed.count();
   }
 };
 
@@ -902,33 +892,41 @@ TEST_F(ParserControlTest, EntryResultTypes) {
 // Constructs are kept on a stack with hashed DO variables and terminal
 // labels, so each statement costs O(1) whatever the nesting depth.
 TEST_F(ParserControlTest, PathologicalNestingParsesFast) {
-  const int depth = 2000;
-  std::string dos;
-  std::string shared;
-  std::string ifs = "      LOGICAL L\n";
-  std::string chain = "      LOGICAL L\n      IF (L) THEN\n";
-  for (int i = 0; i < depth; ++i) {
-    std::string var = "I" + std::to_string(i);
-    dos += "      DO " + std::to_string(10000 + i) + " " + var + " = 1, 2\n";
-    shared += "      DO 10 " + var + " = 1, 2\n";
-    ifs += "      IF (L) THEN\n      DO WHILE (L)\n";
-  }
-  for (int i = 0; i < 20000; ++i) {
-    dos += "      X = I0 + 1\n";
-    chain += "      X = 1\n      ELSE IF (L) THEN\n";
-  }
-  for (int i = depth; i-- > 0;) {
-    dos += std::to_string(10000 + i) + " CONTINUE\n";
-    ifs += "      END DO\n      END IF\n";
-  }
-  shared += "   10 CONTINUE\n      END\n";
-  dos += "      END\n";
-  ifs += "      END\n";
-  chain += "      END IF\n      END\n";
-  EXPECT_LT(parse_seconds(dos), 1.0);
-  EXPECT_LT(parse_seconds(shared), 1.0);
-  EXPECT_LT(parse_seconds(ifs), 1.0);
-  EXPECT_LT(parse_seconds(chain), 1.0);
+  // n labelled DO loops nested, with 10 n statements inside
+  expect_linear_parse([](int n) {
+    std::string text;
+    for (int i = 0; i < n; ++i)
+      text += "      DO " + std::to_string(10000 + i) + " I" +
+              std::to_string(i) + " = 1, 2\n";
+    for (int i = 0; i < 10 * n; ++i)
+      text += "      X = I0 + 1\n";
+    for (int i = n; i-- > 0;)
+      text += std::to_string(10000 + i) + " CONTINUE\n";
+    return text + "      END\n";
+  }, 500);
+  // n nested DO loops sharing one terminal statement
+  expect_linear_parse([](int n) {
+    std::string text;
+    for (int i = 0; i < n; ++i)
+      text += "      DO 10 I" + std::to_string(i) + " = 1, 2\n";
+    return text + "   10 CONTINUE\n      END\n";
+  }, 2000);
+  // IF blocks and DO WHILE loops alternating, 2 n deep
+  expect_linear_parse([](int n) {
+    std::string text = "      LOGICAL L\n";
+    for (int i = 0; i < n; ++i)
+      text += "      IF (L) THEN\n      DO WHILE (L)\n";
+    for (int i = 0; i < n; ++i)
+      text += "      END DO\n      END IF\n";
+    return text + "      END\n";
+  }, 500);
+  // an IF block with n ELSE IF branches
+  expect_linear_parse([](int n) {
+    std::string text = "      LOGICAL L\n      IF (L) THEN\n";
+    for (int i = 0; i < n; ++i)
+      text += "      X = 1\n      ELSE IF (L) THEN\n";
+    return text + "      END IF\n      END\n";
+  }, 5000);
   EXPECT_EQ(as<If>(body(*mTree).stmts.at(1))->conditions.size(), 20001u);
 }
 

@@ -524,11 +524,12 @@ struct Save : ASTNode {
   ~Save() override = default;
 };
 
-// I/O specifier names (F77 12.8, 12.10).
+// I/O specifier names (F77 12.8, 12.10), plus the Fortran 90 ACTION and
+// POSITION of OPEN and INQUIRE that legacy code uses (ADR-030).
 enum class IOS : int {
   UNIT, FMT, REC, IOSTAT, ERR, END, FILE, STATUS, ACCESS, FORM, RECL, BLANK,
   EXIST, OPENED, NUMBER, NAMED, NAME, SEQUENTIAL, DIRECT, FORMATTED,
-  UNFORMATTED, NEXTREC,
+  UNFORMATTED, NEXTREC, ACTION, POSITION,
 };
 
 // One specifier of an I/O statement. value is an expression, a variable the
@@ -712,8 +713,9 @@ struct BlockData : ASTNode {
   ~BlockData() override = default;
 };
 
-// variable(first:last); target is a Var or an Indexing, first and last are
-// nullptr when omitted.
+// variable(first:last); target is a Var, an Indexing or a character
+// constant Lit ('(I5)X'(1:4), Fortran 90, accepted by gfortran -std=legacy);
+// first and last are nullptr when omitted.
 struct Substring : ASTNode {
   ASTNode* target;
   ASTNode* first;

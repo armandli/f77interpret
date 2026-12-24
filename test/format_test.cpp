@@ -134,7 +134,6 @@ TEST(FormatTest, RejectedFormats) {
     {"(Q)", "unexpected 'Q' in the format"},
     {"(K5)", "unexpected 'K' in the format"},
     {"(I5,\\)", "unexpected '\\' in the format"},
-    {"(H)", "unexpected 'H' in the format"},
     {"(2 3Habc)", "Hollerith text shorter than its count in the format"},
     {"(0Habc)", "Hollerith count must be positive in the format"},
     {"('abc)", "unterminated character constant in the format"},
@@ -142,7 +141,6 @@ TEST(FormatTest, RejectedFormats) {
     {"(I5,(I3)", "unexpected end of the format (missing ')')"},
     {"I5", "a format must start with '('"},
     {"", "a format must start with '('"},
-    {"(I99999999999)", "number too large in the format"},
   };
   for (const auto& c : cases)
     EXPECT_EQ(canonical(c[0]), std::string("error: ") + c[1]) << c[0];
@@ -159,6 +157,29 @@ TEST(FormatTest, LaterStandardsAreNotSupported) {
   EXPECT_EQ(canonical("(*(I5))"),
             "error: unlimited format repeat '*' (Fortran 2008) is not "
             "supported");
+  EXPECT_EQ(canonical("(DP,F10.2)"),
+            "error: Fortran 2003 edit descriptor 'DP' is not supported");
+  EXPECT_EQ(canonical("(RP,F10.2)"),
+            "error: Fortran 2003 edit descriptor 'RP' is not supported");
+}
+
+// gfortran -std=legacy accepts H without a count inconsistently ((H, I3)
+// and (I3,H,I2) parse, (1X,H) does not; at run time it is 1H) and widths
+// above INT32_MAX, which its run time misreads: both rejected (ADR-032).
+TEST(FormatTest, BareHollerithAndHugeNumbersAreRejected) {
+  for (const char* spec : {"(H)", "(H, I3)", "(I3,H,I2)", "(H I3)",
+                           "(I3,h,)", "(1PH,)"})
+    EXPECT_EQ(canonical(spec),
+              "error: H edit descriptor without a count is not supported in "
+              "the format") << spec;
+  for (const char* spec : {"(I2147483648)", "(2147483648I3)",
+                           "(I99999999999)", "(F2147483648.2)",
+                           "(2147483648X)"})
+    EXPECT_EQ(canonical(spec),
+              "error: number too large in the format (the limit is "
+              "2147483647)") << spec;
+  EXPECT_EQ(canonical("(I2147483647)"), "I2147483647");
+  EXPECT_EQ(canonical("(2HAB,I3)"), "2HAB,I3");
 }
 
 TEST(FormatTest, CharacterAndHollerithText) {
