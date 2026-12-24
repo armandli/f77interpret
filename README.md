@@ -34,16 +34,32 @@ Outputs: `build/bin/f77interpret`, `build/bin/f77interpret_test`, `build/compile
 ## Running
 
 ```sh
-./build/bin/f77interpret [file.f]              # no file -> interactive REPL
+./build/bin/f77interpret file.f                # run a program
+./build/bin/f77interpret                       # interactive REPL
+./build/bin/f77interpret --debug-bytecode file.f # print the bytecode, do not run
+./build/bin/f77interpret --debug-trace file.f  # trace each instruction to stderr
 ./build/bin/f77interpret --debug-parser file.f # print the file's AST
 ./build/bin/f77interpret --debug-parser        # REPL that parses each block
 ./build/bin/f77interpret --debug-tokenizer     # REPL that prints tokens
 ./build/bin/f77interpret -I inc -I lib file.f   # INCLUDE search paths
 ```
 
-Executing a program is not implemented yet: a file given without
-`--debug-parser` is parsed, syntax errors are reported, and the run ends with
-exit code 1. The REPL starts only when no file is given.
+The main program runs with all F77 types, arrays, control flow, `STOP`,
+`PAUSE` and list-directed output (`PRINT *`, `WRITE(*,*)`), printed as
+gfortran prints it. Not implemented yet, and reported with their line before
+anything runs: calls and function references, intrinsics, `DATA`, `COMMON`,
+`EQUIVALENCE`, `READ`, formatted output and other files. The REPL parses but
+does not run its input.
+
+The exit status is the `STOP` code (0 without one), 1 for syntax errors and
+unsupported features, and 70 for run-time errors, which name the line:
+
+```
+prog.f: runtime error: line 3: subscript 4 of dimension 1 of the array 'A' is outside its bounds 1:3
+```
+
+Variables start as zero, `CHARACTER` variables as blanks. A program may use
+4 GiB of storage.
 
 Expressions and implied DO lists may nest 512 levels deep (parentheses,
 arguments, subscripts); deeper input is reported as `expression nested too
@@ -85,7 +101,8 @@ make test
 ```
 
 Unit tests use Google Test (`test/*_test.cpp`); each test case is registered
-with CTest via `gtest_discover_tests`, plus CLI tests for `--debug-parser`.
+with CTest via `gtest_discover_tests`, plus CLI tests.
+`test/programs/*.f` are run and compared with gfortran's output in `*.out`.
 `test/resource_test.cpp` checks every sample in `resource/` against its
 expected outcome (gfortran `-std=legacy -fsyntax-only` is the reference).
 
@@ -97,9 +114,10 @@ graph TD
     tokenizer["Lexer\n(fixed-form columns, tokens)"]
     parser["Parser\n(recursive descent: program units, statements,\nexpressions, labels, statement order)"]
     ast["AST + per-unit SymbolTable"]
-    interpreter["Interpreter (planned)"]
+    compiler["Compiler\n(storage layout, typed bytecode)"]
+    vm["VM\n(stack machine, list-directed output)"]
 
-    src --> tokenizer --> parser --> ast --> interpreter
+    src --> tokenizer --> parser --> ast --> compiler --> vm
 ```
 
 ### Key Abstractions
@@ -111,6 +129,10 @@ graph TD
   a nested statement body; `Parser::parse_block()` parses REPL blocks of one
   session. Errors are `syntax_error("line N: ...")`.
 - `ASTPrinter` prints the tree (`--debug-parser`).
+- `Compiler::compile()` turns the main program into a `Chunk` of bytecode;
+  what is not supported throws `compile_error`. `Disassembler` prints it.
+- `VM::run()` executes a chunk on given streams and returns the exit status;
+  errors are `execution_error("line N: ...")`.
 
 `docs/memory/architecture.md` holds the full class diagram and
 `docs/memory/adr.md` the decisions (gfortran `-std=legacy` compatibility,

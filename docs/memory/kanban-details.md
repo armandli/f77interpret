@@ -5,19 +5,27 @@ Item ids match the ids on the board; the board alone records status.
 
 ## interp-core
 
-runtime values and type promotion, implicit typing, arrays (column-major), character pad/truncate, control flow, list-directed I/O, STOP; a branch to a shared DO terminal from an outer sharing loop's body (ADR-034) executes the terminal statement, then ends the current iteration of the innermost sharing loop that contains the branch; Data and other specification nodes inside DO/IF bodies (DATA as a DO terminal, ADR-025) are load-time declarations, not executed statements
+runtime values and type promotion, implicit typing, arrays (column-major), character pad/truncate, control flow, list-directed I/O, STOP; a branch to a shared DO terminal from an outer sharing loop's body (ADR-034) executes the terminal statement, then ends the current iteration of the innermost sharing loop that contains the branch; Data and other specification nodes inside DO/IF bodies (DATA as a DO terminal, ADR-025) are load-time declarations, not executed statements. Done (ADR-047): compiler to typed bytecode and stack VM for the main program (src/interp: chunk, compiler, const_fold, arith, vm, list_output, disassembler), all INTEGER, LOGICAL, REAL*4/8, COMPLEX*8/16 and CHARACTER kinds, arrays to rank 15 with checked subscripts and substrings, all control flow including ASSIGN and assigned GO TO, STOP and PAUSE, list-directed PRINT and WRITE to unit 6 with gfortran's bytes, --debug-bytecode and --debug-trace, statement lines in the AST. About 6000 random programs compared with gfortran; the differences left are in ADR-047. Left to other items: list-directed READ (interp-list-read), the REPL (interp-repl), procedures, intrinsics, COMMON, DATA and BOZ values (interp-procedures), other units, ERR= and IOSTAT= (interp-formatted-io)
 
 ## interp-procedures
 
-call by reference, function results, arrays as arguments, intrinsic function library, COMMON, SAVE, DATA initialization; a DATA value may be a Substring node with constant bounds of a character constant (its rtype holds the length); Call::arguments of an intrinsic may hold nullptr for an optional argument omitted before KIND= (CMPLX(X, KIND=8), INDEX(S, T, KIND=8)); a reference to an intrinsic may have the static type UNKNOWN (REAL*8 AMAX1, then AMAX1(X, Y); TRANSFER; ADR-024): its value has the intrinsic's own type, found at run time and converted as needed
+call by reference, function results, arrays as arguments, intrinsic function library, COMMON, SAVE, DATA initialization; a DATA value may be a Substring node with constant bounds of a character constant (its rtype holds the length); Call::arguments of an intrinsic may hold nullptr for an optional argument omitted before KIND= (CMPLX(X, KIND=8), INDEX(S, T, KIND=8)); a reference to an intrinsic may have the static type UNKNOWN (REAL*8 AMAX1, then AMAX1(X, Y); TRANSFER; ADR-024): its value has the intrinsic's own type, found at run time and converted as needed; from interp-core: how calls fit the VM is in ADR-047 (2); statement function references; BOZ constants as DATA values and as arguments of INT, REAL, DBLE and CMPLX (the compiler reports them as not supported); array bounds and CHARACTER lengths that are not constant; PARAMETER values and bounds that refer to intrinsics use what the parser folded (Param::int_value, real_value)
 
 ## interp-formatted-io
 
-FORMAT execution with format reversion, internal files, file units, sequential and direct access; formats arrive parsed as flat FormatItem lists (Format::items, ADR-032), constant character formats on IoStmt::format, variable ones must be parsed at run time with parse_format(text, true); OPEN and INQUIRE (moved from parser-io-followups-2): ACCESS='APPEND' is sequential access positioned at the end, INQUIRE ACCESS= then returns SEQUENTIAL and POSITION= APPEND (gfortran), implement STATUS='REPLACE', ACTION= and POSITION= (IOS::ACTION, IOS::POSITION); substring bounds that are not constant are checked at run time only
+FORMAT execution with format reversion, internal files, file units, sequential and direct access; formats arrive parsed as flat FormatItem lists (Format::items, ADR-032), constant character formats on IoStmt::format, variable ones must be parsed at run time with parse_format(text, true); OPEN and INQUIRE (moved from parser-io-followups-2): ACCESS='APPEND' is sequential access positioned at the end, INQUIRE ACCESS= then returns SEQUENTIAL and POSITION= APPEND (gfortran), implement STATUS='REPLACE', ACTION= and POSITION= (IOS::ACTION, IOS::POSITION); substring bounds that are not constant are checked at run time only; from interp-core: units other than 6 (also through a variable, opcode UNIT), ERR=, IOSTAT= and unformatted output are compile errors now
 
 ## interp-storage-association
 
-EQUIVALENCE, ENTRY, alternate returns, ASSIGN and assigned GOTO, BLOCK DATA
+EQUIVALENCE, ENTRY, alternate returns, ASSIGN and assigned GOTO, BLOCK DATA; ASSIGN and assigned GO TO to statement labels are done (interp-core), an ASSIGNed FORMAT label is stored and waits for formatted I/O
+
+## interp-list-read
+
+list-directed READ (READ *, READ(*,*), READ(5,*)) from unit 5: separators, repeat counts, null values, slashes, quoted strings over records, conversion errors and END=; PAUSE reads the same stream
+
+## interp-repl
+
+execute the blocks of a REPL session after parsing them: one session main program whose storage, labels and definitions persist between blocks, so the compiler must be able to go on with an existing chunk and storage; run-time errors must leave the session usable; the bytecode options in the REPL; run_repl has the TODO
 
 ## ast-deep-nesting-2
 

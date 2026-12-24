@@ -20,6 +20,8 @@ struct Config {
   bool line_limit = true;
   bool debug_tokenizer = false;
   bool debug_parser = false;
+  bool debug_bytecode = false;
+  bool debug_trace = false;
 };
 
 } // namespace f77i

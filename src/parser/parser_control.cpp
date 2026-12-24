@@ -99,6 +99,7 @@ void Parser::parse_if() {
     If& block = *node;
     append(current_body().stmts, s::move(node));
     int line = start.lno + 1;
+    block.line = line;
     int outer = open_block("IF block", line, current_block());
     int branch = open_block("IF block", line, outer);
     mUnit.constructs.push_back(Construct{&block.blocks.back(), &block,
@@ -116,7 +117,9 @@ void Parser::parse_if() {
   // the label belongs to the IF statement, not to its statement
   int label = mLabel;
   mLabel = kInvalidLabel;
-  append(node->blocks.back().stmts, parse_consequent());
+  s::unique_ptr<ASTNode> consequent = parse_consequent();
+  consequent->line = start.lno + 1;
+  append(node->blocks.back().stmts, s::move(consequent));
   mLabel = label;
   add_statement(s::move(node), start);
 }
@@ -156,6 +159,7 @@ void Parser::parse_else_if() {
   cond.node.release();
   block.blocks.emplace_back();
   block.blocks.back().label = mLabel;
+  block.blocks.back().line = start.lno + 1;
   top.body = &block.blocks.back();
   close_block(top.block);
   top.block = open_block("ELSE IF block", start.lno + 1, top.outer);
@@ -175,9 +179,17 @@ void Parser::parse_else() {
     error(start, "second ELSE in " + describe(top));
   block.blocks.emplace_back();
   block.blocks.back().label = mLabel;
+  block.blocks.back().line = start.lno + 1;
   top.body = &block.blocks.back();
   close_block(top.block);
   top.block = open_block("ELSE block", start.lno + 1, top.outer);
+}
+
+// The Continue that carries the label of an END, END IF or END DO.
+void Parser::append_continue(CmpStmt& body, const Token& start) {
+  auto node = s::make_unique<Continue>(mLabel);
+  node->line = start.lno + 1;
+  append(body.stmts, s::move(node));
 }
 
 // A labelled END IF becomes a Continue after the If: a branch to it
@@ -191,8 +203,7 @@ void Parser::parse_end_if() {
                      ? s::string("END IF without a matching IF THEN")
                      : "END IF inside " + describe(mUnit.constructs.back()));
   close_construct();
-  if (mLabel != kInvalidLabel)
-    append(current_body().stmts, s::make_unique<Continue>(mLabel));
+  if (mLabel != kInvalidLabel) append_continue(current_body(), start);
 }
 
 // ------------------------------------------------------------------
@@ -291,6 +302,7 @@ void Parser::open_loop(
     int terminal)
 {
   ASTNode* node = loop.get();
+  node->line = at.lno + 1;
   append(current_body().stmts, s::move(loop));
   CK kind = var.empty() ? CK::DO_WHILE : CK::DO;
   int block = open_block(var.empty() ? "DO WHILE loop" : "DO loop",
@@ -315,8 +327,7 @@ void Parser::parse_end_do() {
   if (top.terminal != kInvalidLabel and mLabel != top.terminal)
     error(start, "END DO of " + describe(top) + " must be labelled " +
           s::to_string(top.terminal));
-  if (mLabel != kInvalidLabel)
-    append(top.body->stmts, s::make_unique<Continue>(mLabel));
+  if (mLabel != kInvalidLabel) append_continue(*top.body, start);
   if (top.terminal != kInvalidLabel) {
     end_do_loops(start);
     return;

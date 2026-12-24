@@ -1,0 +1,146 @@
+#include <disassembler.h>
+
+#include <algorithm>
+#include <iomanip>
+#include <sstream>
+#include <string>
+
+#include <arith.h>
+
+namespace f77i {
+
+namespace {
+
+s::string real_text(double value, int digits) {
+  s::ostringstream out;
+  out << s::setprecision(digits) << value;
+  return out.str();
+}
+
+} // namespace
+
+s::ostream& Disassembler::print(s::ostream& out) const {
+  out << "storage " << mChunk.storage_size << " bytes, stack "
+      << mChunk.stack_size << " slots\n";
+  for (const Variable& v : mChunk.variables)
+    out << s::setw(8) << v.offset << "  " << v.name << " (" << v.size
+        << " bytes)\n";
+  for (const LabelTarget& t : mChunk.labels)
+    out << "   label " << t.label << " -> " << t.target << " @" << t.enter
+        << ":" << t.exit << "\n";
+  for (s::size_t offset = 0; offset < mChunk.code.size();)
+    offset = print_instruction(out, offset);
+  return out;
+}
+
+s::size_t Disassembler::print_instruction(
+    s::ostream& out,
+    s::size_t offset) const
+{
+  const OpInfo& info = op_info(static_cast<Op>(mChunk.code[offset]));
+  int line = mChunk.line_at(offset);
+  // a new line always starts a new run at its first instruction
+  bool repeated = offset > 0 and mChunk.line_at(offset - 1) == line;
+  out << s::setw(6) << s::setfill('0') << offset << s::setfill(' ') << " ";
+  if (repeated) out << s::setw(5) << "|";
+  else out << s::setw(5) << line;
+  out << "  ";
+  s::size_t operands = info.operands == VARIES
+      ? 1 + mChunk.code[offset + 1]
+      : static_cast<s::size_t>(info.operands);
+  if (operands == 0) {
+    out << info.name << "\n";
+    return offset + 1;
+  }
+  out << s::left << s::setw(12) << info.name << s::right;
+  print_operands(out, offset);
+  out << "\n";
+  return offset + 1 + operands;
+}
+
+void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
+  auto op = static_cast<Op>(mChunk.code[offset]);
+  const s::uint32_t* args = &mChunk.code[offset + 1];
+  auto target = [&](s::uint32_t at) { out << " -> " << at; };
+  switch (op) {
+  case Op::CONST_I: case Op::CONST_L:
+    out << " " << slot_int(mChunk.constants[args[0]]);
+
+  break; case Op::CONST_R4:
+    out << " " << real_text(slot_r4(mChunk.constants[args[0]]), 9);
+
+  break; case Op::CONST_R8:
+    out << " " << real_text(slot_r8(mChunk.constants[args[0]]), 17);
+
+  break; case Op::CONST_C8: {
+    Complex<float> z = slot_c8(mChunk.constants[args[0]]);
+    out << " (" << real_text(z.re, 9) << "," << real_text(z.im, 9) << ")";
+  }
+
+  break; case Op::CONST_S:
+    out << " '" << s::string_view(mChunk.text).substr(args[0], args[1])
+        << "'";
+
+  break; case Op::LOAD_I1: case Op::LOAD_I2: case Op::LOAD_I4:
+  case Op::LOAD_R4: case Op::LOAD_8: case Op::LOAD_16: case Op::STORE_1:
+  case Op::STORE_2: case Op::STORE_4: case Op::STORE_8: case Op::STORE_16:
+    out << " " << args[0] << " ; " << storage_name(args[0]);
+
+  break; case Op::REF_S:
+    out << " " << args[0] << " " << args[1] << " ; "
+        << storage_name(args[0]);
+
+  break; case Op::ELEM1: case Op::ELEM2: case Op::ELEM: case Op::OUT_ARRAY:
+    out << " " << args[0] << " ; " << mChunk.arrays[args[0]].name;
+
+  break; case Op::SUBSTR:
+    out << " " << ((args[0] & SUBSTR_FIRST) != 0 ? "first" : "") << ":"
+        << ((args[0] & SUBSTR_LAST) != 0 ? "last" : "") << " ; "
+        << mChunk.names[args[1]];
+
+  break; case Op::AND: case Op::OR: case Op::JUMP: case Op::JUMP_TRUE:
+  case Op::JUMP_FALSE:
+    target(args[0]);
+
+  break; case Op::SIGN_JUMP_I: case Op::SIGN_JUMP_R4: case Op::SIGN_JUMP_R8:
+    for (int i = 0; i < 3; ++i)
+      target(args[i]);
+
+  break; case Op::JUMP_TABLE:
+    for (s::uint32_t i = 1; i <= args[0]; ++i)
+      target(args[i]);
+
+  break; case Op::JUMP_LABEL:
+    if (args[0] == Chunk::NO_LIST) out << " any";
+    else
+      for (int label : mChunk.label_lists[args[0]])
+        out << " " << label;
+    out << " @" << args[1];
+
+  break; case Op::DO_I: case Op::NEXT_I:
+    out << " " << args[0] << " " << args[1] << " " << args[2];
+    target(args[3]);
+    out << " ; " << storage_name(args[0]);
+
+  break; case Op::DO_R4: case Op::DO_R8: case Op::NEXT_I4: case Op::NEXT_R4:
+  case Op::NEXT_R8:
+    out << " " << args[0] << " " << args[1];
+    target(args[2]);
+    out << " ; " << storage_name(args[0]);
+
+  break; default:
+    out << " " << args[0];
+  }
+}
+
+s::string Disassembler::storage_name(s::uint32_t offset) const {
+  auto after = s::upper_bound(
+      mChunk.variables.begin(), mChunk.variables.end(), offset,
+      [](s::uint32_t at, const Variable& v) { return at < v.offset; });
+  if (after == mChunk.variables.begin()) return "?";
+  const Variable& v = *(after - 1);
+  s::uint32_t within = offset - v.offset;
+  return within == 0 ? v.name : v.name + "+" + s::to_string(within);
+}
+
+} // namespace f77i

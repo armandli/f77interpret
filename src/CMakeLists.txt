@@ -1,6 +1,14 @@
 add_library(f77interpret_lib STATIC
     f77interpret.cpp
     app/repl.cpp
+    app/run_file.cpp
+    interp/arith.cpp
+    interp/chunk.cpp
+    interp/compiler.cpp
+    interp/const_fold.cpp
+    interp/disassembler.cpp
+    interp/list_output.cpp
+    interp/vm.cpp
     lexer/lexer.cpp
     lexer/source_file.cpp
     lexer/interactive_source_file.cpp
@@ -21,7 +29,13 @@ target_include_directories(f77interpret_lib PUBLIC
     ${CMAKE_SOURCE_DIR}/src/lexer
     ${CMAKE_SOURCE_DIR}/src/parser
     ${CMAKE_SOURCE_DIR}/src/app
+    ${CMAKE_SOURCE_DIR}/src/interp
 )
 target_link_libraries(f77interpret_lib PRIVATE f77i_warnings)
+# a*b+c is two roundings, as gfortran computes it, also on processors that
+# could fuse them (ADR-047)
+if(NOT MSVC)
+  target_compile_options(f77interpret_lib PRIVATE -ffp-contract=off)
+endif()
 
 add_subdirectory(app)

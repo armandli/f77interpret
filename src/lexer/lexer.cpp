@@ -529,7 +529,10 @@ s::size_t Lexer::tryParseSignedNumber(s::string_view code, s::size_t i) const {
     // optional decimal point
     if (j < n and code[j] == '.') {
       char next = (j + 1 < n) ? code[j + 1] : '\0';
-      if (not s::isalpha(static_cast<unsigned char>(next))) {
+      // 1.D0, but not the operator of 1.EQ.2
+      bool exponent = is_exponent_letter(next) and
+                      exponent_end(code, j + 1) != s::string_view::npos;
+      if (exponent or not s::isalpha(static_cast<unsigned char>(next))) {
         j++; // consume '.'
         while (j < n and s::isdigit(static_cast<unsigned char>(code[j])))
           j++;

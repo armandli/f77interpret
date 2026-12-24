@@ -16,6 +16,8 @@ classDiagram
             +bool line_limit
             +bool debug_tokenizer
             +bool debug_parser
+            +bool debug_bytecode
+            +bool debug_trace
         }
         class TT {
             <<enumeration>>
@@ -124,6 +126,7 @@ classDiagram
             +vector~LineOrigin~ lines
             +where(lno int) string
             +where(origin LineOrigin) string
+            +line_text(map SourceMap*, line int)$ string
         }
         class SourceBase {
             <<abstract>>
@@ -166,6 +169,7 @@ classDiagram
         class ASTNode {
             <<abstract>>
             +int label
+            +int line
             +ASTNode()
             +ASTNode(label int)
             +~ASTNode() virtual
@@ -1150,9 +1154,188 @@ classDiagram
         +repl_line(line string_view) string
         +run_repl(in istream, out ostream, err ostream, config Config) int
     }
-    main --> Config : creates
-    main --> Parser : uses (file mode, CLI11 argv)
-    main --> ASTPrinter : uses (--debug-parser)
+    class run_file_h {
+        +int RUNTIME_ERROR_STATUS$
+        +run_file(in istream, out ostream, err ostream, config Config) int
+    }
+    class compile_error {
+        +string msg
+    }
+    class execution_error {
+        +string msg
+    }
+    class Op {
+        <<enumeration>>
+        CONST_x LOAD_x STORE_x ELEM LOADX_x STOREX_x
+        REF_S SUBSTR CONCAT COMPARE_S STORE_S FREE_TEMPS
+        typed arithmetic, conversions and comparisons
+        AND OR JUMP_x SIGN_JUMP_x DO_x NEXT_x
+        UNIT OUT_x HALT STOP_x PAUSE_x
+    }
+    class OpInfo {
+        +string_view name
+        +int operands
+        +int pops
+        +int pushes
+        +op_info(op Op)$ const OpInfo&
+    }
+    class ArrayDim {
+        +int64_t lower
+        +int64_t upper
+        +uint64_t stride
+    }
+    class LineRun {
+        +uint32_t start
+        +int line
+    }
+    class ArrayDesc {
+        +string name
+        +vector~ArrayDim~ dims
+        +uint64_t count
+        +FunType type
+        +uint32_t base
+    }
+    class Variable {
+        +string name
+        +uint64_t size
+        +FunType type
+        +uint32_t offset
+    }
+    class LabelTarget {
+        +int label
+        +uint32_t target
+        +uint32_t enter
+        +uint32_t exit
+    }
+    class Chunk {
+        +vector~uint32_t~ code
+        +vector~Slot~ constants
+        +string text
+        +vector~ArrayDesc~ arrays
+        +vector~Variable~ variables
+        +vector~string~ names
+        +vector~LabelTarget~ labels
+        +vector~IntList~ label_lists
+        +vector~LineRun~ lines
+        +uint64_t storage_size
+        +size_t stack_size
+        +line_at(offset size_t) int
+    }
+    class Constant {
+        +Int128 integer
+        +double re
+        +double im
+        +uint32_t text
+        +uint32_t length
+    }
+    class const_fold_h {
+        +real_constant(text string, size size_t) double
+        +integer_constant(text string) optional~Int128~
+        +convert_constant(value Constant, from FunType, to FunType) Constant
+        +fold_arithmetic(op BOP, type FunType, left Constant, right Constant, int_power bool) optional~Constant~
+        +fold_comparison(op BOP, type FunType, left Constant, right Constant) bool
+        +negated(value Constant, type FunType) Constant
+    }
+    class arith_h {
+        +wrap_add wrap_sub wrap_mul wrap_div wrap_pow
+        +to_integer~Int~(v Real) Int
+        +pow_int4 pow_int8 pow_int pow_small pow_complex
+        +load_as store_as load_int store_int
+        +compare_text(a string, b string) int
+    }
+    class Compiler {
+        +uint64_t MAX_STORAGE$
+        +Compiler(map SourceMap*)
+        +compile(file TransUnit) Chunk
+        #run_tasks(base size_t) void
+        #compile_body(body vector~ASTNode*~) void
+        #cell(name string, type FunType) const Cell&
+        #resolve_labels() void
+        -vector~ExprTask~ mTasks
+        -vector~Operand~ mOperands
+        -vector~StmtTask~ mWork
+        -vector~Loop~ mLoops
+        -umap~int, Terminal~ mTerminals
+        -KeyMap~Cell~ mCells
+        -Chunk mChunk
+        -const SourceMap* mMap
+        -uint32_t mReturnCell
+    }
+    class Loop {
+        +const vector~ASTNode*~* body
+        +size_t exit
+        +size_t gotos
+        +vector~size_t~ landings
+        +uint32_t start
+        +uint32_t cells
+        +int terminal
+        +int block
+        +bool lands
+    }
+    class ListOutput {
+        +ListOutput(out ostream, each_record bool)
+        +begin() void
+        +end() void
+        +abandon() void
+        +flush() void
+        +integer(value int64_t, size size_t) void
+        +logical(value bool) void
+        +real(value Real) void
+        +complex(value Complex) void
+        +text(value string) void
+    }
+    class VMOptions {
+        +bool trace
+        +bool flush_records
+    }
+    class VM {
+        +VM(chunk Chunk, in istream, out ostream, err ostream, map SourceMap*, options VMOptions)
+        +run() int
+        #execute~TRACE~() int
+        #fail(ip uint32_t*, message string) void
+        -Chunk mChunk
+        -ListOutput mOutput
+        -bytes mStorage
+        -vector~Slot~ mStack
+        -TempText mTemps
+        -bool mTrace
+    }
+    class Disassembler {
+        +Disassembler(chunk Chunk)
+        +print(out ostream) ostream
+        +print_instruction(out ostream, offset size_t) size_t
+    }
+    main --> run_file_h : file mode
+    run_file_h --> SourceFile : tokens, source map
+    run_file_h --> Parser : parse
+    run_file_h --> ASTPrinter : --debug-parser
+    run_file_h --> Compiler : compile
+    run_file_h --> Disassembler : --debug-bytecode
+    run_file_h --> VM : run
+    Compiler --> TransUnit : reads the main program
+    Compiler --> SymbolTable : resolves names
+    Compiler --> const_fold_h : folds constants
+    Compiler --> parser_util_h : uses
+    Compiler --> SourceMap : names included files
+    Compiler --> Loop : open loops
+    Compiler --> Chunk : produces
+    Compiler ..> compile_error : throws
+    Chunk --> Op : code
+    Chunk --> ArrayDesc : arrays
+    ArrayDesc --> ArrayDim : dims
+    Chunk --> LineRun : lines
+    Chunk --> Variable : variables
+    Chunk --> LabelTarget : labels
+    Op --> OpInfo : described by
+    VM --> Chunk : executes
+    VM --> SourceMap : names included files
+    VM --> ListOutput : list-directed output
+    VM --> arith_h : arithmetic
+    VM --> Disassembler : --debug-trace
+    VM --> VMOptions : options
+    VM ..> execution_error : throws
+    Disassembler --> Chunk : reads
+    main --> Config : creates (CLI11 argv)
     main --> repl_h : interactive mode
     repl_h --> InteractiveSourceFile : appends blocks
     repl_h --> Parser : parse_block (--debug-parser)

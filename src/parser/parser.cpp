@@ -230,6 +230,7 @@ s::unique_ptr<TransUnit> Parser::parse() {
   while (next_statement()) {
     const Token& first = peek();
     s::unique_ptr<ASTNode> unit = parse_unit();
+    unit->line = first.lno + 1;
     if (dynamic_cast<Prog*>(unit.get()) != nullptr) {
       if (main_seen) error(first, "a second main program");
       main_seen = true;
@@ -975,7 +976,7 @@ void Parser::parse_body(CmpStmt& body, bool header) {
       // a labelled END may be a branch target
       if (mLabel != kInvalidLabel) {
         define_label(mLabel, peek().lno + 1, 0, 0, LK::TARGET);
-        append(body.stmts, s::make_unique<Continue>(mLabel));
+        append_continue(body, peek());
       }
       mPos = mEnd;
       end_statement();
@@ -1165,9 +1166,13 @@ void Parser::parse_statement() {
       if (not executable)
         kind = first == TT::FORMAT ? LK::FORMAT
              : first == TT::ENTRY ? LK::ENTRY : LK::NOT_EXECUTABLE;
-      if (not parse_specification(current_body())) {
+      CmpStmt& body = current_body();
+      s::size_t old_size = body.stmts.size();
+      if (not parse_specification(body)) {
         add_statement(parse_keyword_statement(), start);
       } else {
+        for (s::size_t i = old_size; i < body.stmts.size(); ++i)
+          body.stmts[i]->line = start.lno + 1;
         // DATA is the only specification statement allowed among the
         // executable ones (check_order), and it may end a DO loop
         end_do_loops(start);

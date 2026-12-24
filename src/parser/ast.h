@@ -2,6 +2,7 @@
 #define F77INTERPRET_PARSER_AST_H
 
 #include <cassert>
+#include <cstdint>
 
 #include <array>
 #include <optional>
@@ -16,11 +17,12 @@
 
 namespace f77i {
 
-enum class BOP : int {
+// one byte: an operator node keeps it in the padding after its FunType
+enum class BOP : s::uint8_t {
   ADD, SUB, MUL, DIV, POW, EQ, NE, GT, GE, LT, LE, AND, OR, NOT, EQV, NEQV, CAT, UNKNOWN
 };
 
-enum class UOP : int {
+enum class UOP : s::uint8_t {
   NEG, POS, NOT, UNKNOWN
 };
 
@@ -42,6 +44,9 @@ struct ASTNode {
   virtual void take_children(s::vector<ASTNode*>& /*out*/) {}
 
   int label;
+  // 1-based physical line a statement starts at, 0 in other nodes; a
+  // branch of an If has that of its ELSE IF or ELSE
+  int line = 0;
 
 protected:
   // In the destructor of a node that owns others.
@@ -74,7 +79,9 @@ struct CmpStmt : ASTNode {
   s::vector<ASTNode*> stmts;
 
   CmpStmt() = default;
-  CmpStmt(CmpStmt&& other) : ASTNode(other.label), stmts(s::move(other.stmts)) {}
+  CmpStmt(CmpStmt&& other) : ASTNode(other.label), stmts(s::move(other.stmts)) {
+    line = other.line;
+  }
   ~CmpStmt() override { delete_children(); }
   void take_children(s::vector<ASTNode*>& out) override {
     take_all(out, stmts);
@@ -201,13 +208,13 @@ struct Assign : ASTNode {
 };
 
 struct BinaryOp : ASTNode {
-  BOP op;
   ASTNode* left;
   ASTNode* right;
-  FunType rtype;
+  [[no_unique_address]] FunType rtype;
+  BOP op;
 
   BinaryOp(BOP op, ASTNode* left, ASTNode* right, FunType rtype, int label = kInvalidLabel)
-    : ASTNode(label), op(op), left(left), right(right), rtype(rtype) {
+    : ASTNode(label), left(left), right(right), rtype(rtype), op(op) {
     assert(op != BOP::UNKNOWN);
   }
   ~BinaryOp() override { delete_children(); }
@@ -218,12 +225,12 @@ struct BinaryOp : ASTNode {
 };
 
 struct UnaryOp : ASTNode {
-  UOP op;
   ASTNode* expr;
-  FunType rtype;
+  [[no_unique_address]] FunType rtype;
+  UOP op;
 
   UnaryOp(UOP op, ASTNode* expr, FunType rtype, int label = kInvalidLabel)
-    : ASTNode(label), op(op), expr(expr), rtype(rtype) {
+    : ASTNode(label), expr(expr), rtype(rtype), op(op) {
     assert(op != UOP::UNKNOWN);
   }
   ~UnaryOp() override { delete_children(); }
