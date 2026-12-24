@@ -587,7 +587,7 @@ TEST_F(ParserTest, PrecedenceTable) {
     {"A + B .LT. C * D", "(lt (+ A B) (* C D))", "LOGICAL"},
     {"A .LT. -B", "(lt A (neg B))", "LOGICAL"},
     {"S // T .EQ. U", "(eq (// S T) U)", "LOGICAL"},
-    {"S // T // U", "(// (// S T) U)"},
+    {"S // T // U", "(// (// S T) U)", "CHARACTER*9"},
     {".NOT. L .AND. M", "(and (not L) M)", "LOGICAL"},
     {".NOT. A .EQ. B", "(not (eq A B))", "LOGICAL"},
     {"L .AND. M .OR. N", "(or (and L M) N)", "LOGICAL"},
@@ -597,14 +597,19 @@ TEST_F(ParserTest, PrecedenceTable) {
     {"L .NEQV. M .EQV. N", "(eqv (neqv L M) N)", "LOGICAL"},
     {"A .GE. B .OR. C .NE. D", "(or (ge A B) (ne C D))", "LOGICAL"},
     {"L .AND. B + C .GT. D .OR. M", "(or (and L (gt (+ B C) D)) M)", "LOGICAL"},
-    {"A + B // C", "(// (+ A B) C)"},
-    {"A // B - C", "(// A (- B C))"},
     {"A ** -B * C", "(* (** A (neg B)) C)"},
     {"A * -B + C", "(+ (* A (neg B)) C)"},
   };
   for (const Case& c : cases)
-    EXPECT_EQ(sexpr(parse_expr(c.expr, {"LOGICAL L, M, N"}, c.x)), c.tree)
+    EXPECT_EQ(sexpr(parse_expr(c.expr, {"LOGICAL L, M, N",
+                                        "CHARACTER*3 S, T, U"}, c.x)),
+              c.tree)
         << c.expr;
+  // + and - bind tighter than //, which no valid expression shows
+  EXPECT_EQ(error_of(source({"X = A + B // 'C'", "END"})),
+            "line 1: operands of operator '//' are REAL/CHARACTER*1");
+  EXPECT_EQ(error_of(source({"X = 'A' // B - C", "END"})),
+            "line 1: operands of operator '//' are CHARACTER*1/REAL");
 }
 
 TEST_F(ParserTest, NotOperandCannotStartWithNot) {
@@ -695,9 +700,9 @@ TEST_F(ParserTest, LogicalOperandsStillValid) {
     {".NOT. I .EQ. J", TY::LOGICAL, 4},
     {"F(1) .OR. L1", TY::LOGICAL, 4},
     {"(I .LT. J) .NEQV. L", TY::LOGICAL, 4},
-    // an UNKNOWN operand (LOGICAL + INTEGER) is not reported again
-    {"(L + I) .AND. L", TY::UNKNOWN, 0},
-    {".NOT. (L + I)", TY::UNKNOWN, 0},
+    // an operand of unknown type is not reported
+    {"TRANSFER(I, L) .AND. L", TY::UNKNOWN, 0},
+    {".NOT. TRANSFER(I, L)", TY::UNKNOWN, 0},
   };
   for (const Case& c : cases) {
     FunType t = expr_type(parse_expr(c.expr, decls, target(c.type)));
@@ -816,8 +821,8 @@ TEST_F(ParserTest, AssignmentConversions) {
                 "L = 2HAB", "C = 2HAB", "Z = 2HAB", "D = 2HAB", "C = C(1:1)",
                 "END"})),
             "");
-  // UNKNOWN values stay silent: LOGICAL + INTEGER
-  EXPECT_EQ(error_of(decls + source({"X = L + I", "END"})), "");
+  // values of unknown type stay silent
+  EXPECT_EQ(error_of(decls + source({"X = TRANSFER(I, X)", "END"})), "");
 }
 
 // ============================================================
@@ -878,8 +883,9 @@ TEST_F(ParserTest, RelationalOperandTypes) {
                 "L = Z .NE. D", "L = I2 .LT. D", "L = X .GT. 1",
                 "L = L .EQV. M", "END"})),
             "");
-  // UNKNOWN operands stay silent: LOGICAL + INTEGER
-  EXPECT_EQ(error_of(decls + source({"L = L + 1 .EQ. C", "END"})), "");
+  // operands of unknown type stay silent
+  EXPECT_EQ(error_of(decls + source({"L = TRANSFER(I, C) .EQ. C", "END"})),
+            "");
 }
 
 // gfortran -std=legacy converts a statement function value to its type as
@@ -1004,10 +1010,9 @@ TEST_F(ParserTest, ResultTypes) {
     {"C(1:2)", TY::CHARACTER},
     {"KFUN(R)", TY::INTEGER},
     {"AFUN(R)", TY::REAL},
-    {"L + I", TY::UNKNOWN},
-    {"1 // 2", TY::UNKNOWN},
-    {"-L", TY::UNKNOWN},
-    {"-C", TY::UNKNOWN},
+    {"TRANSFER(I, R) + I", TY::UNKNOWN},
+    {"-TRANSFER(I, R)", TY::UNKNOWN},
+    {"C // TRANSFER(I, C)", TY::UNKNOWN},
     {"DBLE(I)", TY::DOUBLE},
     {"CMPLX(R, R)", TY::COMPLEX},
     {"CHAR(65)", TY::CHARACTER},
@@ -1029,6 +1034,46 @@ TEST_F(ParserTest, ResultTypes) {
   EXPECT_EQ(
       expr_type(parse_expr("C // C // 'AB'", decls, "CHARACTER*64")).size,
       8u);
+}
+
+// Every known operand of + - * / ** and a sign is numeric, every one of //
+// CHARACTER (gfortran -std=legacy: "Operands of binary numeric operator '+'
+// at (1) are CHARACTER(2)/INTEGER(4)").
+TEST_F(ParserTest, ArithmeticAndConcatenationOperands) {
+  const std::string decls = source({
+    "LOGICAL L", "CHARACTER*4 C", "COMPLEX Z", "DOUBLE PRECISION D",
+  });
+  struct Case { const char* stmt; const char* error; };
+  const Case cases[] = {
+    {"I = 'AB' + 1", "operands of operator '+' are CHARACTER*2/INTEGER"},
+    {"I = .TRUE. + 1", "operands of operator '+' are LOGICAL/INTEGER"},
+    {"X = D * L", "operands of operator '*' are DOUBLE PRECISION/LOGICAL"},
+    {"X = L - L", "operands of operator '-' are LOGICAL/LOGICAL"},
+    {"X = Z / C", "operands of operator '/' are COMPLEX/CHARACTER*4"},
+    {"X = 2 ** L", "operands of operator '**' are INTEGER/LOGICAL"},
+    {"I = -'AB'", "operand of unary operator '-' is CHARACTER*2"},
+    {"I = +L", "operand of unary operator '+' is LOGICAL"},
+    {"C = 1 // 2", "operands of operator '//' are INTEGER/INTEGER"},
+    {"C = 'A' // 2", "operands of operator '//' are CHARACTER*1/INTEGER"},
+    {"C = L // C", "operands of operator '//' are LOGICAL/CHARACTER*4"},
+    {"C = C // IAND(1, 2)",
+     "operands of operator '//' are CHARACTER*4/INTEGER"},
+    {"X = TRIM(C) + 1",
+     "operands of operator '+' are CHARACTER*(*)/INTEGER"},
+    {"X = 1 + BTEST(I, 2)", "operands of operator '+' are INTEGER/LOGICAL"},
+    // the other operand is named even if its type is unknown
+    {"X = TRANSFER(1, 2) + L",
+     "operands of operator '+' are UNKNOWN/LOGICAL"},
+  };
+  for (const Case& c : cases)
+    EXPECT_EQ(error_of(decls + source({c.stmt, "END"})),
+              std::string("line 5: ") + c.error) << c.stmt;
+  EXPECT_EQ(error_of(decls + source({
+                "C = C // TRIM(C)", "C = TRIM(C) // ADJUSTL(C) // ACHAR(65)",
+                "X = -Z * D ** 2 + 1", "X = IAND(1, 2) + DERF(1D0)",
+                "X = MAXVAL(TRANSFER(1, 2)) + 1", "C = C(1:2) // CHAR(65)",
+                "END"})),
+            "");
 }
 
 // gfortran ignores a type statement for an intrinsic name.

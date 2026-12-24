@@ -43,11 +43,11 @@ struct FunType {
   TY type;
   bool varlen;
 
-  explicit FunType(TY type, VT vt = VT::UNKNOWN)
+  constexpr explicit FunType(TY type, VT vt = VT::UNKNOWN)
     : size(vt == VT::VARLEN ? 0 : default_size(type)),
       type(type),
       varlen(vt == VT::VARLEN) {}
-  FunType(TY type, size_t size)
+  constexpr FunType(TY type, size_t size)
     : size(size), type(type), varlen(false) {}
 };
 

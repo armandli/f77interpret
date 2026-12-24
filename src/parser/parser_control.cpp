@@ -432,12 +432,14 @@ s::unique_ptr<ASTNode> Parser::parse_entry() {
           (sym.external ? "EXTERNAL" : "INTRINSIC"));
   // gfortran: "VARIABLE attribute conflicts with PROCEDURE attribute",
   // "cannot be called recursively"
-  if (sym.used)
+  if (sym.used or sym.value_arg)
     error(name_tok, "ENTRY name " + quoted(name) + " is already used as a "
           "variable");
-  if (sym.called)
+  // a FUNCTION entry may have the name of an intrinsic referenced before
+  if (sym.called or (sym.func_ref and mUnit.kind == UK::SUBROUTINE))
     error(name_tok, "ENTRY name " + quoted(name) + " is already called in "
           "its own unit (RECURSIVE is not supported)");
+  sym.func_ref = false;
   if (mUnit.kind == UK::SUBROUTINE) sym.external = true;
   s::vector<s::string_view> params;
   if (at(TT::LPAREN)) params = parse_dummy_args(mUnit.kind == UK::SUBROUTINE);
@@ -463,10 +465,10 @@ s::unique_ptr<ASTNode> Parser::parse_entry() {
 // At END: an entry name is not also a dummy, PARAMETER, array, COMMON or
 // DATA variable, statement function or saved; FUNCTION entries get their
 // result types, which must be compatible with the function's. References
-// to a dummy procedure before the ENTRY that introduces it name no global
-// procedure.
+// to a dummy procedure before the ENTRY that introduces it, or to a
+// statement function before its definition, name no global procedure.
 void Parser::finish_entries() {
-  if (not mUnit.entries.empty())
+  if (not mUnit.entries.empty() or not mUnit.stmt_funcs.empty())
     mGlobalRefs.erase(
         s::remove_if(
             mGlobalRefs.begin() +
@@ -474,7 +476,7 @@ void Parser::finish_entries() {
             mGlobalRefs.end(),
             [&](const GlobalRef& ref) {
               auto sym = mSymbols->find(ref.at->value);
-              return sym and sym->get().dummy;
+              return sym and (sym->get().dummy or sym->get().stmt_func);
             }),
         mGlobalRefs.end());
   FunType result = mUnit.kind == UK::FUNCTION
@@ -489,6 +491,7 @@ void Parser::finish_entries() {
                          : sym.stmt_func ? "a statement function"
                          : sym.saved ? "saved"
                          : sym.initialized ? "initialized by DATA"
+                         : sym.equivalenced ? "in EQUIVALENCE"
                          : mUnit.kind == UK::FUNCTION and
                            (sym.external or sym.intrinsic)
                              ? "a procedure" : nullptr;
@@ -511,12 +514,14 @@ s::unique_ptr<ASTNode> Parser::parse_call() {
   const Token& name_tok = peek();
   s::string_view name = expect_name("subroutine name");
   check_call(name_tok);
+  check_recursion(name_tok);
   note_call(name_tok);
   Symbol& sym = mSymbols->declare(name);
   sym.sub_ref = true;
-  add_global_ref(name_tok, FunType(TY::VOID), true,
-                 not sym.external and
-                 is_gnu_intrinsic_subroutine(name));
+  bool intrinsic = not sym.external and not sym.dummy and
+                   is_gnu_intrinsic_subroutine(name);
+  if (intrinsic) check_passed(name_tok, s::nullopt);
+  add_global_ref(name_tok, FunType(TY::VOID), true, intrinsic);
   s::vector<Expr> args;
   if (at(TT::LPAREN)) args = parse_arg_list(name_tok, true);
   return s::make_unique<Call>(

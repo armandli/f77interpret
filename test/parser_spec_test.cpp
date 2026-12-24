@@ -1112,6 +1112,152 @@ TEST_F(ParserSpecTest, KindArgumentResults) {
   });
 }
 
+// The types of the GNU_INTRINSICS table (gfortran -std=legacy): fixed, the
+// first or last argument's, all arguments' or left UNKNOWN (array-valued or
+// polymorphic).
+TEST_F(ParserSpecTest, ExtensionFunctionTypes) {
+  struct Case { const char* expr; TY type; std::size_t size; };
+  const Case cases[] = {
+    {"ACHAR(65)", TY::CHARACTER, 1},
+    {"ADJUSTL(C)", TY::CHARACTER, 5},
+    {"IAND(I, 3)", TY::INTEGER, 4},
+    {"ISHFT(J, 2)", TY::INTEGER, 8},
+    {"SCAN(C, 'A')", TY::INTEGER, 4},
+    {"LEN_TRIM(C)", TY::INTEGER, 4},
+    {"BTEST(I, 2)", TY::LOGICAL, 4},
+    {"DERF(D)", TY::DOUBLE, 8},
+    {"ERF(X)", TY::REAL, 4},
+    {"ERF(D)", TY::DOUBLE, 8},
+    {"ZABS((1D0, 2D0))", TY::DOUBLE, 8},
+    {"CDSQRT((1D0, 2D0))", TY::COMPLEX, 16},
+    {"HUGE(D)", TY::DOUBLE, 8},
+    {"KIND(1D0)", TY::INTEGER, 4},
+    {"MERGE(D, 1D0, .TRUE.)", TY::DOUBLE, 8},
+    {"CEILING(X)", TY::INTEGER, 4},
+    {"SECOND()", TY::REAL, 4},
+    {"TRANSFER(I, X)", TY::UNKNOWN, 0},
+  };
+  const std::initializer_list<std::string> decls = {
+    "CHARACTER*5 C", "INTEGER*8 J", "DOUBLE PRECISION D",
+  };
+  for (const Case& c : cases) {
+    FunType type = expr_type(parse_expr(
+        c.expr, decls, c.type == TY::CHARACTER ? "CHARACTER*9"
+                       : c.type == TY::LOGICAL ? "LOGICAL" : "REAL"));
+    EXPECT_EQ(type.type, c.type) << c.expr;
+    if (c.type != TY::UNKNOWN) EXPECT_EQ(type.size, c.size) << c.expr;
+  }
+  EXPECT_TRUE(expr_type(parse_expr("TRIM(C)", decls, "CHARACTER*9")).varlen);
+  // a declared type leaves the name the intrinsic (see
+  // DeclaredTypeOfIntrinsic for its result), the user's own procedure or
+  // array of the name does not
+  expect_errors({
+    {{"INTEGER TRIM", "CHARACTER*4 C", "C = TRIM(C) // 'A'"}, ""},
+    {{"INTEGER IAND", "EXTERNAL IAND", "I = IAND(1, 2, 3) + 1"}, ""},
+    {{"DIMENSION ACHAR(3)", "X = ACHAR(1) + 1"}, ""},
+    {{"TRIM(X) = X + 1", "Y = TRIM(1.0) + 1"}, ""},
+    {{"SUBROUTINE S(TRIM)", "Y = TRIM(1.0) + 1"}, ""},
+    {{"PRINT *, IAND(1, 2)", "END", "SUBROUTINE IAND(I)"}, ""},
+  });
+}
+
+// REAL*8 RAND: gfortran gives the first reference of some intrinsics the
+// declared type, later ones their own. Such a reference is UNKNOWN here,
+// which fits every check in any order; an IMPLICIT type changes nothing.
+TEST_F(ParserSpecTest, DeclaredTypeOfIntrinsic) {
+  expect_errors({
+    // the first reference
+    {{"REAL*8 RAND, Y", "Y = DSQRT(RAND(0))"}, ""},
+    {{"IMPLICIT REAL*8 (A-H, O-Z)", "REAL*8 RAN",
+      "Z = DSQRT(-2.D0 * DLOG(RAN(ISEED)))"}, ""},
+    {{"REAL*8 X, RAN", "X = DLOG(RAN(3))", "END", "REAL*8 FUNCTION RAN(I)",
+      "RAN = I"}, ""},
+    {{"REAL*8 ETIME, D", "DIMENSION T(2)", "D = DSQRT(ETIME(T))"}, ""},
+    {{"INTEGER ISNAN", "IF (ISNAN(X) .NE. 0) STOP"}, ""},
+    // later ones, and all with an INTRINSIC statement
+    {{"REAL*8 AMAX1, D", "D = AMAX1(X, 1.0)", "Y = ALOG(AMAX1(X, 1.0))"}, ""},
+    {{"REAL MAX0", "X = MAX0(I, J)", "DO 1 K = 1, MOD(MAX0(I, J), 3)",
+      "    1 CONTINUE"}, ""},
+    {{"REAL*8 AMAX1", "INTRINSIC AMAX1", "Z = ALOG(AMAX1(X, 1.0))"}, ""},
+    {{"INTEGER AMAX1", "I = IABS(AMAX1(AMAX1(1.0, X), 3.0))"}, ""},
+    {{"REAL*8 SNGL, D", "Y = ALOG(SNGL(EPSILON(D)))"}, ""},
+    // every other place that checks a type
+    {{"INTEGER ISNAN", "I = ISNAN(X)", "IF (ISNAN(X)) STOP"}, ""},
+    {{"REAL MAX0", "CHARACTER*9 C", "DIMENSION A(9)", "X = MAX0(I, J)",
+      "A(MAX0(I, J)) = 1", "PRINT *, C(MAX0(I, J):)",
+      "OPEN (MAX0(I, J), RECL=MAX0(I, J))", "WRITE (MAX0(I, J), *) X"}, ""},
+    // INTEGER CHAR: gfortran accepts 1.0 + CHAR(I) as the first reference
+    // and CHAR(I) // 'A', UNKNOWN fits both
+    {{"INTEGER CHAR, TRIM", "CHARACTER C", "X = 1.0 + CHAR(I) + CHAR(65)",
+      "C = CHAR(I) // TRIM(C)", "X = 1.0 + TRIM(C)"}, ""},
+    // constant references have the intrinsic's type
+    {{"REAL MAX0", "PARAMETER (N = MAX0(1, 2), K = KIND(MAX0(1, 2)))",
+      "DIMENSION A(MAX0(N, K))", "I = MOD(MAX0(1, 2), 3)"}, ""},
+    // nothing changes without a type of its own
+    {{"IMPLICIT REAL*8 (A-H, O-Z)", "Y = DSQRT(RAND(1))"},
+     "line 2: argument of DSQRT must be DOUBLE PRECISION, not REAL"},
+    {{"REAL RAND", "Y = DSQRT(RAND(1))"},
+     "line 2: argument of DSQRT must be DOUBLE PRECISION, not REAL"},
+    {{"REAL*8 SECOND, D", "D = DSQRT(SECOND())"},
+     "line 2: argument of DSQRT must be DOUBLE PRECISION, not REAL"},
+    {{"CHARACTER*7 CHAR", "X = 1.0 + CHAR(I)"},
+     "line 2: operands of operator '+' are REAL/CHARACTER*1"},
+  });
+}
+
+// gfortran: "Missing actual argument 'set' in call to 'scan'", "Too many
+// arguments in call to 'iand'".
+TEST_F(ParserSpecTest, ExtensionFunctionArgumentCounts) {
+  expect_errors({
+    {{"I = SCAN('A', KIND=4)"},
+     "line 1: missing actual argument in call to 'SCAN'"},
+    {{"I = IAND(1)"}, "line 1: missing actual argument in call to 'IAND'"},
+    {{"I = COUNT()"}, "line 1: missing actual argument in call to 'COUNT'"},
+    {{"I = IAND(1, 2, 3)"},
+     "line 1: too many arguments in call to 'IAND'"},
+    {{"I = IARGC(1)"}, "line 1: too many arguments in call to 'IARGC'"},
+    {{"I = SCAN('A', 'B', KIND=4) + IARGC()"}, ""},
+  });
+}
+
+// KIND and LEN depend on their argument's type only: constants wherever one
+// is needed (gfortran).
+TEST_F(ParserSpecTest, KindAndLenOfTypedArguments) {
+  mTree = parse(source({
+    "DOUBLE PRECISION D", "CHARACTER*5 C", "INTEGER*2 I2", "COMPLEX*16 Z",
+    "PARAMETER (K1 = KIND(1D0), K2 = KIND(D), K3 = KIND(I2))",
+    "PARAMETER (K4 = KIND(Z), K5 = KIND('AB'), K6 = KIND(.TRUE.))",
+    "PARAMETER (K7 = KIND(1 + X), L1 = LEN(C))",
+    "PARAMETER (L2 = LEN(C, KIND=4), L3 = LEN(C, 4))",
+    "REAL A(KIND(1D0))", "CHARACTER*(KIND(1D0)) S", "DATA A(KIND(D)) /1./",
+    "X = REAL(1, KIND=KIND(1D0)) + REAL(1, KIND(D))", "END",
+  }));
+  const std::pair<const char*, long long> values[] = {
+    {"K1", 8}, {"K2", 8}, {"K3", 2}, {"K4", 8}, {"K5", 1}, {"K6", 4},
+    {"K7", 4}, {"L1", 5}, {"L2", 5}, {"L3", 5},
+  };
+  for (const auto& [name, value] : values)
+    EXPECT_EQ(symbols(*mTree).find(name)->get().param->int_value, value)
+        << name;
+  EXPECT_EQ(symbols(*mTree).type_of("S").size, 8u);
+  EXPECT_EQ(expr_type(parse_expr("REAL(1, KIND=KIND(1D0))")).type,
+            TY::DOUBLE);
+  expect_errors({
+    {{"EXTERNAL KIND", "PARAMETER (K = KIND(1D0))"},
+     "line 2: PARAMETER 'K': 'KIND' is not an intrinsic function"},
+    {{"PARAMETER (I = IAND(5, 3))"},
+     "line 1: PARAMETER 'I': intrinsic 'IAND' is not supported in a "
+     "constant expression"},
+    {{"SUBROUTINE S(C)", "CHARACTER*(*) C", "PARAMETER (N = LEN(C, 4))"},
+     "line 3: PARAMETER 'N': 'C' is not a constant"},
+    {{"PARAMETER (K = 1 / (KIND(1.0) - 4))"},
+     "line 1: division by zero in a constant expression"},
+  });
+  // gfortran: "Result of LEN overflows its kind"
+  EXPECT_NE(error_of(source({"CHARACTER*300 C", "I = LEN(C, KIND=1)",
+                             "END"})), "");
+}
+
 // KIND= (Fortran 90) stands at the KIND argument's position; an optional
 // argument omitted before it has no node (gfortran -std=legacy).
 TEST_F(ParserSpecTest, KindKeywordArgument) {
@@ -1138,9 +1284,8 @@ TEST_F(ParserSpecTest, KindKeywordArgument) {
     {"CMPLX((1.0,2.0), KIND=4)", TY::COMPLEX, 8, "CMPLX((1.0,2.0),_,4)"},
     {"CMPLX(Z'3F800000', KIND=4)", TY::COMPLEX, 8,
      "CMPLX(Z'3F800000',_,4)"},
-    // functions beyond the F77 table keep the type of their name
-    {"FLOOR(2.5, KIND=8)", TY::REAL, 4, "FLOOR(2.5,8)"},
-    {"SCAN('A', 'B', KIND=8)", TY::REAL, 4, "SCAN('A','B',_,8)"},
+    {"FLOOR(2.5, KIND=8)", TY::INTEGER, 8, "FLOOR(2.5,8)"},
+    {"SCAN('A', 'B', KIND=8)", TY::INTEGER, 8, "SCAN('A','B',_,8)"},
   };
   for (const Case& c : cases) {
     const ASTNode* e = parse_expr(c.expr, {}, "COMPLEX*32");

@@ -35,10 +35,6 @@ TY keyword_type(TT type) {
   }
 }
 
-bool same_type(FunType a, FunType b) {
-  return a.type == b.type and a.size == b.size and a.varlen == b.varlen;
-}
-
 // gfortran converts a PARAMETER value between numeric types and between
 // INTEGER and LOGICAL; CHARACTER only matches CHARACTER.
 bool constant_convertible(TY from, TY to) {
@@ -192,7 +188,8 @@ void Parser::parse_type_decl(CmpStmt& body) {
     // basic type"); with no implicit type they hold UNKNOWN
     FunType implicit = mSymbols->implicit_type(name);
     if (not sym.typed and implicit.type != TY::UNKNOWN and
-        (sym.used or sym.called or sym.stmt_func or sym.initialized) and
+        (sym.used or sym.value_arg or sym.inquired or sym.called or
+         sym.stmt_func or sym.initialized) and
         not same_type(implicit, type))
       error(name_tok, quoted(name) + " already has the implicit type " +
             type_text(implicit) + " from an earlier use; declare it " +
@@ -272,8 +269,7 @@ FunType Parser::parse_length(TY type, bool auto_length) {
       // gfortran: "Specification function 'nf' must be PURE"
       for (const Call* call : calls_of(len.node.get()))
         if (NameInfo info = resolve(call->name);
-            not intrinsic_of(call->name, info) and
-            not (info.may_be_intrinsic and is_gnu_intrinsic(call->name)))
+            not any_intrinsic_of(call->name, info))
           error(t, "CHARACTER length: " + quoted(call->name) +
                 " is not an intrinsic function");
       for (s::string_view var : bound_vars(len.node.get())) {
@@ -482,7 +478,7 @@ void Parser::parse_interface(CmpStmt& body) {
 // The bodies' names become EXTERNAL procedures of the enclosing unit,
 // functions with their result types, which no type statement may repeat
 // (gfortran: "already has basic type"); a generic name is a procedure too,
-// typed when all its functions agree.
+// typed when all its functions agree (it may also be the name of one).
 void Parser::declare_interface(const Interface& node, const Token& at) {
   s::optional<FunType> generic;
   bool agree = true;
@@ -511,7 +507,9 @@ void Parser::declare_interface(const Interface& node, const Token& at) {
     if (generic and not same_type(*generic, f->return_type)) agree = false;
     generic = f->return_type;
   }
-  if (node.name.empty() or generic_is_body) return;
+  if (node.name.empty()) return;
+  if (not agree) mSymbols->declare(node.name).overloaded = true;
+  if (generic_is_body) return;
   Symbol& sym = declare(node.name);
   sym.func_ref = generic.has_value();
   sym.sub_ref = not generic and not node.bodies.empty();
@@ -528,7 +526,7 @@ void Parser::declare_interface(const Interface& node, const Token& at) {
 // PARAMETERs, dummy arguments and procedures have no storage of their own:
 // they cannot be in DATA, EQUIVALENCE or COMMON.
 void Parser::check_storage_name(const Token& name, s::string_view stmt) const {
-  check_unit_name(name, "appear in " + s::string(stmt));
+  check_unit_name(name, "appear in " + s::string(stmt), true);
   auto sym = mSymbols->find(name.value);
   if (not sym) return;
   const Symbol& entry = sym->get();
@@ -538,7 +536,7 @@ void Parser::check_storage_name(const Token& name, s::string_view stmt) const {
   if (entry.dummy)
     error(name, "dummy argument " + quoted(name.value) +
           " cannot appear in " + s::string(stmt));
-  if (entry.external or entry.intrinsic)
+  if (entry.is_procedure())
     error(name, "procedure " + quoted(name.value) + " cannot appear in " +
           s::string(stmt));
 }
@@ -616,21 +614,30 @@ void Parser::parse_parameter(CmpStmt& body) {
   do {
     const Token& name_tok = peek();
     s::string_view name = expect_name("constant name");
-    check_unit_name(name_tok, "be a PARAMETER");
+    check_unit_name(name_tok, "be a PARAMETER", true);
     expect(TT::EQUALS, "'='");
     Expr value = parse_expr();
     Symbol& sym = mSymbols->declare(name);
     if (sym.is_param())
       error(name_tok, quoted(name) + " is already a PARAMETER");
-    if (sym.dummy or sym.in_common or sym.is_array() or sym.initialized or
-        sym.external or sym.intrinsic)
+    if (sym.dummy or sym.used or sym.is_array() or sym.in_common or
+        sym.saved or sym.initialized or sym.equivalenced or
+        sym.is_procedure())
       error(name_tok, "PARAMETER " + quoted(name) + " must not be " +
             (sym.dummy ? "a dummy argument" : sym.in_common
              ? "a COMMON variable" : sym.is_array() ? "an array"
-             : sym.initialized ? "a variable in DATA" : "a procedure"));
+             : sym.initialized ? "a variable in DATA"
+             : sym.is_procedure() ? "a procedure" : "a variable"));
     if (const ASTNode* bad = non_constant(value.node.get()))
       error(name_tok, "PARAMETER " + quoted(name) + ": " +
             non_constant_reason(bad));
+    // KIND(F) and LEN(F) leave no trace in the folded value but the type of
+    // F, which may still become a procedure (gfortran)
+    for (s::string_view var : bound_vars(value.node.get())) {
+      Symbol& arg = mSymbols->declare(var);
+      arg.inquired = arg.inquired or arg.value_arg;
+      arg.value_arg = false;
+    }
     FunType type = sym.typed ? sym.type : mSymbols->implicit_type(name);
     if (type.type == TY::UNKNOWN)
       error(name_tok, "PARAMETER " + quoted(name) + " has no type");
@@ -747,8 +754,10 @@ Expr Parser::parse_designator(bool data) {
     target = parse_array_element(name, info.type);
   }
   if (at(TT::LPAREN)) target = parse_substring(s::move(target), not data);
+  Symbol& sym = mSymbols->declare(name);
+  if (not data) sym.equivalenced = true;
   if (data) {
-    mSymbols->declare(name).initialized = true;
+    sym.initialized = true;
     if (mUnit.kind == UK::BLOCK_DATA)
       mUnit.deferred.push_back(
           Deferred{&name_tok, name, DK::BLOCK_DATA_COMMON});
@@ -823,12 +832,12 @@ s::unique_ptr<ASTNode> Parser::parse_external() {
   do {
     const Token& name_tok = peek();
     s::string_view name = expect_name("procedure name");
-    check_unit_name(name_tok, "be EXTERNAL");
+    check_unit_name(name_tok, "be EXTERNAL", true);
     Symbol& sym = mSymbols->declare(name);
     if (sym.external) error(name_tok, "duplicate EXTERNAL " + quoted(name));
     if (sym.intrinsic)
       error(name_tok, quoted(name) + " is already declared INTRINSIC");
-    if (sym.is_param() or sym.is_array() or sym.in_common)
+    if (sym.is_param() or sym.is_variable())
       error(name_tok, quoted(name) + " cannot be EXTERNAL");
     if (mUnit.common_blocks.contains(SymbolTable::key(name)))
       error(name_tok, "COMMON block /" + SymbolTable::key(name) +
@@ -852,7 +861,7 @@ s::unique_ptr<ASTNode> Parser::parse_intrinsic() {
     if (sym.intrinsic) error(name_tok, "duplicate INTRINSIC " + quoted(name));
     if (sym.external)
       error(name_tok, quoted(name) + " is already declared EXTERNAL");
-    if (sym.is_param() or sym.is_array() or sym.in_common)
+    if (sym.is_param() or sym.is_variable())
       error(name_tok, quoted(name) + " cannot be INTRINSIC");
     if (mUnit.common_blocks.contains(SymbolTable::key(name)))
       error(name_tok, "COMMON block /" + SymbolTable::key(name) +
@@ -882,10 +891,9 @@ s::unique_ptr<ASTNode> Parser::parse_save() {
     } else {
       const Token& name_tok = peek();
       s::string_view name = expect_name("variable name");
-      check_unit_name(name_tok, "be saved");
+      check_unit_name(name_tok, "be saved", true);
       Symbol& sym = mSymbols->declare(name);
-      if (sym.dummy or sym.in_common or sym.is_param() or sym.external or
-          sym.intrinsic)
+      if (sym.dummy or sym.in_common or sym.is_param() or sym.is_procedure())
         error(name_tok, (sym.dummy ? "dummy argument "
                          : sym.in_common ? "COMMON variable "
                          : sym.is_param() ? "PARAMETER " : "procedure ") +
@@ -1062,15 +1070,15 @@ s::unique_ptr<ASTNode> Parser::parse_data_constant() {
     // the length its constant bounds give
     if (t.type == TT::CHR_LITERAL and at(TT::LPAREN) and
         group_has_colon(mPos)) {
-      long long whole = static_cast<long long>(value.type.size);
-      value = parse_substring(s::move(value));
+      FunType whole = value.type;
+      const Token& open = peek();
+      value = parse_substring(s::move(value), true);
       auto* sub = static_cast<Substring*>(value.node.get());
       for (const ASTNode* bound : {sub->first, sub->last})
         if (const ASTNode* bad = non_constant(bound))
           error(t, "substring in a DATA value list: " +
                 non_constant_reason(bad));
-      s::optional<long long> from = sub->first ? const_int(sub->first, t) : 1;
-      s::optional<long long> to = sub->last ? const_int(sub->last, t) : whole;
+      auto [from, to] = check_substring(*sub, whole, open, false);
       if (from and to) {
         value.type = FunType(TY::CHARACTER, static_cast<s::size_t>(
                                                 s::max(0LL, *to - *from + 1)));

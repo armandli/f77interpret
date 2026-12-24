@@ -251,6 +251,11 @@ inline s::vector<const ASTNode*> subscripts(const ASTNode* item) {
   return exprs;
 }
 
+// kind and assumed length included
+inline bool same_type(FunType a, FunType b) {
+  return a.type == b.type and a.size == b.size and a.varlen == b.varlen;
+}
+
 } // namespace f77i
 
 #endif // F77INTERPRET_PARSER_PARSER_UTIL_H

@@ -87,10 +87,12 @@ protected:
   // In BLOCK DATA, a DATA variable must be in COMMON (BLOCK_DATA_COMMON).
   // An ENTRY may make the CHARACTER*(*) function of an earlier reference a
   // dummy (ASSUMED_FUNCTION), a CALL the ENTRY dummy passed as an argument
-  // before its ENTRY a procedure (ENTRY_DUMMY).
+  // before its ENTRY a procedure (ENTRY_DUMMY), or any name passed without
+  // a type under IMPLICIT NONE (UNTYPED_ARG).
   enum class DK : int {
     BOUND_VAR, ASSUMED_LENGTH, SAVED_BLOCK, ASSIGNED_GOTO, ASSIGNED_FORMAT,
     BLOCK_DATA_COMMON, LENGTH_VAR, AUTOMATIC, ASSUMED_FUNCTION, ENTRY_DUMMY,
+    UNTYPED_ARG,
   };
   // kind of program unit
   enum class UK : int { MAIN, SUBROUTINE, FUNCTION, BLOCK_DATA };
@@ -182,13 +184,14 @@ protected:
     Equivalence* node;
   };
 
-  // A function reference or CALL that another unit of the file may define.
+  // A function reference or CALL that another unit of the file may define;
+  // a reference to an intrinsic function is none.
   struct GlobalRef {
     const Token* at;
     FunType type;           // the reference's result type, VOID for CALL
     bool call;
-    // the name may be a gfortran extension intrinsic (not EXTERNAL): no
-    // global name to a COMMON block (check_global_names)
+    // a CALL of a gfortran intrinsic subroutine (not EXTERNAL): it names
+    // nothing global unless the file defines the subroutine
     bool gnu_intrinsic;
   };
   static_assert(sizeof(GlobalRef) <= 32);
@@ -415,7 +418,10 @@ protected:
       const ASTNode* item,
       const Token& at) const;
   bool at_unit_header() const;
-  void check_unit_name(const Token& name, s::string_view what) const;
+  void check_unit_name(
+      const Token& name,
+      s::string_view what,
+      bool result = false) const;
   void check_order(const Token& start, StmtKind stmt) const;
   // A later type statement must agree, a later ENTRY or CALL must not name
   // a variable.
@@ -424,14 +430,31 @@ protected:
     sym.used = true;
     if (mExecStmt and mStmtName.empty()) sym.exec_used = true;
   }
+  // The bare argument of an intrinsic. gfortran accepts P(X) = KIND(A), then
+  // DIMENSION A(3) or PARAMETER (A = 1.0).
+  void note_value_arg(s::string_view name) {
+    if (mExecStmt and mStmtName.empty()) note_use(name);
+    else mSymbols->declare(name).value_arg = true;
+  }
   // a bare name passed as an actual argument: unless it is a procedure, a
   // later ENTRY must not make it a dummy (DK::ENTRY_DUMMY)
   void note_arg_use(s::string_view name) {
     if (mExecStmt and mStmtName.empty() and subprogram())
       mSymbols->declare(name).exec_used = true;
   }
-  void note_call(const Token& name);
+  void check_recursion(const Token& name) const;
+  // a CALL or a reference to a function that is no intrinsic; the mark
+  // serves a later type statement or ENTRY
+  void note_call(const Token& name) {
+    if (not mUnit.executable or subprogram())
+      mSymbols->declare(name.value).called = true;
+  }
   void check_call(const Token& name) const;
+  void check_function_ref(const Token& name) const;
+  void note_passed(const Token& name, const NameInfo& info);
+  void check_passed(
+      const Token& name,
+      s::optional<s::reference_wrapper<const IntrinsicInfo>> intrinsic) const;
   // a dummy procedure is not a global name
   void add_global_ref(
       const Token& name,
@@ -482,6 +505,15 @@ protected:
   s::optional<s::reference_wrapper<const IntrinsicInfo>> intrinsic_of(
       s::string_view name,
       const NameInfo& info) const;
+  // as intrinsic_of, the extension functions included
+  s::optional<s::reference_wrapper<const IntrinsicInfo>> any_intrinsic_of(
+      s::string_view name,
+      const NameInfo& info) const
+  {
+    auto intrinsic = intrinsic_of(name, info);
+    return intrinsic or not info.may_be_intrinsic ? intrinsic
+                                                  : find_gnu_intrinsic(name);
+  }
   bool is_stmt_arg(s::string_view name) const;
 
   void parse_statement();
@@ -553,6 +585,7 @@ protected:
       s::optional<double> l,
       s::optional<double> r,
       const Token& at) const;
+  s::optional<long long> inquiry(const Call& call) const;
   s::optional<long long> fold_intrinsic(
       const Call& call,
       const Token& at,
@@ -703,11 +736,12 @@ protected:
       BOP op,
       const Expr& left,
       const Expr& right) const;
-  void check_hollerith(
+  void check_operands(
       const Token& op_tok,
       const Expr& left,
-      const Expr& right) const;
-  void check_hollerith(const Token& sign, const Expr& operand) const;
+      const Expr& right,
+      bool concat = false) const;
+  void check_sign(const Token& sign, const Expr& operand) const;
   Expr parse_concat();
   Expr parse_additive();
   Expr parse_signed_term();
@@ -718,10 +752,15 @@ protected:
   Expr parse_literal();
   Expr parse_name_ref();
   Expr parse_array_element(s::string_view name, FunType type);
-  // equivalence: the target's type is not final yet, retype_equivalenced
-  // checks the bounds
-  Expr parse_substring(Expr target, bool equivalence = false);
-  void check_substring(
+  // unchecked: the caller checks the bounds (retype_equivalenced, when the
+  // target's type is final; parse_data_constant, which needs their values)
+  Expr parse_substring(Expr target, bool unchecked = false);
+  // the values of a substring's bounds as far as they are known
+  struct SubstringBounds {
+    s::optional<long long> first;
+    s::optional<long long> last;
+  };
+  SubstringBounds check_substring(
       const Substring& sub,
       FunType whole,
       const Token& at,
@@ -730,9 +769,16 @@ protected:
       const Token& name,
       bool alt_returns,
       s::size_t boz = 0,
-      s::size_t kind = 0);
+      s::size_t kind = 0,
+      BareArg bare = BareArg::PROCEDURE);
   void check_stmt_func_args(
       const Token& name,
+      const s::vector<Expr>& args) const;
+  bool declared_differs(
+      const Token& name,
+      const NameInfo& info,
+      const IntrinsicInfo& in,
+      FunType own,
       const s::vector<Expr>& args) const;
   FunType call_type(
       const Token& name,
@@ -791,9 +837,7 @@ private:
   // parsing an executable statement: names need a type under IMPLICIT
   // NONE (check_typed)
   bool mExecStmt = false;
-  // the argument being parsed is a bare name (CALL S(F)): a procedure name
-  // may stand there without an argument list
-  bool mDirectArg;
+  BareArg mBareArg;  // the argument being parsed, if it is a bare name
 };
 
 } // namespace f77i

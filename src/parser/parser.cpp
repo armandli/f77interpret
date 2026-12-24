@@ -108,8 +108,19 @@ Expr make_binary(BOP op, Expr left, Expr right, FunType type) {
 
 // gfortran names a Hollerith constant HOLLERITH, not CHARACTER*n
 s::string operand_text(const Expr& operand) {
-  return is_hollerith(operand.node.get()) ? "HOLLERITH"
+  if (is_hollerith(operand.node.get())) return "HOLLERITH";
+  return operand.type.type == TY::UNKNOWN ? "UNKNOWN"
                                           : type_text(operand.type);
+}
+
+// An operand of // (concat) is CHARACTER, one of + - * / ** or a sign
+// numeric; an UNKNOWN one was reported already or is left to the
+// interpreter.
+bool operand_fits(const Expr& operand, bool concat) {
+  if (is_hollerith(operand.node.get())) return false;
+  TY type = operand.type.type;
+  return type == TY::UNKNOWN or
+         (concat ? type == TY::CHARACTER : is_numeric(type));
 }
 
 // An UNKNOWN operand was reported already or is left to the interpreter.
@@ -176,14 +187,14 @@ Parser::Parser(const s::vector<Token>& tokens, const SourceMap* map)
          s::string_view{}),
     mLabel(kInvalidLabel),
     mInterface(false),
-    mDirectArg(false) {}
+    mBareArg(BareArg::NONE) {}
 
 s::unique_ptr<TransUnit> Parser::parse() {
   mPos = 0;
   mStmtArgs.clear();
   mParamChars.clear();
   mStmtName = {};
-  mDirectArg = false;
+  mBareArg = BareArg::NONE;
   mInterface = false;
   mGlobalRefs.clear();
   mGlobalNames.clear();
@@ -205,7 +216,9 @@ s::unique_ptr<TransUnit> Parser::parse() {
 
 // gfortran checks references against the procedures defined in the same
 // file: a FUNCTION (or its ENTRY) referenced with another result type or
-// by CALL, a SUBROUTINE (or its ENTRY) referenced as a function.
+// by CALL, a SUBROUTINE (or its ENTRY) referenced as a function. A name the
+// file does not define is a function or a subroutine in all its units
+// ("Global name 'f' at (1) is already being used as a FUNCTION at (2)").
 void Parser::check_global_refs(const TransUnit& root) const {
   // a FUNCTION's result type; VOID for a SUBROUTINE, UNKNOWN for names
   // that are not procedures
@@ -237,10 +250,21 @@ void Parser::check_global_refs(const TransUnit& root) const {
         define(e->name, e->rtype,
                e->rtype.type == TY::VOID ? "SUBROUTINE" : "FUNCTION");
   }
+  // the first reference to each name the file does not define
+  KeyMap<const GlobalRef*> undefined;
   for (const GlobalRef& ref : mGlobalRefs) {
     s::string_view text = ref.at->value;
     auto it = find_key(defs, text);
-    if (it == defs.end()) continue;
+    if (it == defs.end()) {
+      if (ref.gnu_intrinsic) continue;
+      const GlobalRef& first =
+          *undefined.try_emplace(SymbolTable::key(text), &ref).first->second;
+      if (first.call != ref.call)
+        error(*ref.at, "global name " + quoted(text) + " is already being "
+              "used as a " + (first.call ? "SUBROUTINE" : "FUNCTION") +
+              " at " + where(first.at->lno + 1));
+      continue;
+    }
     FunType def = it->second.type;
     s::string name = quoted(text);
     s::string kind = it->second.kind;
@@ -344,7 +368,7 @@ s::vector<const ASTNode*> Parser::parse_block(s::size_t first) {
   mEof = Token(TT::END_OF_FILE, last.lno, last.llno, s::string_view{});
   mStmtArgs.clear();
   mStmtName = {};
-  mDirectArg = false;
+  mBareArg = BareArg::NONE;
   mInterface = false;
   // a failed earlier block may have freed the Param nodes it keys
   mParamChars.clear();
@@ -563,11 +587,6 @@ void Parser::check_unit() {
   check_storage();
   uset<s::string> common_storage;
   if (mUnit.kind == UK::BLOCK_DATA) common_storage = equivalent_to_common();
-  // SymbolTable keys of EQUIVALENCE names, for automatic objects
-  uset<s::string> equivalenced;
-  for (const PendingEquivalence& group : mUnit.equivalences)
-    for (const ASTNode* item : group.node->items)
-      equivalenced.insert(SymbolTable::key(item_var(item)->name));
   for (const Deferred& d : mUnit.deferred) {
     auto sym = mSymbols->find(d.name);
     bool dummy = sym and sym->get().dummy;
@@ -597,8 +616,7 @@ void Parser::check_unit() {
       const char* what = entry.saved ? "have the SAVE attribute"
                        : entry.initialized ? "be in DATA"
                        : entry.in_common ? "be in COMMON"
-                       : equivalenced.contains(SymbolTable::key(d.name))
-                       ? "be in EQUIVALENCE" : nullptr;
+                       : entry.equivalenced ? "be in EQUIVALENCE" : nullptr;
       if (what != nullptr)
         error(*d.at, "automatic object " + quoted(d.name) + " with a "
               "non-constant length cannot " + what);
@@ -648,6 +666,12 @@ void Parser::check_unit() {
         error(*d.at, "variable " + quoted(d.name) + " is used before the "
               "ENTRY statement in which it is a dummy argument");
     }
+
+    // gfortran: "Symbol 'f' at (1) has no IMPLICIT type", unless a CALL or
+    // reference elsewhere in the unit makes it a procedure
+    break; case DK::UNTYPED_ARG:
+      if (not (sym and sym->get().is_procedure()))
+        error(*d.at, "symbol " + quoted(d.name) + " has no IMPLICIT type");
 
     break; case DK::BLOCK_DATA_COMMON:
       if (not (sym and sym->get().in_common) and
@@ -1134,12 +1158,18 @@ void Parser::check_order(const Token& start, StmtKind stmt) const {
 
 // The name of a main program, SUBROUTINE or BLOCK DATA names no data or
 // function in its unit (gfortran: "cannot have a type", "is not a
-// variable").
-void Parser::check_unit_name(const Token& name, s::string_view what) const {
-  if (mUnit.kind == UK::FUNCTION or mUnit.name.empty() or
+// variable"). That of a FUNCTION is its result, with result not allowed
+// either ("PROCEDURE attribute conflicts with SAVE attribute in 'f'").
+void Parser::check_unit_name(
+    const Token& name,
+    s::string_view what,
+    bool result) const
+{
+  if ((mUnit.kind == UK::FUNCTION and not result) or mUnit.name.empty() or
       not same_name(name.value, mUnit.name))
     return;
   const char* unit = mUnit.kind == UK::MAIN ? "main program"
+                   : mUnit.kind == UK::FUNCTION ? "FUNCTION"
                    : mUnit.kind == UK::SUBROUTINE ? "SUBROUTINE"
                    : "BLOCK DATA unit";
   error(name, quoted(name.value) + " is the name of the " + unit +
@@ -1147,9 +1177,8 @@ void Parser::check_unit_name(const Token& name, s::string_view what) const {
 }
 
 // A CALL or function reference: a unit cannot call itself or its ENTRY
-// names (gfortran: not RECURSIVE), and a later ENTRY must not name a
-// procedure it called.
-void Parser::note_call(const Token& name) {
+// names (gfortran: not RECURSIVE).
+void Parser::check_recursion(const Token& name) const {
   if (mUnit.kind == UK::MAIN) check_unit_name(name, "be called");
   if (subprogram() and
       (same_name(name.value, mUnit.name) or
@@ -1157,23 +1186,17 @@ void Parser::note_call(const Token& name) {
         mUnit.entry_names.contains(SymbolTable::key(name.value)))))
     error(name, quoted(name.value) + " cannot be called recursively from "
           "its own unit (RECURSIVE is not supported)");
-  // the mark serves a later type statement or ENTRY
-  if (not mUnit.executable or subprogram())
-    mSymbols->declare(name.value).called = true;
 }
 
 // A CALL names a subroutine: not a function the unit references, a name
 // with a type or a variable (gfortran: "'f' at (1) has a type, which is not
 // consistent with the CALL at (2)", "VARIABLE attribute of 'g' conflicts
-// with PROCEDURE attribute at (1)"). In a statement function body a function
-// reference leaves only the called mark, since a later statement may still
-// define the name as a statement function.
+// with PROCEDURE attribute at (1)").
 void Parser::check_call(const Token& name) const {
   auto sym = mSymbols->find(name.value);
   if (not sym) return;
   const Symbol& entry = sym->get();
-  if (entry.is_param() or entry.is_array() or entry.in_common or
-      entry.saved or entry.initialized or entry.used)
+  if (entry.is_param() or entry.is_variable())
     error(name, quoted(name.value) + " is a " +
           (entry.is_param() ? "PARAMETER" : "variable") +
           ", not a subroutine");
@@ -1183,6 +1206,48 @@ void Parser::check_call(const Token& name) const {
   if (entry.func_ref or entry.stmt_func or entry.intrinsic or
       (entry.called and not entry.sub_ref))
     error(name, quoted(name.value) + " is a function, not a subroutine");
+}
+
+// NAME(...) with NAME no array: a function, so not a name used as a variable
+// before (gfortran: "Unclassifiable statement", "PROCEDURE attribute
+// conflicts with COMMON attribute in 'f' at (1)").
+void Parser::check_function_ref(const Token& name) const {
+  auto sym = mSymbols->find(name.value);
+  if (not sym) return;
+  const Symbol& entry = sym->get();
+  if (entry.is_param() or entry.is_variable())
+    error(name, quoted(name.value) + " is a " +
+          (entry.is_param() ? "PARAMETER" : "variable") +
+          ", not a function or array");
+}
+
+// The bare name of an intrinsic as an actual argument is the intrinsic if
+// the unit references it or names it in an INTRINSIC statement, and a
+// variable otherwise.
+void Parser::note_passed(const Token& name, const NameInfo& info) {
+  if (not info.may_be_intrinsic) return;
+  auto intrinsic = any_intrinsic_of(name.value, info);
+  bool subroutine = is_gnu_intrinsic_subroutine(name.value);
+  if (not subroutine and (not intrinsic or intrinsic->get().passable))
+    return;
+  Symbol& sym = mSymbols->declare(name.value);
+  sym.passed = true;
+  if (sym.intrinsic or (intrinsic and sym.func_ref) or
+      (subroutine and sym.sub_ref))
+    check_passed(name, intrinsic);
+}
+
+// gfortran: "Intrinsic 'derf' at (1) is not allowed as an actual argument".
+// intrinsic is nullopt for an intrinsic subroutine: none may be passed.
+void Parser::check_passed(
+    const Token& name,
+    s::optional<s::reference_wrapper<const IntrinsicInfo>> intrinsic) const
+{
+  auto sym = mSymbols->find(name.value);
+  if (sym and sym->get().passed and
+      not (intrinsic and intrinsic->get().passable))
+    error(name, "intrinsic " + quoted(name.value) + " is not allowed as an "
+          "actual argument");
 }
 
 // EQUIVALENCE items take their names' final types, which a type statement
@@ -1517,12 +1582,14 @@ s::unique_ptr<ASTNode> Parser::parse_consequent() {
 }
 
 // A statement function dummy shadows the unit's name inside the body: a
-// scalar of the name's type, never an intrinsic or array.
+// scalar of the name's type, never an intrinsic or array. If the name is a
+// procedure of the unit, the dummy has no value (gfortran: "Function 'f'
+// requires an argument list").
 Parser::NameInfo Parser::resolve(s::string_view name) const {
-  if (is_stmt_arg(name))
-    return NameInfo{mSymbols->type_of(name), false, false, false, false,
-                    false, false};
   auto sym = mSymbols->find(name);
+  if (is_stmt_arg(name))
+    return NameInfo{mSymbols->type_of(name, sym), false, false, false,
+                    sym and sym->get().is_procedure(), false, false};
   if (not sym)
     return NameInfo{mSymbols->implicit_type(name), false, false, false,
                     false, false, true};
@@ -1564,8 +1631,26 @@ s::unique_ptr<ASTNode> Parser::parse_assignment() {
   NameInfo info = resolve(name);
   if (info.param)
     error(start, "PARAMETER '" + s::string(name) + "' cannot be assigned");
-  if (info.procedure)
-    error(start, "'" + s::string(name) + "' is a procedure, not a variable");
+  // a function referenced in a statement function body may be defined as a
+  // statement function after it (gfortran)
+  bool definition = at(TT::LPAREN) and not info.is_array and
+                    not group_has_colon(mPos) and not mUnit.executable;
+  if (info.stmt_func or (info.procedure and not definition))
+    error(start, "'" + s::string(name) + "' is a " +
+          (info.stmt_func ? "statement function" : "procedure") +
+          ", not a variable");
+  if (definition) {
+    check_unit_name(start, "be a statement function", true);
+    auto sym = mSymbols->find(name);
+    if (sym and (sym->get().external or sym->get().intrinsic or
+                 sym->get().sub_ref))
+      error(start, quoted(name) + " is a procedure, not a statement "
+            "function");
+    // gfortran: "Unclassifiable statement"
+    if (sym and sym->get().is_variable())
+      error(start, quoted(name) + " is a variable, not a statement "
+            "function or array");
+  }
   Expr target = make_var(name, info.type);
   if (not at(TT::LPAREN) or info.is_array or group_has_colon(mPos))
     check_typed(start, info.type,
@@ -1578,7 +1663,7 @@ s::unique_ptr<ASTNode> Parser::parse_assignment() {
       if (at(TT::LPAREN)) target = parse_substring(s::move(target));
     } else if (group_has_colon(mPos)) {
       target = parse_substring(s::move(target));
-    } else if (not mUnit.executable) {
+    } else if (definition) {
       // gfortran: "Variable type is UNKNOWN in assignment"
       check_typed(start, info.type, true);
       mExecStmt = false;
@@ -1777,23 +1862,24 @@ void Parser::check_comparison(
 }
 
 // gfortran: "Operands of binary numeric operator '+' at (1) are
-// HOLLERITH/INTEGER(4)", "Operands of string concatenation operator at (1)
-// are HOLLERITH/CHARACTER(2)". Other operands of the wrong kind yield
-// UNKNOWN (ADR-016).
-void Parser::check_hollerith(
+// CHARACTER(2)/INTEGER(4)", "Operands of string concatenation operator at
+// (1) are INTEGER(4)/CHARACTER(2)"; a Hollerith constant fits neither.
+void Parser::check_operands(
     const Token& op_tok,
     const Expr& left,
-    const Expr& right) const
+    const Expr& right,
+    bool concat) const
 {
-  if (is_hollerith(left.node.get()) or is_hollerith(right.node.get()))
+  if (not operand_fits(left, concat) or not operand_fits(right, concat))
     error(op_tok, "operands of operator " + quoted(op_tok.value) + " are " +
           operand_text(left) + "/" + operand_text(right));
 }
 
-void Parser::check_hollerith(const Token& sign, const Expr& operand) const {
-  if (is_hollerith(operand.node.get()))
-    error(sign, "operand of unary operator " + quoted(sign.value) +
-          " is HOLLERITH");
+// gfortran: "Operand of unary numeric operator '-' at (1) is LOGICAL(4)"
+void Parser::check_sign(const Token& sign, const Expr& operand) const {
+  if (not operand_fits(operand, false))
+    error(sign, "operand of unary operator " + quoted(sign.value) + " is " +
+          operand_text(operand));
 }
 
 Expr Parser::parse_concat() {
@@ -1801,7 +1887,7 @@ Expr Parser::parse_concat() {
   while (at(TT::DSLASH)) {
     const Token& op_tok = tok(mPos++);
     Expr right = parse_additive();
-    check_hollerith(op_tok, left, right);
+    check_operands(op_tok, left, right, true);
     FunType type = concat_type(left.type, right.type);
     left = make_binary(BOP::CAT, s::move(left), s::move(right), type);
   }
@@ -1814,7 +1900,7 @@ Expr Parser::parse_additive() {
     BOP op = at(TT::PLUS) ? BOP::ADD : BOP::SUB;
     const Token& op_tok = tok(mPos++);
     Expr right = parse_signed_term();
-    check_hollerith(op_tok, left, right);
+    check_operands(op_tok, left, right);
     FunType type = arith_type(left.type, right.type);
     left = make_binary(op, s::move(left), s::move(right), type);
   }
@@ -1828,7 +1914,7 @@ Expr Parser::parse_signed_term() {
   UOP op = at(TT::PLUS) ? UOP::POS : UOP::NEG;
   const Token& sign = tok(mPos++);
   Expr operand = parse_term();
-  check_hollerith(sign, operand);
+  check_sign(sign, operand);
   FunType type = sign_type(operand.type);
   return make_unary(op, s::move(operand), type);
 }
@@ -1839,7 +1925,7 @@ Expr Parser::parse_term() {
     BOP op = at(TT::STAR) ? BOP::MUL : BOP::DIV;
     const Token& op_tok = tok(mPos++);
     Expr right = parse_operand_after_op();
-    check_hollerith(op_tok, left, right);
+    check_operands(op_tok, left, right);
     FunType type = arith_type(left.type, right.type);
     left = make_binary(op, s::move(left), s::move(right), type);
   }
@@ -1853,7 +1939,7 @@ Expr Parser::parse_operand_after_op() {
   UOP op = at(TT::PLUS) ? UOP::POS : UOP::NEG;
   const Token& sign = tok(mPos++);
   Expr operand = parse_factor();
-  check_hollerith(sign, operand);
+  check_sign(sign, operand);
   FunType type = sign_type(operand.type);
   return make_unary(op, s::move(operand), type);
 }
@@ -1870,7 +1956,7 @@ Expr Parser::parse_factor() {
     return base;
   }
   Expr exponent = parse_operand_after_op();
-  check_hollerith(op_tok, base, exponent);
+  check_operands(op_tok, base, exponent);
   FunType type = arith_type(base.type, exponent.type);
   Expr power = make_binary(BOP::POW, s::move(base), s::move(exponent), type);
   check_depth(power, start);
@@ -1969,8 +2055,19 @@ Expr Parser::parse_name_ref() {
   const Token& name_tok = peek();
   s::string_view name = name_tok.value;
   ++mPos;
-  bool direct_arg = mDirectArg;
-  mDirectArg = false;
+  BareArg bare = mBareArg;
+  if (bare == BareArg::EXTERNAL and not at(TT::LPAREN)) {
+    // gfortran: "Function 'f' requires an argument list"
+    auto sym = mSymbols->find(name);
+    if (sym and sym->get().external and not sym->get().typed and
+        not sym->get().func_ref and not sym->get().sub_ref and
+        not is_stmt_arg(name))
+      check_typed(name_tok, mSymbols->type_of(name, sym), true);
+    else
+      bare = BareArg::VALUE;
+  }
+  bool direct_arg = bare == BareArg::PROCEDURE or bare == BareArg::EXTERNAL;
+  mBareArg = BareArg::NONE;
   // a SUBROUTINE may pass itself as an actual argument (gfortran)
   if (not (direct_arg and mUnit.kind == UK::SUBROUTINE and
            not at(TT::LPAREN)))
@@ -1990,10 +2087,22 @@ Expr Parser::parse_name_ref() {
     if ((info.procedure or info.stmt_func) and not direct_arg)
       error(name_tok, "procedure '" + s::string(name) +
             "' requires an argument list");
-    if (direct_arg) note_arg_use(name);
-    else note_use(name);
-    // a procedure passed by name needs no type (EXTERNAL F, CALL S(F))
-    if (not (direct_arg and info.procedure)) check_typed(name_tok, type);
+    if (not direct_arg) {
+      if (bare == BareArg::VALUE) note_value_arg(name);
+      else note_use(name);
+      check_typed(name_tok, type);
+      return make_var(name, type);
+    }
+    note_arg_use(name);
+    note_passed(name_tok, info);
+    // a procedure passed by name needs no type (EXTERNAL F, CALL S(F)); a
+    // later CALL or reference may make it one
+    if (info.procedure or same_name(name, mUnit.name))
+      return make_var(name, type);
+    if (is_stmt_arg(name))
+      check_typed(name_tok, type);
+    else if (mExecStmt and mUnit.implicit_none and type.type == TY::UNKNOWN)
+      mUnit.deferred.push_back(Deferred{&name_tok, name, DK::UNTYPED_ARG});
     return make_var(name, type);
   }
   if (info.is_array) {
@@ -2014,31 +2123,36 @@ Expr Parser::parse_name_ref() {
       not is_stmt_arg(name))
     error(name_tok, "statement function '" + s::string(name) +
           "' references itself");
-  auto intrinsic = intrinsic_of(name, info);
-  if (not intrinsic and
-      not (info.may_be_intrinsic and is_gnu_intrinsic(name)))
-    check_typed(name_tok, type, true);
+  // gfortran: "Invalid use of statement function argument at (1)"
+  if (is_stmt_arg(name))
+    error(name_tok, "statement function dummy argument " + quoted(name) +
+          " cannot be referenced as a function");
+  if (not info.stmt_func) check_recursion(name_tok);
+  check_function_ref(name_tok);
+  auto intrinsic = any_intrinsic_of(name, info);
+  Symbol& sym = mSymbols->declare(name);
+  if (sym.overloaded) info.type = FunType(TY::UNKNOWN);
+  else if (intrinsic) check_passed(name_tok, intrinsic);
+  else check_typed(name_tok, type, true);
   if (not intrinsic and not info.stmt_func) {
     note_call(name_tok);
     if (type.varlen)
       mUnit.deferred.push_back(
           Deferred{&name_tok, name, DK::ASSUMED_FUNCTION});
   }
-  if (mExecStmt and mStmtName.empty())
-    mSymbols->declare(name).func_ref = true;
-  s::size_t kind = intrinsic ? intrinsic->get().kind_index
-                 : info.may_be_intrinsic ? gnu_kind_index(name) : 0;
+  sym.func_ref = true;
   s::vector<Expr> args =
       parse_arg_list(name_tok, false, intrinsic ? boz_arguments(name) : 0,
-                     kind);
+                     intrinsic ? intrinsic->get().kind_index : 0,
+                     intrinsic ? intrinsic->get().bare_arg
+                               : BareArg::PROCEDURE);
   int depth = 0;
   for (const Expr& arg : args)
     depth = s::max(depth, arg.depth + 1);
   if (info.stmt_func) check_stmt_func_args(name_tok, args);
   type = call_type(name_tok, info, intrinsic, args);
-  if (not intrinsic and not info.stmt_func)
-    add_global_ref(name_tok, type, false,
-                   info.may_be_intrinsic and is_gnu_intrinsic(name));
+  if (not intrinsic and not info.stmt_func and not sym.overloaded)
+    add_global_ref(name_tok, type, false, false);
   return Expr{
     s::make_unique<Call>(name, release_all(s::move(args)), type),
     type,
@@ -2103,7 +2217,7 @@ FunType Parser::call_type(
     error(name, "too many arguments in call to " + quoted(name.value));
   // an argument omitted before KIND= has no node (INDEX('AB', KIND=8))
   if (args.size() < in.min_args or
-      args[in.min_args - 1].node == nullptr)
+      (in.min_args != 0 and args[in.min_args - 1].node == nullptr))
     error(name, in.max_args == MANY_ARGS
         ? "intrinsic " + quoted(name.value) + " must have at least two "
           "arguments"
@@ -2115,16 +2229,43 @@ FunType Parser::call_type(
   s::vector<FunType> types;
   types.reserve(typed);
   for (s::size_t i = 0; i < typed; ++i)
-    types.push_back(args[i].type);
+    types.push_back(is_hollerith(args[i].node.get()) ? FunType(TY::UNKNOWN)
+                                                     : args[i].type);
   if (not same_type_args(in, types))
     error(name, "arguments of " + s::string(name.value) +
           " must have the same type");
   FunType result = intrinsic_result(in, types);
   if (kind != 0 and kind < args.size())
-    return kind_result(name, args[kind],
-                       in.rule == IR::FIXED ? in.fixed.type : TY::REAL,
-                       result);
-  return result;
+    result = kind_result(name, args[kind],
+                         in.rule == IR::FIXED ? in.fixed.type : TY::REAL,
+                         result);
+  return declared_differs(name, info, in, result, args)
+      ? FunType(TY::UNKNOWN) : result;
+}
+
+// REAL*8 RAND: gfortran gives the first reference in the unit the declared
+// type and the later ones the intrinsic's own. 1.0 + CHAR(I) is valid with
+// INTEGER CHAR, as with every intrinsic of CHARACTER type. The order is not
+// modelled: such a reference is UNKNOWN, unless its arguments are constant
+// and it is folded, by the intrinsic's own type (not CHAR(65), which gfortran
+// adds to 1.0 as well).
+bool Parser::declared_differs(
+    const Token& name,
+    const NameInfo& info,
+    const IntrinsicInfo& in,
+    FunType own,
+    const s::vector<Expr>& args) const
+{
+  auto sym = mSymbols->find(name.value);
+  if (not sym or not sym->get().typed) return false;
+  FunType declared = sym->get().type;
+  if (own.type == TY::CHARACTER) return declared.type != TY::CHARACTER;
+  if (not in.declarable or same_type(declared, own)) return false;
+  return not intrinsic_of(name.value, info) or
+         s::any_of(args.begin(), args.end(), [&](const Expr& arg) {
+           return arg.node != nullptr and
+                  non_constant(arg.node.get()) != nullptr;
+         });
 }
 
 // The first typed arguments of an intrinsic reference fit its domain and
@@ -2228,7 +2369,7 @@ Expr Parser::parse_array_element(s::string_view name, FunType type) {
 }
 
 // target ( [first] : [last] ); the length is not known statically.
-Expr Parser::parse_substring(Expr target, bool equivalence) {
+Expr Parser::parse_substring(Expr target, bool unchecked) {
   const Token& open = peek();
   expect(TT::LPAREN, "'('");
   // gfortran: "Substring end index at (1) must be of type INTEGER"
@@ -2255,7 +2396,7 @@ Expr Parser::parse_substring(Expr target, bool equivalence) {
   target.node.release();
   first.release();
   last.release();
-  if (not equivalence) check_substring(*node, whole, open, false);
+  if (not unchecked) check_substring(*node, whole, open, false);
   return Expr{s::move(node), type, depth};
 }
 
@@ -2264,24 +2405,25 @@ Expr Parser::parse_substring(Expr target, bool equivalence) {
 // (gfortran: "Substring start index at (1) is less than one", "Substring
 // end index at (1) exceeds the string length"); an EQUIVALENCE item must
 // not be empty ("Substring at (1) has length zero").
-void Parser::check_substring(
+Parser::SubstringBounds Parser::check_substring(
     const Substring& sub,
     FunType whole,
     const Token& at,
     bool equivalence) const
 {
-  if (whole.type == TY::UNKNOWN) return;
+  if (whole.type == TY::UNKNOWN) return {};
   if (whole.type != TY::CHARACTER)
     error(at, "substring of a non-CHARACTER value");
   s::optional<long long> size;
   if (not whole.varlen) size = static_cast<long long>(whole.size);
   s::optional<long long> from = sub.first ? const_int(sub.first, at) : 1;
   s::optional<long long> to = sub.last ? const_int(sub.last, at) : size;
-  if (not from or not to) return;
+  SubstringBounds bounds{from, to};
+  if (not from or not to) return bounds;
   if (*from > *to) {
     if (equivalence)
       error(at, "substring of length zero in EQUIVALENCE");
-    return;
+    return bounds;
   }
   if (*from < 1)
     error(at, "substring start index " + s::to_string(*from) +
@@ -2289,6 +2431,7 @@ void Parser::check_substring(
   if (size and *to > *size)
     error(at, "substring end index " + s::to_string(*to) +
           " exceeds the length " + s::to_string(*size) + " of the string");
+  return bounds;
 }
 
 // ( [arg {, arg}] ) with arg an expression, or *label (an alternate return
@@ -2297,12 +2440,15 @@ void Parser::check_substring(
 // REAL, DBLE: 1, CMPLX: 2; not a KIND argument, ADR-041).
 // KIND=arg (Fortran 90) may end the list of an intrinsic whose KIND argument
 // is at position kind (0 for none): it goes there, optional arguments
-// omitted before it (CMPLX(X, KIND=8)) stay without a node.
+// omitted before it (CMPLX(X, KIND=8)) stay without a node. bare says what an
+// argument that is a bare name may be: most intrinsics take no procedure
+// (gfortran: "'x' argument of 'sin' intrinsic at (1) must be REAL").
 s::vector<Expr> Parser::parse_arg_list(
     const Token& name,
     bool alt_returns,
     s::size_t boz,
-    s::size_t kind)
+    s::size_t kind,
+    BareArg bare)
 {
   s::vector<Expr> args;
   bool kind_seen = false;
@@ -2352,8 +2498,9 @@ s::vector<Expr> Parser::parse_arg_list(
       continue;
     }
     TT next = tok(mPos + 1).type;
-    mDirectArg = mPos < mEnd and is_name(peek().type) and
-                 (next == TT::COMMA or next == TT::RPAREN);
+    if (mPos < mEnd and is_name(peek().type) and
+        (next == TT::COMMA or next == TT::RPAREN))
+      mBareArg = bare;
     args.push_back(parse_expr());
   } while (accept(TT::COMMA));
   expect(TT::RPAREN, "')'");

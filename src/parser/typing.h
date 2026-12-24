@@ -16,8 +16,8 @@
 namespace f77i {
 
 // Static F77 typing rules as gfortran -std=legacy applies them (ADR-016,
-// ADR-024). An operator's result is TY::UNKNOWN when an operand's type does
-// not fit: those type errors are left to the interpreter.
+// ADR-024). An operator's result is TY::UNKNOWN when an operand's type is
+// UNKNOWN or does not fit, which the parser reports.
 
 bool is_numeric(TY type);
 // INTEGER, DOUBLE PRECISION, ...; "type" for VOID and UNKNOWN
@@ -43,10 +43,20 @@ enum class IR : int {
   SAME,   // the arguments' common type, keeping the largest kind
   ABS,    // as SAME, but COMPLEX*n gives REAL*(n/2)
   PART,   // REAL, AIMAG: COMPLEX*n gives REAL*(n/2), others default REAL
+  FIRST,  // the first argument's type (HUGE, ISHFT, ADJUSTL)
+  LAST,   // the last argument's type (BESJN)
+  PROMOTE,  // fixed promoted with the arguments' types (COMPLEX)
+  OTHER,  // not typed: UNKNOWN (array-valued RESHAPE, TRANSFER)
 };
 
 // No upper bound on the argument count (MAX, MIN and their specific names).
 constexpr s::uint8_t MANY_ARGS = UINT8_MAX;
+
+// What the bare name of a procedure is as an argument (SIN(F)): nothing
+// special, a value (an error for a procedure), a value unless it is only
+// EXTERNAL, with no type and never referenced (INT(F)), or the procedure
+// itself (CALL S(F), LOC(F)).
+enum class BareArg : s::uint8_t { NONE, VALUE, EXTERNAL, PROCEDURE };
 
 struct IntrinsicInfo {
   FunType fixed;
@@ -67,6 +77,12 @@ struct IntrinsicInfo {
   s::uint8_t checked;
   // the typed arguments have one type and kind (SIGN, ATAN2)
   bool same_kind;
+  // may be passed as an actual argument (SIN; not MAX, DERF)
+  bool passable;
+  BareArg bare_arg;
+  // a type statement for the name (REAL*8 RAND) may change the type of a
+  // reference in gfortran, which ignores it for most names
+  bool declarable;
 };
 static_assert(sizeof(IntrinsicInfo) <= 32);
 
@@ -76,12 +92,10 @@ s::optional<s::reference_wrapper<const IntrinsicInfo>> find_intrinsic(
     s::string_view name);
 // A function gfortran knows beyond the F77 table (MIL-STD-1753 IAND,
 // ISHFT, BTEST; DFLOAT, CDABS, HUGE, LEN_TRIM, SCAN, SIND, NORM2, ...; 233
-// names, binary search): not typed here, but it needs no type under
-// IMPLICIT NONE.
-bool is_gnu_intrinsic(s::string_view name);
-// Position of the KIND argument of a function of that list, 0 for none:
-// SCAN(STRING, SET, BACK, KIND) has 3.
-s::uint8_t gnu_kind_index(s::string_view name);
+// names, binary search). Its result type and argument counts are known, its
+// argument types are not checked and references are not folded, KIND apart.
+s::optional<s::reference_wrapper<const IntrinsicInfo>> find_gnu_intrinsic(
+    s::string_view name);
 // A subroutine gfortran knows (EXIT, FLUSH, GETARG, ETIME, SLEEP, ...; 74
 // names probed with CALL, binary search).
 bool is_gnu_intrinsic_subroutine(s::string_view name);

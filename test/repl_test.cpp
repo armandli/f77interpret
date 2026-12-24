@@ -339,6 +339,22 @@ TEST(ReplTest, LabelsAcrossBlocks) {
   EXPECT_TRUE(has(r.out, "Continue { label=78 }")) << r.out;
 }
 
+// Names keep their meaning across the blocks of a session, the end of a block
+// is the end of the unit to a name passed without a type, and there is no
+// check of undefined global names (ADR-035).
+TEST(ReplTest, ProceduresAcrossBlocks) {
+  EXPECT_EQ(run("F = 1\n\nX = F(1.0)\n").err,
+            "error: line 3: 'F' is a variable, not a function or array\n");
+  EXPECT_EQ(run("X = DERF(1D0)\n\nCALL T(DERF)\n").err,
+            "error: line 3: intrinsic 'DERF' is not allowed as an actual "
+            "argument\n");
+  EXPECT_EQ(run("IMPLICIT NONE\nCALL T(F)\nCALL F(1)\n\nCALL T(F)\n").err,
+            "");
+  EXPECT_EQ(run("IMPLICIT NONE\nCALL T(F)\n\nCALL F(1)\n").err,
+            "error: line 2: symbol 'F' has no IMPLICIT type\n");
+  EXPECT_EQ(run("X = F(1.0)\n\nSUBROUTINE Q\nCALL F(1.0)\nEND\n").err, "");
+}
+
 // The Fortran 90 END forms end units in blocks too and are rejected among
 // the session's statements like END.
 TEST(ReplTest, EndStatementForms) {

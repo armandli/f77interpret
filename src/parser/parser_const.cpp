@@ -197,12 +197,8 @@ const ASTNode* Parser::non_constant(
         });
   }
   if (auto* c = dynamic_cast<const Call*>(node)) {
+    if (inquiry(*c)) return nullptr;
     if (not intrinsic_of(c->name, resolve(c->name))) return node;
-    // the length of a CHARACTER name of fixed length is constant (gfortran)
-    if (SymbolTable::key(c->name) == "LEN" and c->arguments.size() == 1) {
-      FunType type = node_type(c->arguments[0]);
-      if (type.type == TY::CHARACTER and not type.varlen) return nullptr;
-    }
     for (const ASTNode* arg : c->arguments)
       if (const ASTNode* bad = non_constant(arg, env)) return bad;
     return nullptr;
@@ -218,8 +214,13 @@ const ASTNode* Parser::non_constant(
 s::string Parser::non_constant_reason(const ASTNode* node) const {
   if (auto* v = dynamic_cast<const Var*>(node))
     return quoted(v->name) + " is not a constant";
-  if (auto* c = dynamic_cast<const Call*>(node))
+  if (auto* c = dynamic_cast<const Call*>(node)) {
+    // PARAMETER (I = IAND(5, 3)), which gfortran folds
+    if (any_intrinsic_of(c->name, resolve(c->name)))
+      return "intrinsic " + quoted(c->name) + " is not supported in a "
+             "constant expression";
     return quoted(c->name) + " is not an intrinsic function";
+  }
   if (auto* i = dynamic_cast<const Indexing*>(node))
     return "array element of " + quoted(i->variable->name) +
            " is not a constant";
@@ -587,6 +588,7 @@ bool Parser::scan_division(const ASTNode* node, const Token& at) const {
     bool constant = intrinsic_of(c->name, resolve(c->name)).has_value();
     for (const ASTNode* arg : c->arguments)
       if (arg != nullptr) constant = scan_division(arg, at) and constant;
+    constant = constant or inquiry(*c);
     if (constant and c->rtype.type == TY::INTEGER) const_int(node, at);
     else if (constant) const_real(node, at);
     return constant;
@@ -634,24 +636,51 @@ void Parser::check_const_range(
   }
 }
 
+// The value of a LEN or KIND reference that depends only on its argument's
+// type, which need not be constant (gfortran: LEN(C) of a fixed-length C,
+// KIND(X)); nullopt for any other reference, an unknown type or length.
+s::optional<long long> Parser::inquiry(const Call& call) const {
+  bool len = same_name(call.name, "LEN");
+  if ((not len and not same_name(call.name, "KIND")) or
+      call.arguments.empty() or not resolve(call.name).may_be_intrinsic)
+    return s::nullopt;
+  FunType type = node_type(call.arguments[0]);
+  if (len and (type.type != TY::CHARACTER or type.varlen)) return s::nullopt;
+  if (len) return static_cast<long long>(type.size);
+  switch (type.type) {
+  case TY::UNKNOWN: case TY::VOID:
+    return s::nullopt;
+
+  case TY::CHARACTER:
+    return 1;
+
+  case TY::COMPLEX:
+    return static_cast<long long>(type.size / 2);
+
+  default:
+    return static_cast<long long>(type.size);
+  }
+}
+
 // INTEGER intrinsics of constant arguments, as gfortran folds them in
 // PARAMETER values, lengths and repeat counts: MAX, MIN, MOD, ABS, SIGN,
-// DIM (and their INTEGER specific names), LEN, ICHAR of a one-character
-// constant, INT and NINT of a constant.
+// DIM (and their INTEGER specific names), LEN, KIND, ICHAR of a
+// one-character constant, INT and NINT of a constant.
 s::optional<long long> Parser::fold_intrinsic(
     const Call& call,
     const Token& at,
     const ConstEnv& env) const
 {
+  if (s::optional<long long> value = inquiry(call)) {
+    // gfortran: "Result of LEN overflows its kind"
+    if (not fits_integer_kind(*value, integer_kind(call.rtype)))
+      int_overflow(at, integer_kind(call.rtype));
+    return value;
+  }
   if (not intrinsic_of(call.name, resolve(call.name))) return s::nullopt;
   s::string name = SymbolTable::key(call.name);
   const s::vector<ASTNode*>& args = call.arguments;
-  if (args.empty()) return s::nullopt;
-  if (name == "LEN") {
-    FunType type = node_type(args[0]);
-    if (type.type != TY::CHARACTER or type.varlen) return s::nullopt;
-    return static_cast<long long>(type.size);
-  }
+  if (args.empty() or name == "LEN") return s::nullopt;
   if (name == "ICHAR") {
     const ASTNode* arg = args[0];
     while (auto* v = dynamic_cast<const Var*>(arg)) {
