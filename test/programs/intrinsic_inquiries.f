@@ -1,0 +1,34 @@
+C     inquiries about arrays, dummies and characters
+      INTEGER A(3,0:4),N,B(5:2,3)
+      REAL*8 D(10)
+      CHARACTER*7 C(4)
+      PARAMETER (M=SIZE(A),L=UBOUND(A,2),K=LEN(C(1)))
+      INTEGER E(SIZE(A)),F(SIZE(E),KIND(D))
+      N=2
+      PRINT*,M,L,K,SIZE(E),SIZE(F),SIZE(F,2),KIND(D),KIND((1.,2.D0))
+      PRINT*,SIZE(A),SIZE(A,1),SIZE(A,N),LBOUND(A,N),UBOUND(A,N)
+      PRINT*,SIZE(B),SIZE(B,1),LBOUND(B,1),UBOUND(B,1),UBOUND(B,2)
+      PRINT*,LEN(C),LEN(C(N)),LEN(C(N)(2:N+1)),LEN(C(1)//'AB'),
+     & LEN('IT''S'),LEN(TRIM(' A B ')),LEN(C(1)(3:2))
+      PRINT*,HUGE(1),HUGE(1_1),HUGE(1.),HUGE(D),TINY(1.),EPSILON(D(1)),
+     & DIGITS(1.),DIGITS(D),PRECISION(1.),RANGE(1),RANGE(D),RADIX(1.),
+     & MAXEXPONENT(1.),MINEXPONENT(D),BIT_SIZE(N)
+      PRINT*,SIZEOF(A),SIZEOF(C),SIZEOF(N),STORAGE_SIZE(D),RANK(A),
+     & RANK(N)
+      CALL S(A,D,C,3,4,C(2)(2:4))
+      CALL S(A,D,C,1,2,'ABCDEFGHIJ')
+      END
+      SUBROUTINE S(A,D,C,I,J,T)
+      INTEGER A(I,0:*)
+      REAL*8 D(I,-J:J-1),W(I+J)
+      CHARACTER*(*) C(*),T
+      CHARACTER*(LEN(T)) U
+      INTEGER V(SIZE(D)),X(SIZE(D,2)+UBOUND(W,1)),Y(LEN(T)*2)
+      PRINT*,SIZE(D),SIZE(D,1),SIZE(D,2),LBOUND(D,2),UBOUND(D,2),
+     & SIZE(W),SIZE(A,1),LBOUND(A,2),SIZE(V),SIZE(X),SIZE(Y)
+      DO 1 K=1,2
+    1 PRINT*,SIZE(D,K),LBOUND(D,K),UBOUND(D,K)
+      PRINT*,LEN(C),LEN(C(1)),LEN(T),LEN(U),LEN(T//U),LEN(T(2:))
+      U='XY'
+      PRINT*,LEN_TRIM(U),U//'|',INDEX(T,'C'),ADJUSTR(U)//'|'
+      END

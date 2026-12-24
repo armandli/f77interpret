@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -474,7 +475,7 @@ constexpr s::array<ArgTypes, 35> GNU_ARG_TYPES = {{
    "SHIFTL SHIFTR TRAILZ TTYNAM UMASK", INT},
   {"IAND IEOR IOR", INT, INT, INT, 0, 2}, {"MERGE_BITS", INT, INT, INT, 0, 3},
   {"AND OR XOR", INT | LOG, INT | LOG, 0, 0, 2},
-  {"FGETC FPUTC", INT, CHR}, {"SIGNAL", INT, ANY}, {"ISHFTC", INT, ANY, INT},
+  {"FGETC FPUTC", INT, CHR}, {"SIGNAL", INT, ANY}, {"ISHFTC", INT, INT, INT},
   {"IRAND RAN RAND", INT, 0, 0, 4},
   {"BESJN BESSEL_JN BESSEL_YN BESYN DBESJN DBESYN", INT, REAL_ONLY, REAL_ONLY},
   {"ACOSD ACOSPI ALGAMA ASIND ASINPI BESJ0 BESJ1 BESSEL_J0 BESSEL_J1 "
@@ -609,6 +610,12 @@ s::string type_text(FunType type) {
 
 bool is_numeric(TY type) {
   return type == TY::INTEGER or is_real(type) or type == TY::COMPLEX;
+}
+
+bool assignable(TY to, TY from) {
+  if ((to == TY::CHARACTER) != (from == TY::CHARACTER)) return false;
+  return (to == TY::LOGICAL) == (from == TY::LOGICAL) or
+         to == TY::INTEGER or from == TY::INTEGER;
 }
 
 // The same type takes the larger kind, INTEGER*n yields to the floating
@@ -803,6 +810,51 @@ FunType intrinsic_result(
   if (info.rule == IR::ABS and result.type == TY::COMPLEX)
     return real_of_size(result.size / 2);
   return result;
+}
+
+// HUGE, TINY and EPSILON of a REAL or DOUBLE PRECISION argument.
+s::optional<double> model_value(s::string_view name, FunType type) {
+  using Float = s::numeric_limits<float>;
+  using Double = s::numeric_limits<double>;
+  if (type.type != TY::DOUBLE and (type.type != TY::REAL or type.size != 4))
+    return s::nullopt;
+  bool one = type.type == TY::REAL;
+  if (name == "HUGE") return one ? Float::max() : Double::max();
+  if (name == "TINY") return one ? Float::min() : Double::min();
+  if (name == "EPSILON") return one ? Float::epsilon() : Double::epsilon();
+  return s::nullopt;
+}
+
+// BIT_SIZE, DIGITS, HUGE, RADIX, RANGE, PRECISION, MAXEXPONENT and
+// MINEXPONENT of an argument of type: the parameters of gfortran's number
+// models, a COMPLEX one's those of its parts.
+s::optional<long long> model_number(s::string_view name, FunType type) {
+  struct Model { int digits, range, precision, max, min; };
+  s::size_t size = type.size;
+  if (type.type == TY::INTEGER) {
+    long long bits = static_cast<long long>(8 * size);
+    if (name == "BIT_SIZE") return bits;
+    if (name == "DIGITS") return bits - 1;
+    if (name == "HUGE")
+      return static_cast<long long>(~0ULL >> (65 - bits));
+    if (name == "RANGE")
+      return size == 1 ? 2 : size == 2 ? 4 : size == 4 ? 9 : 18;
+  } else if (type.type == TY::REAL or type.type == TY::DOUBLE or
+             type.type == TY::COMPLEX) {
+    if (type.type == TY::COMPLEX) size /= 2;
+    Model m = size == 4 ? Model{24, 37, 6, 128, -125}
+            : size == 8 ? Model{53, 307, 15, 1024, -1021}
+                        : Model{113, 4931, 33, 16384, -16381};
+    if (name == "DIGITS") return m.digits;
+    if (name == "RANGE") return m.range;
+    if (name == "PRECISION") return m.precision;
+    if (name == "MAXEXPONENT") return m.max;
+    if (name == "MINEXPONENT") return m.min;
+  } else {
+    return s::nullopt;
+  }
+  if (name == "RADIX") return 2;
+  return s::nullopt;
 }
 
 } // namespace f77i

@@ -1,0 +1,80 @@
+C     Every name of table 5 of the F77 standard and the names of the
+C     REAL*8 and COMPLEX*16 functions beyond it, with variables.
+C     Transcendental values are printed rounded: the last digit is the
+C     one of the C library.
+      REAL*8 D,E,DD
+      COMPLEX C
+      COMPLEX*16 Z
+      CHARACTER*4 S,T
+      LOGICAL LGE,LGT,LLE,LLT
+      I=-7
+      J=3
+      X=-2.5
+      Y=0.75
+      D=-3.5D0
+      E=0.25D0
+      C=(3.0,-4.0)
+      Z=(-3.0D0,4.0D0)
+      S='ABC'
+      T='BC'
+      PRINT*,INT(X),INT(D),INT(C),IFIX(X),IDINT(D)
+      PRINT*,REAL(I),FLOAT(I),SNGL(D),REAL(C),DBLE(X),DBLE(C),DREAL(Z)
+      PRINT*,CMPLX(X),CMPLX(X,Y),CMPLX(I,J),CMPLX(Z),DCMPLX(D,E)
+      PRINT*,ICHAR(S(1:1)),CHAR(ICHAR(S(2:2))+J)
+      PRINT*,AINT(X),AINT(D),DINT(D),ANINT(X),ANINT(D),DNINT(D)
+      PRINT*,NINT(X),NINT(D),IDNINT(D)
+      PRINT*,ABS(I),IABS(I),ABS(X),ABS(D),DABS(D),ABS(C),CABS(C),
+     & CDABS(Z),ZABS(Z)
+      PRINT*,MOD(I,J),MOD(X,Y),AMOD(X,Y),MOD(D,E),DMOD(D,2*E)
+      PRINT*,SIGN(I,J),ISIGN(J,I),SIGN(X,Y),SIGN(D,E),DSIGN(E,D)
+      PRINT*,DIM(I,J),IDIM(J,I),DIM(Y,X),DIM(E,D),DDIM(D,E),DPROD(X,Y)
+      PRINT*,MAX(I,J),MAX0(I,J,5),MAX(X,Y),AMAX1(X,Y),DMAX1(D,E),
+     & AMAX0(I,J),MAX1(X,Y+2)
+      PRINT*,MIN(I,J),MIN0(I,J,-9),MIN(X,Y),AMIN1(X,Y),DMIN1(D,E),
+     & AMIN0(I,J),MIN1(X,Y)
+      PRINT*,LEN(S),INDEX(S,'C'),INDEX(S,T),INDEX('ABAB','AB')
+      PRINT*,AIMAG(C),CONJG(C),DIMAG(Z),DCONJG(Z)
+      PRINT*,LGE(S,T),LGT(S,T),LLE(S,T),LLT(S,T)
+      CALL P(DBLE(SQRT(Y)),SQRT(E),DSQRT(E),DBLE(EXP(Y)),EXP(E),DEXP(E))
+      CALL P(DBLE(LOG(Y)),LOG(E),DLOG(E),DBLE(ALOG(Y)),
+     & DBLE(LOG10(Y)),LOG10(E))
+      CALL P(DBLE(ALOG10(Y)),DLOG10(E),DBLE(SIN(Y)),SIN(E),DSIN(E),0D0)
+      CALL P(DBLE(COS(Y)),COS(E),DCOS(E),DBLE(TAN(Y)),TAN(E),DTAN(E))
+      CALL P(DBLE(ASIN(Y)),ASIN(E),DASIN(E),DBLE(ACOS(Y)),ACOS(E),
+     & DACOS(E))
+      CALL P(DBLE(ATAN(X)),ATAN(D),DATAN(D),DBLE(ATAN2(Y,X)),ATAN2(E,D),
+     & DATAN2(E,D))
+      CALL P(DBLE(SINH(X)),SINH(D),DSINH(D),DBLE(COSH(X)),COSH(D),
+     & DCOSH(D))
+      CALL P(DBLE(TANH(X)),TANH(D),DTANH(D),0D0,0D0,0D0)
+      CALL Q(DCMPLX(SQRT(C)),DCMPLX(CSQRT(C)),SQRT(Z),CDSQRT(Z))
+      CALL Q(DCMPLX(EXP(C)),DCMPLX(CEXP(C)),EXP(Z),CDEXP(Z))
+      CALL Q(DCMPLX(LOG(C)),DCMPLX(CLOG(C)),LOG(Z),CDLOG(Z))
+      CALL Q(DCMPLX(SIN(C)),DCMPLX(CSIN(C)),SIN(Z),CDSIN(Z))
+      CALL Q(DCMPLX(COS(C)),DCMPLX(CCOS(C)),COS(Z),CDCOS(Z))
+      CALL Q(ZSQRT(Z),ZEXP(Z),ZLOG(Z),ZSIN(Z)+ZCOS(Z))
+C     bits, and other functions of GNU Fortran
+      PRINT*,IAND(I,12),IOR(I,2),IEOR(I,J),NOT(J),ISHFT(J,4),
+     & ISHFT(I,-28),ISHFTC(J,-1,4),IBITS(I,1,3),IBSET(J,6),IBCLR(J,0),
+     & BTEST(J,1),AND(I,J),OR(I,J),XOR(I,J),LSHIFT(J,2),RSHIFT(I,1)
+      PRINT*,FLOOR(X),CEILING(X),MODULO(I,J),MODULO(X,Y),HUGE(I),
+     & BIT_SIZE(I),POPCNT(I),LEADZ(J),TRAILZ(8),ISNAN(X),DFLOAT(I)
+      PRINT*,LEN_TRIM(S),TRIM(S)//'|',ADJUSTL(' A')//'|',REPEAT(T,2),
+     & SCAN(S,'CB'),VERIFY(S,'AB'),ACHAR(65),IACHAR('a')
+      PRINT*,EXPONENT(X),FRACTION(X),SCALE(X,3),SPACING(Y),
+     & NEAREST(Y,1.0),SET_EXPONENT(X,1),RRSPACING(Y)
+      CALL P(SIND(30D0),COSD(60D0*E),TAND(45D0+E),GAMMA(E),ERF(E),
+     & DBLE(BESSEL_J0(Y)))
+      CALL P(ASINH(E),ACOSH(-D),ATANH(E),LOG_GAMMA(E),ERFC(E),HYPOT(D,E)
+     & )
+      END
+      SUBROUTINE P(A,B,C,D,E,F)
+      REAL*8 A,B,C,D,E,F
+      PRINT*,NINT(A*1D5),NINT(B*1D5),NINT(C*1D5),NINT(D*1D5),
+     & NINT(E*1D5),NINT(F*1D5)
+      END
+      SUBROUTINE Q(A,B,C,D)
+      COMPLEX*16 A,B,C,D
+      CALL P(DBLE(A),DIMAG(A),DBLE(B),DIMAG(B),0D0,0D0)
+      CALL P(DBLE(C),DIMAG(C),DBLE(D),DIMAG(D),0D0,0D0)
+      END

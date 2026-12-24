@@ -50,9 +50,18 @@ TEST_P(Programs, OutputIsGfortrans) {
 INSTANTIATE_TEST_SUITE_P(
     VM,
     Programs,
-    testing::Values("arrays", "branches", "conversions", "do_loops",
-                    "hollerith", "integer_constants", "items", "operators",
-                    "reals", "shared_terminals"),
+    testing::Values("array_arguments", "arrays", "block_data", "branches",
+                    "calls", "character_arguments", "common",
+                    "common_blanks", "complex_underflow", "conversions",
+                    "data", "do_loops",
+                    "hollerith", "integer_constants", "integration",
+                    "intrinsic_arguments", "intrinsic_arrays",
+                    "intrinsic_dummies",
+                    "intrinsic_expressions", "intrinsic_inquiries",
+                    "intrinsic_names", "intrinsic_text", "intrinsic_values",
+                    "items", "linear_solver", "operators", "reals",
+                    "shared_terminals", "statement_functions",
+                    "word_count"),
     [](const testing::TestParamInfo<const char*>& info) {
       return std::string(info.param);
     });

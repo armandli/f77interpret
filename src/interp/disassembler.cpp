@@ -6,15 +6,58 @@
 #include <string>
 
 #include <arith.h>
+#include <intrinsics.h>
 
 namespace f77i {
 
 namespace {
 
+// of initial data, most values shown and most characters of one
+constexpr s::size_t MAX_VALUES = 8;
+constexpr s::size_t MAX_TEXT = 40;
+
 s::string real_text(double value, int digits) {
   s::ostringstream out;
   out << s::setprecision(digits) << value;
   return out.str();
+}
+
+// the value of element bytes at p as DATA would have it
+s::string value_text(const InitialData& initial, const char* p) {
+  auto* bytes = reinterpret_cast<const unsigned char*>(p);
+  s::size_t size = initial.element;
+  switch (initial.type) {
+  case TY::REAL:
+    return real_text(load_as<float>(bytes), 9);
+
+  case TY::DOUBLE:
+    return real_text(load_as<double>(bytes), 17);
+
+  case TY::COMPLEX: {
+    Complex<double> z{};
+    if (size == 8) {
+      auto single = load_as<Complex<float>>(bytes);
+      z = {single.re, single.im};
+    } else {
+      z = load_as<Complex<double>>(bytes);
+    }
+    int digits = size == 8 ? 9 : 17;
+    return "(" + real_text(z.re, digits) + "," + real_text(z.im, digits) +
+           ")";
+  }
+
+  case TY::LOGICAL:
+    return load_int(bytes, size) != 0 ? ".TRUE." : ".FALSE.";
+
+  case TY::CHARACTER:
+    if (size > MAX_TEXT)
+      return "'" + s::string(p, MAX_TEXT) + "'... (" + s::to_string(size) +
+             " characters)";
+    return "'" + s::string(p, size) + "'";
+
+  default:
+    return s::to_string(load_int(bytes, size));
+  }
 }
 
 } // namespace
@@ -25,12 +68,38 @@ s::ostream& Disassembler::print(s::ostream& out) const {
   for (const Variable& v : mChunk.variables)
     out << s::setw(8) << v.offset << "  " << v.name << " (" << v.size
         << " bytes)\n";
+  for (const InitialData& initial : mChunk.initials)
+    print_initial(out, initial);
   for (const LabelTarget& t : mChunk.labels)
     out << "   label " << t.label << " -> " << t.target << " @" << t.enter
         << ":" << t.exit << "\n";
+  // the main program, unit 0, needs no code on entry and starts at 0
+  for (s::size_t i = 1; i < mChunk.units.size(); ++i)
+    out << "    unit " << mChunk.units[i].name << " -> "
+        << mChunk.units[i].entry << "\n";
+  for (const FunctionDesc& f : mChunk.functions)
+    out << "function " << f.name << " -> " << f.entry << "\n";
   for (s::size_t offset = 0; offset < mChunk.code.size();)
     offset = print_instruction(out, offset);
   return out;
+}
+
+// "    data      16  5*1.5 step 8 ; A+4", or "1, 2, 3, ... (100 values)"
+void Disassembler::print_initial(
+    s::ostream& out,
+    const InitialData& initial) const
+{
+  out << "    data " << s::setw(8) << initial.offset << "  ";
+  if (initial.count > 1) out << initial.count << "*";
+  s::size_t values = initial.size / initial.element;
+  for (s::size_t i = 0; i < s::min(values, MAX_VALUES); ++i)
+    out << (i > 0 ? ", " : "")
+        << value_text(initial, mChunk.data.data() + initial.data +
+                                   i * initial.element);
+  if (values > MAX_VALUES) out << ", ... (" << values << " values)";
+  if (initial.count > 1 and initial.stride != initial.size)
+    out << " step " << initial.stride;
+  out << " ; " << storage_name(initial.offset) << "\n";
 }
 
 s::size_t Disassembler::print_instruction(
@@ -90,10 +159,45 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
     out << " " << args[0] << " " << args[1] << " ; "
         << storage_name(args[0]);
 
+  break; case Op::LOADA_I1: case Op::LOADA_I2: case Op::LOADA_I4:
+  case Op::LOADA_R4: case Op::LOADA_8: case Op::LOADA_16: case Op::STOREA_1:
+  case Op::STOREA_2: case Op::STOREA_4: case Op::STOREA_8:
+  case Op::STOREA_16: case Op::REFA_S: case Op::REFAX_S: case Op::ARG_REF:
+  case Op::LENGTH: case Op::SET_LENGTH: case Op::SET_TEXT: case Op::ALLOCATE:
+    out << " " << args[0] << " ; " << mChunk.refs[args[0]];
+
+  break; case Op::NATIVE:
+    out << " " << args[0] << " ; " << native_name(natives()[args[0]]);
+
+  break; case Op::BOUND:
+    out << " " << args[0] << " "
+        << (args[1] == BOUND_SIZE ? "size"
+            : args[1] == BOUND_LOWER ? "lower" : "upper")
+        << " ; " << mChunk.arrays[args[0]].name;
+
+  break; case Op::ARG_CELL:
+    out << " " << args[0] << " " << args[1] << " " << args[2] << " ; "
+        << storage_name(args[0]);
+
+  break; case Op::CALL:
+    out << " " << args[0] << " " << args[1] << " ; "
+        << mChunk.units[args[0]].name;
+
+  break; case Op::CALL_REF:
+    out << " " << args[0] << " " << args[1] << " ; "
+        << mChunk.refs[args[0]];
+
+  break; case Op::ARG_UNIT:
+    out << " " << args[0] << " ; " << mChunk.units[args[0]].name;
+
+  break; case Op::CALL_FUNC: case Op::RETURN_FUNC:
+    out << " " << args[0] << " ; " << mChunk.functions[args[0]].name;
+
   break; case Op::ELEM1: case Op::ELEM2: case Op::ELEM: case Op::OUT_ARRAY:
+  case Op::ARG_ELEM: case Op::SHAPE: case Op::BIND: case Op::ARRAY_DATA:
     out << " " << args[0] << " ; " << mChunk.arrays[args[0]].name;
 
-  break; case Op::SUBSTR:
+  break; case Op::SUBSTR: case Op::ARG_SUBSTR:
     out << " " << ((args[0] & SUBSTR_FIRST) != 0 ? "first" : "") << ":"
         << ((args[0] & SUBSTR_LAST) != 0 ? "last" : "") << " ; "
         << mChunk.names[args[1]];

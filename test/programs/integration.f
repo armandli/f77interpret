@@ -1,0 +1,80 @@
+C     Numerical integration: statement functions, intrinsics and
+C     functions as arguments, Simpson, Romberg and Gauss-Legendre
+      PROGRAM QUAD
+      REAL*8 PI,F,G,X,SIMP,ROMB,GAUSS,BELL,RUNGE
+      EXTERNAL F,BELL,RUNGE
+      INTRINSIC DSIN,DEXP,DSQRT,DATAN
+      COMMON /CALLS/ NCALLS
+      DATA NCALLS/0/
+      G(X)=X*DLOG(X)-X
+      PI=4*ATAN(1D0)
+      CALL SHOW('SIN',SIMP(DSIN,0D0,PI,64),2D0)
+      CALL SHOW('EXP',SIMP(DEXP,0D0,1D0,64),EXP(1D0)-1)
+      CALL SHOW('SQRT',ROMB(DSQRT,1D0,4D0,8),14D0/3)
+      CALL SHOW('ATAN',GAUSS(DATAN,0D0,1D0,10),PI/4-LOG(2D0)/2)
+      CALL SHOW('F',ROMB(F,0D0,2D0,8),2D0*(1+2D0/3))
+      CALL SHOW('BELL',SIMP(BELL,-6D0,6D0,200),SQRT(PI)*ERF(6D0))
+      CALL SHOW('RUNGE',GAUSS(RUNGE,-1D0,1D0,60),2*ATAN(5D0)/5)
+      CALL SHOW('LOG',G(3D0)-G(1D0),3*LOG(3D0)-2)
+      PRINT*,'CALLS',NCALLS
+      END
+      SUBROUTINE SHOW(NAME,VALUE,EXACT)
+      CHARACTER*(*) NAME
+      CHARACTER*8 LABEL
+      REAL*8 VALUE,EXACT
+      LABEL=NAME
+      PRINT*,LABEL,ANINT(VALUE*1D6)/1D6,
+     & ABS(VALUE-EXACT).LT.1D-6*MAX(1D0,ABS(EXACT))
+      END
+      REAL*8 FUNCTION SIMP(F,A,B,N)
+      REAL*8 F,A,B,H,X
+      EXTERNAL F
+      X(I)=A+H*I
+      H=(B-A)/N
+      SIMP=F(A)+F(B)
+      DO 10 I=1,N-1
+   10 SIMP=SIMP+MERGE(4,2,BTEST(I,0))*F(X(I))
+      SIMP=SIMP*H/3
+      END
+      REAL*8 FUNCTION ROMB(F,A,B,M)
+      REAL*8 F,A,B,T(0:9,0:9),H,S
+      EXTERNAL F
+      H=B-A
+      T(0,0)=H/2*(F(A)+F(B))
+      DO 20 I=1,M
+        H=H/2
+        S=0
+        DO 10 J=1,2**(I-1)
+   10   S=S+F(A+(2*J-1)*H)
+        T(I,0)=T(I-1,0)/2+H*S
+        DO 20 J=1,I
+   20 T(I,J)=T(I,J-1)+(T(I,J-1)-T(I-1,J-1))/(4D0**J-1)
+      ROMB=T(M,M)
+      END
+      REAL*8 FUNCTION GAUSS(F,A,B,N)
+      REAL*8 F,A,B,X(3),W(3),MID,HALF
+      EXTERNAL F
+      DATA X/-0.7745966692414834D0,0D0,0.7745966692414834D0/
+      DATA W/0.5555555555555556D0,0.8888888888888889D0,
+     & 0.5555555555555556D0/
+      HALF=(B-A)/N/2
+      GAUSS=0
+      DO 10 I=1,N
+        MID=A+(2*I-1)*HALF
+        DO 10 J=1,3
+   10 GAUSS=GAUSS+HALF*W(J)*F(MID+HALF*X(J))
+      END
+      REAL*8 FUNCTION F(X)
+      REAL*8 X
+      COMMON /CALLS/ NCALLS
+      NCALLS=NCALLS+1
+      F=1+X*X/2
+      END
+      REAL*8 FUNCTION BELL(X)
+      REAL*8 X
+      BELL=EXP(-X**2)
+      END
+      REAL*8 FUNCTION RUNGE(X)
+      REAL*8 X
+      RUNGE=1/(1+25*X**2)
+      END

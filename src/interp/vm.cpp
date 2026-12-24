@@ -5,8 +5,7 @@
 #include <cstring>
 
 #include <algorithm>
-#include <new>
-#include <utility>
+#include <bit>
 
 #include <arith.h>
 #include <disassembler.h>
@@ -23,6 +22,25 @@ s::string_view text_at(const Slot* at) {
           static_cast<s::size_t>(at[1])};
 }
 
+// where the address in a slot points
+unsigned char* data_at(Slot address) {
+  return reinterpret_cast<unsigned char*>(
+      static_cast<s::uintptr_t>(address));
+}
+
+template <typename T>
+Slot address_of(const T* p) {
+  return static_cast<Slot>(reinterpret_cast<s::uintptr_t>(p));
+}
+
+Ref ref_at(const Slot* at) {
+  Ref ref;
+  s::memcpy(&ref, at, sizeof ref);
+  return ref;
+}
+
+void put_ref(Slot* at, Ref ref) { s::memcpy(at, &ref, sizeof ref); }
+
 void put_text(Slot* at, const void* data, s::size_t size) {
   at[0] = static_cast<Slot>(reinterpret_cast<s::uintptr_t>(data));
   at[1] = static_cast<Slot>(size);
@@ -35,14 +53,6 @@ Complex<double> complex_at(const Slot* at) {
 void put_complex(Slot* at, Complex<double> value) {
   at[0] = to_slot(value.re);
   at[1] = to_slot(value.im);
-}
-
-// An ordered comparison of a NaN signals, as the one gfortran compiles does
-// (the note STOP prints); == and != do not.
-template <typename Real>
-bool ordered(Real a, Real b, bool result) {
-  if (not result and (s::isnan(a) or s::isnan(b))) s::feraiseexcept(FE_INVALID);
-  return result;
 }
 
 // 0, 1 or 2 for a negative, zero or positive value; a NaN is positive
@@ -66,21 +76,13 @@ bool no_iterations(Number first, Number last, Number step) {
   return step > 0 ? last < first : last > first;
 }
 
+// what the shell gives a program that SIGABRT ends
+constexpr int ABORT_STATUS = 134;
+
 constexpr s::string_view RESUME_HELP =
     "To resume execution, type go.  Other input will terminate the job.\n";
 
 } // namespace
-
-char* VM::TempText::allocate(s::size_t bytes) {
-  if (blocks.empty() or bytes > size - used) {
-    size = s::max({s::size_t{4096}, bytes, 2 * size});
-    used = 0;
-    blocks.push_back(s::make_unique_for_overwrite<char[]>(size));
-  }
-  char* p = blocks.back().get() + used;
-  used += bytes;
-  return p;
-}
 
 VM::VM(
     const Chunk& chunk,
@@ -96,18 +98,17 @@ VM::VM(
     mOutput(out, options.flush_records),
     mStorage(),
     mStack(chunk.stack_size + 1),
+    mUnits(chunk.units.size()),
+    mRefs(chunk.refs.size()),
+    mArrays(chunk.arrays.size()),
+    mDims(),
+    mBuffers(chunk.refs.size()),
+    mReturns(chunk.functions.size()),
     mTemps(),
     mTrace(options.trace) {}
 
 int VM::run() {
-  s::size_t size = s::max<s::size_t>(mChunk.storage_size, 1);
-  mStorage.reset(static_cast<unsigned char*>(s::calloc(size, 1)));
-  if (mStorage == nullptr)
-    fail(mChunk.code.data(), "cannot allocate the program's storage of " +
-         s::to_string(size) + " bytes");
-  for (const Variable& v : mChunk.variables)
-    if (v.type.type == TY::CHARACTER)
-      s::memset(mStorage.get() + v.offset, ' ', v.size);
+  set_up();
   s::feclearexcept(FE_ALL_EXCEPT);
   try {
     int status = mTrace ? execute<true>() : execute<false>();
@@ -152,11 +153,13 @@ s::uint32_t VM::label_target(const s::uint32_t* ip, s::int64_t label) const {
   return (after - 1)->target;
 }
 
-void VM::output_array(const ArrayDesc& array) {
-  const unsigned char* p = mStorage.get() + array.base;
-  s::size_t size = array.type.size;
+void VM::output_array(const s::uint32_t* ip, s::uint32_t index) {
+  const Array& array = mArrays[index];
+  s::size_t size = array.size;
+  if (size != 0 and array.count > array.extent / size) bad_element(ip, index);
+  const unsigned char* p = data_at(array.address);
   for (s::uint64_t i = 0; i < array.count; ++i, p += size) {
-    switch (array.type.type) {
+    switch (mChunk.arrays[index].type.type) {
     case TY::INTEGER:
       mOutput.integer(load_int(p, size), size);
 
@@ -179,6 +182,15 @@ void VM::output_array(const ArrayDesc& array) {
   }
 }
 
+// The address and the number of elements of a whole array.
+void VM::put_array(const s::uint32_t* ip, s::uint32_t index, Slot* at) const {
+  const Array& array = mArrays[index];
+  if (array.size != 0 and array.count > array.extent / array.size)
+    bad_element(ip, index);
+  at[0] = array.address;
+  at[1] = array.count;
+}
+
 // STOP: the output, then on the error stream a note on the floating-point
 // exceptions so far and the message.
 int VM::stop(s::string_view code, int status, bool message) {
@@ -191,6 +203,8 @@ int VM::stop(s::string_view code, int status, bool message) {
   s::string note;
   for (const auto& [flag, name] : FLAGS)
     if (s::fetestexcept(flag) != 0) note += s::string(" ") + name;
+  // in a function of an output list: its record is lost (gfortran)
+  mOutput.abandon();
   mOutput.flush();
   if (not note.empty())
     mErr << "Note: The following floating-point exceptions are signalling:"
@@ -201,10 +215,18 @@ int VM::stop(s::string_view code, int status, bool message) {
   return status & 0xFF;
 }
 
+// EXIT and ABORT: the output, then the message on the error stream.
+int VM::end(s::string_view message, int status) {
+  mOutput.abandon();
+  mOutput.flush();
+  mErr << message << s::flush;
+  return status;
+}
+
 // PAUSE: whether the next three characters of input are "go" and a newline,
 // as gfortran reads them.
 bool VM::resumed(s::string_view code) {
-  mOutput.flush();
+  mOutput.flush_records();
   mErr << "PAUSE " << code << "\n" << RESUME_HELP << s::flush;
   s::string answer;
   while (answer.size() < 3 and not answer.ends_with('\n')) {
@@ -222,24 +244,42 @@ int VM::execute() {
   const s::uint32_t* const code = mChunk.code.data();
   const Slot* const constants = mChunk.constants.data();
   unsigned char* const storage = mStorage.get();
-  const s::uint32_t* ip = code;
+  const Array* const arrays = mArrays.data();
+  Ref* const refs = mRefs.data();
+  const s::uint32_t* ip = mUnit->entry;
   Slot* top = mStack.data();        // one past the top
+
+  // Every handler ends with a jump of its own to the next one's (direct
+  // threading, an extension of GCC and Clang): up to twice as fast as a
+  // switch in a loop, whose handlers all return to one jump.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"
+  static const void* const handlers[] = {
+#define F77I_OP(name, operands, pops, pushes) &&on_##name,
+      F77I_OPS
+#undef F77I_OP
+  };
+#define F77I_NEXT()                                                           \
+  do {                                                                        \
+    if constexpr (TRACE) trace(ip, top);                                      \
+    goto *handlers[*ip++];                                                    \
+  } while (false)
 
   // opcodes with one result from two operands of one slot, or from one
 #define F77I_BINARY(name, get, expression)                                    \
-  break; case Op::name: {                                                     \
+  F77I_NEXT(); on_##name: {                                                   \
     auto a = get(top[-2]);                                                    \
     auto b = get(top[-1]);                                                    \
     top[-2] = to_slot(expression);                                            \
     --top;                                                                    \
   }
 #define F77I_UNARY(name, get, expression)                                     \
-  break; case Op::name: {                                                     \
+  F77I_NEXT(); on_##name: {                                                   \
     auto a = get(top[-1]);                                                    \
     top[-1] = to_slot(expression);                                            \
   }
 #define F77I_COMPLEX16(name, expression)                                      \
-  break; case Op::name: {                                                     \
+  F77I_NEXT(); on_##name: {                                                   \
     Complex<double> a = complex_at(top - 4);                                  \
     Complex<double> b = complex_at(top - 2);                                  \
     put_complex(top - 4, expression);                                         \
@@ -252,10 +292,24 @@ int VM::execute() {
   F77I_BINARY(LE_##suffix, get, ordered(a, b, a <= b))                        \
   F77I_BINARY(GT_##suffix, get, ordered(a, b, a > b))                         \
   F77I_BINARY(GE_##suffix, get, ordered(a, b, a >= b))
+  // a scalar dummy of bytes bytes; p is where it is
+#define F77I_REF_LOAD(name, value, bytes)                                     \
+  F77I_NEXT(); on_##name: {                                                   \
+    const Ref& ref = refs[*ip++];                                             \
+    if (ref.extent < bytes) bad_ref(ip, ip[-1], bytes);                       \
+    const unsigned char* p = data_at(ref.address);                            \
+    *top++ = value;                                                           \
+  }
+#define F77I_REF_STORE(name, type)                                            \
+  F77I_NEXT(); on_##name: {                                                   \
+    const Ref& ref = refs[*ip++];                                             \
+    if (ref.extent < sizeof(type)) bad_ref(ip, ip[-1], sizeof(type));         \
+    store_as(data_at(ref.address), static_cast<type>(*--top));                \
+  }
   // DO and its NEXT for a REAL or DOUBLE PRECISION variable; the count of
   // iterations is the truncated quotient, as gfortran computes it
 #define F77I_REAL_LOOP(suffix, Real, get)                                     \
-  break; case Op::DO_##suffix: {                                              \
+  F77I_NEXT(); on_DO_##suffix: {                                              \
     top -= 3;                                                                 \
     Real first = get(top[0]);                                                 \
     Real last = get(top[1]);                                                  \
@@ -264,14 +318,14 @@ int VM::execute() {
     store_as(storage + ip[0], first);                                         \
     if (no_iterations(first, last, step)) {                                   \
       ip = code + ip[2];                                                      \
-      break;                                                                  \
+      F77I_NEXT();                                                            \
     }                                                                         \
     store_as(storage + ip[1], static_cast<s::uint64_t>(                       \
         to_integer<s::int64_t>((last - first) / step)));                      \
     store_as(storage + ip[1] + 8, step);                                      \
     ip += 3;                                                                  \
   }                                                                           \
-  break; case Op::NEXT_##suffix: {                                            \
+  F77I_NEXT(); on_NEXT_##suffix: {                                            \
     unsigned char* cells = storage + ip[1];                                   \
     store_as(storage + ip[0], load_as<Real>(storage + ip[0]) +                \
                                   load_as<Real>(cells + 8));                  \
@@ -280,486 +334,687 @@ int VM::execute() {
     ip = left != 0 ? code + ip[2] : ip + 3;                                   \
   }
 
-  while (true) {
-    if constexpr (TRACE) trace(ip, top);
-    switch (static_cast<Op>(*ip++)) {
-    case Op::CONST_I: case Op::CONST_L: case Op::CONST_R4: case Op::CONST_R8:
-    case Op::CONST_C8:
-      *top++ = constants[*ip++];
+  F77I_NEXT();
 
-    break; case Op::CONST_S:
-      put_text(top, mChunk.text.data() + ip[0], ip[1]);
-      top += 2;
-      ip += 2;
+  on_CONST_I: on_CONST_L: on_CONST_R4: on_CONST_R8: on_CONST_C8:
+    *top++ = constants[*ip++];
 
-    break; case Op::LOAD_I1:
-      *top++ = to_slot(s::int64_t{load_as<s::int8_t>(storage + *ip++)});
+  F77I_NEXT(); on_CONST_S:
+    put_text(top, mChunk.text.data() + ip[0], ip[1]);
+    top += 2;
+    ip += 2;
 
-    break; case Op::LOAD_I2:
-      *top++ = to_slot(s::int64_t{load_as<s::int16_t>(storage + *ip++)});
+  F77I_NEXT(); on_LOAD_I1:
+    *top++ = to_slot(s::int64_t{load_as<s::int8_t>(storage + *ip++)});
 
-    break; case Op::LOAD_I4:
-      *top++ = to_slot(s::int64_t{load_as<s::int32_t>(storage + *ip++)});
+  F77I_NEXT(); on_LOAD_I2:
+    *top++ = to_slot(s::int64_t{load_as<s::int16_t>(storage + *ip++)});
 
-    break; case Op::LOAD_R4:
-      *top++ = load_as<s::uint32_t>(storage + *ip++);
+  F77I_NEXT(); on_LOAD_I4:
+    *top++ = to_slot(s::int64_t{load_as<s::int32_t>(storage + *ip++)});
 
-    break; case Op::LOAD_8:
-      *top++ = load_as<Slot>(storage + *ip++);
+  F77I_NEXT(); on_LOAD_R4:
+    *top++ = load_as<s::uint32_t>(storage + *ip++);
 
-    break; case Op::LOAD_16:
-      s::memcpy(top, storage + *ip++, 16);
-      top += 2;
+  F77I_NEXT(); on_LOAD_8:
+    *top++ = load_as<Slot>(storage + *ip++);
 
-    break; case Op::STORE_1:
-      store_as(storage + *ip++, static_cast<s::uint8_t>(*--top));
+  F77I_NEXT(); on_LOAD_16:
+    s::memcpy(top, storage + *ip++, 16);
+    top += 2;
 
-    break; case Op::STORE_2:
-      store_as(storage + *ip++, static_cast<s::uint16_t>(*--top));
+  F77I_NEXT(); on_STORE_1:
+    store_as(storage + *ip++, static_cast<s::uint8_t>(*--top));
 
-    break; case Op::STORE_4:
-      store_as(storage + *ip++, static_cast<s::uint32_t>(*--top));
+  F77I_NEXT(); on_STORE_2:
+    store_as(storage + *ip++, static_cast<s::uint16_t>(*--top));
 
-    break; case Op::STORE_8:
-      store_as(storage + *ip++, *--top);
+  F77I_NEXT(); on_STORE_4:
+    store_as(storage + *ip++, static_cast<s::uint32_t>(*--top));
 
-    break; case Op::STORE_16:
-      top -= 2;
-      s::memcpy(storage + *ip++, top, 16);
+  F77I_NEXT(); on_STORE_8:
+    store_as(storage + *ip++, *--top);
 
-    break; case Op::ELEM1: {
-      const ArrayDesc& array = mChunk.arrays[*ip++];
-      const ArrayDim& d = array.dims[0];
-      s::int64_t index = slot_int(top[-1]);
-      if (index < d.lower or index > d.upper) bad_index(ip, array, 0, index);
-      top[-1] = array.base + static_cast<s::uint64_t>(index - d.lower) *
-                                 d.stride;
+  F77I_NEXT(); on_STORE_16:
+    top -= 2;
+    s::memcpy(storage + *ip++, top, 16);
+
+  F77I_REF_LOAD(LOADA_I1, to_slot(s::int64_t{load_as<s::int8_t>(p)}), 1)
+  F77I_REF_LOAD(LOADA_I2, to_slot(s::int64_t{load_as<s::int16_t>(p)}), 2)
+  F77I_REF_LOAD(LOADA_I4, to_slot(s::int64_t{load_as<s::int32_t>(p)}), 4)
+  F77I_REF_LOAD(LOADA_R4, load_as<s::uint32_t>(p), 4)
+  F77I_REF_LOAD(LOADA_8, load_as<Slot>(p), 8)
+
+  F77I_NEXT(); on_LOADA_16: {
+    s::uint32_t ref = *ip++;
+    if (refs[ref].extent < 16) bad_ref(ip, ref, 16);
+    s::memcpy(top, data_at(refs[ref].address), 16);
+    top += 2;
+  }
+
+  F77I_REF_STORE(STOREA_1, s::uint8_t)
+  F77I_REF_STORE(STOREA_2, s::uint16_t)
+  F77I_REF_STORE(STOREA_4, s::uint32_t)
+  F77I_REF_STORE(STOREA_8, s::uint64_t)
+
+  F77I_NEXT(); on_STOREA_16: {
+    s::uint32_t ref = *ip++;
+    if (refs[ref].extent < 16) bad_ref(ip, ref, 16);
+    top -= 2;
+    s::memcpy(data_at(refs[ref].address), top, 16);
+  }
+
+  F77I_NEXT(); on_ELEM1: {
+    const Array& array = arrays[*ip++];
+    const ArrayDim& d = array.dims[0];
+    Slot i = top[-1] - static_cast<Slot>(d.lower);
+    if (i >= d.extent) bad_index(ip, ip[-1], 0, slot_int(top[-1]));
+    top[-1] = array.address + i * d.stride;
+  }
+
+  F77I_NEXT(); on_ELEM2: {
+    const Array& array = arrays[*ip++];
+    const ArrayDim* d = array.dims;
+    Slot i = top[-2] - static_cast<Slot>(d[0].lower);
+    Slot j = top[-1] - static_cast<Slot>(d[1].lower);
+    if (i >= d[0].extent) bad_index(ip, ip[-1], 0, slot_int(top[-2]));
+    if (j >= d[1].extent) bad_index(ip, ip[-1], 1, slot_int(top[-1]));
+    --top;
+    Slot offset = i * d[0].stride + j * d[1].stride;
+    if (offset + array.size > array.extent) bad_element(ip, ip[-1]);
+    top[-1] = array.address + offset;
+  }
+
+  F77I_NEXT(); on_ELEM: {
+    const Array& array = arrays[*ip++];
+    top -= array.rank;
+    Slot offset = 0;
+    for (s::size_t i = 0; i < array.rank; ++i) {
+      const ArrayDim& d = array.dims[i];
+      Slot index = top[i] - static_cast<Slot>(d.lower);
+      if (index >= d.extent) bad_index(ip, ip[-1], i, slot_int(top[i]));
+      offset += index * d.stride;
     }
+    if (offset + array.size > array.extent) bad_element(ip, ip[-1]);
+    *top++ = array.address + offset;
+  }
 
-    break; case Op::ELEM2: {
-      const ArrayDesc& array = mChunk.arrays[*ip++];
-      const ArrayDim* d = array.dims.data();
-      s::int64_t i = slot_int(top[-2]);
-      s::int64_t j = slot_int(top[-1]);
-      if (i < d[0].lower or i > d[0].upper) bad_index(ip, array, 0, i);
-      if (j < d[1].lower or j > d[1].upper) bad_index(ip, array, 1, j);
-      --top;
-      top[-1] = array.base +
-                static_cast<s::uint64_t>(i - d[0].lower) * d[0].stride +
-                static_cast<s::uint64_t>(j - d[1].lower) * d[1].stride;
+  F77I_NEXT(); on_LOADX_I1:
+    top[-1] = to_slot(s::int64_t{load_as<s::int8_t>(data_at(top[-1]))});
+
+  F77I_NEXT(); on_LOADX_I2:
+    top[-1] = to_slot(s::int64_t{load_as<s::int16_t>(data_at(top[-1]))});
+
+  F77I_NEXT(); on_LOADX_I4:
+    top[-1] = to_slot(s::int64_t{load_as<s::int32_t>(data_at(top[-1]))});
+
+  F77I_NEXT(); on_LOADX_R4:
+    top[-1] = load_as<s::uint32_t>(data_at(top[-1]));
+
+  F77I_NEXT(); on_LOADX_8:
+    top[-1] = load_as<Slot>(data_at(top[-1]));
+
+  F77I_NEXT(); on_LOADX_16:
+    s::memcpy(top - 1, data_at(top[-1]), 16);
+    ++top;
+
+  F77I_NEXT(); on_STOREX_1:
+    top -= 2;
+    store_as(data_at(top[1]), static_cast<s::uint8_t>(top[0]));
+
+  F77I_NEXT(); on_STOREX_2:
+    top -= 2;
+    store_as(data_at(top[1]), static_cast<s::uint16_t>(top[0]));
+
+  F77I_NEXT(); on_STOREX_4:
+    top -= 2;
+    store_as(data_at(top[1]), static_cast<s::uint32_t>(top[0]));
+
+  F77I_NEXT(); on_STOREX_8:
+    top -= 2;
+    store_as(data_at(top[1]), top[0]);
+
+  F77I_NEXT(); on_STOREX_16:
+    top -= 3;
+    s::memcpy(data_at(top[2]), top, 16);
+
+  F77I_NEXT(); on_REF_S:
+    put_text(top, storage + ip[0], ip[1]);
+    top += 2;
+    ip += 2;
+
+  F77I_NEXT(); on_REFX_S:
+    top[0] = *ip++;
+    ++top;
+
+  F77I_NEXT(); on_REFA_S: {
+    const Ref& ref = refs[*ip++];
+    if (ref.length > ref.extent) bad_ref(ip, ip[-1], ref.length);
+    top[0] = ref.address;
+    top[1] = ref.length;
+    top += 2;
+  }
+
+  F77I_NEXT(); on_REFAX_S:
+    top[0] = refs[*ip++].length;
+    ++top;
+
+  F77I_NEXT(); on_REF_TEXT:
+    top[-1] = ref_at(top - 2).length;
+
+  F77I_NEXT(); on_SUBSTR: {
+    s::uint32_t given = *ip++;
+    const s::string& name = mChunk.names[*ip++];
+    s::int64_t last = (given & SUBSTR_LAST) != 0 ? slot_int(*--top) : -1;
+    s::int64_t first = (given & SUBSTR_FIRST) != 0 ? slot_int(*--top) : 1;
+    s::string_view text = text_at(top - 2);
+    auto length = static_cast<s::int64_t>(text.size());
+    if ((given & SUBSTR_LAST) == 0) last = length;
+    if (first > last) {
+      put_text(top - 2, text.data(), 0);
+      F77I_NEXT();
     }
+    if (first < 1 or last > length)
+      fail(ip, "the substring (" + s::to_string(first) + ":" +
+           s::to_string(last) + ") of '" + name + "' is outside its " +
+           s::to_string(length) + " characters");
+    put_text(top - 2, text.data() + (first - 1),
+             static_cast<s::size_t>(last - first + 1));
+  }
 
-    break; case Op::ELEM: {
-      const ArrayDesc& array = mChunk.arrays[*ip++];
-      top -= array.dims.size();
-      Slot offset = array.base;
-      for (s::size_t i = 0; i < array.dims.size(); ++i) {
-        const ArrayDim& d = array.dims[i];
-        s::int64_t index = slot_int(top[i]);
-        if (index < d.lower or index > d.upper)
-          bad_index(ip, array, i, index);
-        // unsigned: a later dimension may be empty, and then the bounds of
-        // this one can be further apart than an INTEGER*8 holds
-        offset += (static_cast<s::uint64_t>(index) -
-                   static_cast<s::uint64_t>(d.lower)) * d.stride;
-      }
-      *top++ = offset;
+  F77I_NEXT(); on_CONCAT: {
+    s::size_t slots = 2 * s::size_t{*ip++};
+    top -= slots;
+    s::size_t size = 0;
+    for (s::size_t i = 0; i < slots; i += 2)
+      size += static_cast<s::size_t>(top[i + 1]);
+    char* text = temp_text(ip, size);
+    char* p = text;
+    for (s::size_t i = 0; i < slots; i += 2) {
+      s::string_view part = text_at(top + i);
+      p = s::copy(part.begin(), part.end(), p);
     }
+    put_text(top, text, size);
+    top += 2;
+  }
 
-    break; case Op::LOADX_I1:
-      top[-1] = to_slot(s::int64_t{load_as<s::int8_t>(storage + top[-1])});
+  F77I_NEXT(); on_COMPARE_S:
+    top -= 4;
+    *top = to_slot(s::int64_t{compare_text(text_at(top),
+                                           text_at(top + 2))});
+    ++top;
 
-    break; case Op::LOADX_I2:
-      top[-1] = to_slot(s::int64_t{load_as<s::int16_t>(storage + top[-1])});
+  // the value may overlap the variable: C(2:5) = C(1:4)
+  F77I_NEXT(); on_STORE_S: {
+    top -= 4;
+    s::string_view value = text_at(top);
+    s::string_view target = text_at(top + 2);
+    auto* to = const_cast<char*>(target.data());
+    s::size_t size = s::min(value.size(), target.size());
+    s::memmove(to, value.data(), size);
+    s::memset(to + size, ' ', target.size() - size);
+  }
 
-    break; case Op::LOADX_I4:
-      top[-1] = to_slot(s::int64_t{load_as<s::int32_t>(storage + top[-1])});
+  F77I_NEXT(); on_FREE_TEMPS:
+    mTemps.release(mUnit->temps);
 
-    break; case Op::LOADX_R4:
-      top[-1] = load_as<s::uint32_t>(storage + top[-1]);
+  F77I_NEXT(); on_FIT_S: {
+    auto want = static_cast<s::size_t>(*--top);
+    s::string_view text = text_at(top - 2);
+    char* to = temp_text(ip, want);
+    s::size_t size = s::min(text.size(), want);
+    s::memcpy(to, text.data(), size);
+    s::memset(to + size, ' ', want - size);
+    put_text(top - 2, to, want);
+  }
 
-    break; case Op::LOADX_8:
-      top[-1] = load_as<Slot>(storage + top[-1]);
+  F77I_BINARY(ADD_I4, slot_int, wrap_int(a + b, 4))
+  F77I_BINARY(SUB_I4, slot_int, wrap_int(a - b, 4))
+  F77I_BINARY(MUL_I4, slot_int, wrap_int(a * b, 4))
+  F77I_BINARY(ADD_I, slot_int, wrap_add(a, b))
+  F77I_BINARY(SUB_I, slot_int, wrap_sub(a, b))
+  F77I_BINARY(MUL_I, slot_int, wrap_mul(a, b))
 
-    break; case Op::LOADX_16:
-      s::memcpy(top - 1, storage + top[-1], 16);
-      ++top;
+  F77I_NEXT(); on_DIV_I: {
+    --top;
+    if (top[0] == 0) fail(ip, "integer division by zero");
+    top[-1] = to_slot(wrap_div(slot_int(top[-1]), slot_int(top[0])));
+  }
 
-    break; case Op::STOREX_1:
-      top -= 2;
-      store_as(storage + top[1], static_cast<s::uint8_t>(top[0]));
+  F77I_NEXT(); on_MOD_I: {
+    --top;
+    if (top[0] == 0) fail(ip, "integer division by zero");
+    top[-1] = to_slot(wrap_mod(slot_int(top[-1]), slot_int(top[0])));
+  }
 
-    break; case Op::STOREX_2:
-      top -= 2;
-      store_as(storage + top[1], static_cast<s::uint16_t>(top[0]));
+  F77I_NEXT(); on_POW_I: {
+    --top;
+    if (top[-1] == 0 and slot_int(top[0]) < 0)
+      fail(ip, "integer division by zero (0 to the power " +
+           s::to_string(slot_int(top[0])) + ")");
+    top[-1] = to_slot(wrap_pow(slot_int(top[-1]), slot_int(top[0])));
+  }
 
-    break; case Op::STOREX_4:
-      top -= 2;
-      store_as(storage + top[1], static_cast<s::uint32_t>(top[0]));
+  F77I_UNARY(NEG_I, slot_int, wrap_sub(0, a))
+  F77I_UNARY(SEXT_1, slot_int, wrap_int(a, 1))
+  F77I_UNARY(SEXT_2, slot_int, wrap_int(a, 2))
+  F77I_UNARY(SEXT_4, slot_int, wrap_int(a, 4))
+  F77I_BINARY(ADD_R4, slot_r4, a + b)
+  F77I_BINARY(SUB_R4, slot_r4, a - b)
+  F77I_BINARY(MUL_R4, slot_r4, a * b)
+  F77I_BINARY(DIV_R4, slot_r4, a / b)
+  F77I_BINARY(POW_R4, slot_r4, s::pow(a, b))
+  F77I_UNARY(NEG_R4, slot_r4, -a)
+  F77I_BINARY(ADD_R8, slot_r8, a + b)
+  F77I_BINARY(SUB_R8, slot_r8, a - b)
+  F77I_BINARY(MUL_R8, slot_r8, a * b)
+  F77I_BINARY(DIV_R8, slot_r8, a / b)
+  F77I_BINARY(POW_R8, slot_r8, s::pow(a, b))
+  F77I_UNARY(NEG_R8, slot_r8, -a)
+  F77I_BINARY(ADD_C8, slot_c8, a + b)
+  F77I_BINARY(SUB_C8, slot_c8, a - b)
+  F77I_BINARY(MUL_C8, slot_c8, a * b)
+  F77I_BINARY(DIV_C8, slot_c8, a / b)
+  F77I_BINARY(POW_C8, slot_c8, pow_complex(a, b))
+  F77I_UNARY(NEG_C8, slot_c8, -a)
+  F77I_COMPLEX16(ADD_C16, a + b)
+  F77I_COMPLEX16(SUB_C16, a - b)
+  F77I_COMPLEX16(MUL_C16, a * b)
+  F77I_COMPLEX16(DIV_C16, a / b)
+  F77I_COMPLEX16(POW_C16, pow_complex(a, b))
 
-    break; case Op::STOREX_8:
-      top -= 2;
-      store_as(storage + top[1], top[0]);
+  F77I_NEXT(); on_NEG_C16:
+    put_complex(top - 2, -complex_at(top - 2));
 
-    break; case Op::STOREX_16:
-      top -= 3;
-      s::memcpy(storage + top[2], top, 16);
+  F77I_NEXT(); on_POWI_R4: {
+    float x = slot_r4(top[-2]);
+    s::int64_t n = slot_int(*--top);
+    top[-1] = to_slot(*ip++ != 0 ? pow_int8(x, n) : pow_int4(x, n));
+  }
 
-    break; case Op::REF_S:
-      put_text(top, storage + ip[0], ip[1]);
-      top += 2;
-      ip += 2;
+  F77I_NEXT(); on_POWI_R8: {
+    double x = slot_r8(top[-2]);
+    s::int64_t n = slot_int(*--top);
+    top[-1] = to_slot(*ip++ != 0 ? pow_int8(x, n) : pow_int4(x, n));
+  }
 
-    break; case Op::REFX_S:
-      put_text(top - 1, storage + top[-1], *ip++);
-      ++top;
+  F77I_NEXT(); on_POWI_C8: {
+    Complex<float> z = slot_c8(top[-2]);
+    s::int64_t n = slot_int(*--top);
+    top[-1] = to_slot(*ip++ != 0 ? pow_small(z, n) : pow_int(z, n));
+  }
 
-    break; case Op::SUBSTR: {
-      s::uint32_t given = *ip++;
-      const s::string& name = mChunk.names[*ip++];
-      s::int64_t last = (given & SUBSTR_LAST) != 0 ? slot_int(*--top) : -1;
-      s::int64_t first = (given & SUBSTR_FIRST) != 0 ? slot_int(*--top) : 1;
-      s::string_view text = text_at(top - 2);
-      auto length = static_cast<s::int64_t>(text.size());
-      if ((given & SUBSTR_LAST) == 0) last = length;
-      if (first > last) {
-        put_text(top - 2, text.data(), 0);
-        break;
-      }
-      if (first < 1 or last > length)
-        fail(ip, "the substring (" + s::to_string(first) + ":" +
-             s::to_string(last) + ") of '" + name + "' is outside its " +
-             s::to_string(length) + " characters");
-      put_text(top - 2, text.data() + (first - 1),
-               static_cast<s::size_t>(last - first + 1));
-    }
+  F77I_NEXT(); on_POWI_C16: {
+    Complex<double> z = complex_at(top - 3);
+    s::int64_t n = slot_int(*--top);
+    put_complex(top - 2, *ip++ != 0 ? pow_small(z, n) : pow_int(z, n));
+  }
 
-    break; case Op::CONCAT: {
-      s::size_t slots = 2 * s::size_t{*ip++};
-      top -= slots;
-      s::size_t size = 0;
-      for (s::size_t i = 0; i < slots; i += 2)
-        size += static_cast<s::size_t>(top[i + 1]);
-      char* text = nullptr;
-      try {
-        text = mTemps.allocate(size);
-      } catch (const s::bad_alloc&) {
-        fail(ip, "no memory for a character value of " + s::to_string(size) +
-             " characters");
-      }
-      char* p = text;
-      for (s::size_t i = 0; i < slots; i += 2) {
-        s::string_view part = text_at(top + i);
-        p = s::copy(part.begin(), part.end(), p);
-      }
-      put_text(top, text, size);
-      top += 2;
-    }
+  F77I_UNARY(ABS_I4, slot_int, wrap_int(a < 0 ? -a : a, 4))
+  F77I_UNARY(ABS_R4, slot_r4, s::fabs(a))
+  F77I_UNARY(ABS_R8, slot_r8, s::fabs(a))
+  F77I_UNARY(SQRT_R4, slot_r4, s::sqrt(a))
+  F77I_UNARY(SQRT_R8, slot_r8, s::sqrt(a))
+  F77I_BINARY(MAX_I, slot_int, s::max(a, b))
+  F77I_BINARY(MIN_I, slot_int, s::min(a, b))
+  F77I_BINARY(MAX_R4, slot_r4, s::fmax(b, a))
+  F77I_BINARY(MIN_R4, slot_r4, s::fmin(b, a))
+  F77I_BINARY(MAX_R8, slot_r8, s::fmax(b, a))
+  F77I_BINARY(MIN_R8, slot_r8, s::fmin(b, a))
+  F77I_BINARY(AND_I, slot_int, a & b)
+  F77I_BINARY(OR_I, slot_int, a | b)
+  F77I_BINARY(XOR_I, slot_int, a ^ b)
 
-    break; case Op::COMPARE_S:
-      top -= 4;
-      *top = to_slot(s::int64_t{compare_text(text_at(top),
-                                             text_at(top + 2))});
-      ++top;
+  F77I_NEXT(); on_NATIVE: {
+    const Native& native = mNatives[*ip++];
+    mNativeIp = ip;
+    top -= native.pops;
+    native.call(*this, top);
+    top += native.pushes;
+  }
 
-    // the value may overlap the variable: C(2:5) = C(1:4)
-    break; case Op::STORE_S: {
-      top -= 4;
-      s::string_view value = text_at(top);
-      s::string_view target = text_at(top + 2);
-      auto* to = const_cast<char*>(target.data());
-      s::size_t size = s::min(value.size(), target.size());
-      s::memmove(to, value.data(), size);
-      s::memset(to + size, ' ', target.size() - size);
-    }
+  F77I_NEXT(); on_BOUND: {
+    s::uint32_t index = *ip++;
+    top[-1] = to_slot(array_bound(ip, index, slot_int(top[-1])));
+    ++ip;
+  }
 
-    break; case Op::FREE_TEMPS:
-      mTemps.clear();
+  F77I_NEXT(); on_ARRAY_DATA:
+    put_array(ip, *ip, top);
+    ++ip;
+    top += 2;
 
-    F77I_BINARY(ADD_I4, slot_int, wrap_int(a + b, 4))
-    F77I_BINARY(SUB_I4, slot_int, wrap_int(a - b, 4))
-    F77I_BINARY(MUL_I4, slot_int, wrap_int(a * b, 4))
-    F77I_BINARY(ADD_I, slot_int, wrap_add(a, b))
-    F77I_BINARY(SUB_I, slot_int, wrap_sub(a, b))
-    F77I_BINARY(MUL_I, slot_int, wrap_mul(a, b))
+  F77I_UNARY(I_TO_L, slot_int, a != 0)
+  F77I_UNARY(I_TO_R4, slot_int, static_cast<float>(a))
+  F77I_UNARY(I_TO_R8, slot_int, static_cast<double>(a))
+  F77I_UNARY(R4_TO_I4, slot_r4, s::int64_t{to_integer<s::int32_t>(a)})
+  F77I_UNARY(R4_TO_I8, slot_r4, to_integer<s::int64_t>(a))
+  F77I_UNARY(R8_TO_I4, slot_r8, s::int64_t{to_integer<s::int32_t>(a)})
+  F77I_UNARY(R8_TO_I8, slot_r8, to_integer<s::int64_t>(a))
+  F77I_UNARY(R4_TO_R8, slot_r4, static_cast<double>(a))
+  F77I_UNARY(R8_TO_R4, slot_r8, static_cast<float>(a))
+  F77I_UNARY(R4_TO_C8, slot_r4, (Complex<float>{a, 0}))
+  F77I_UNARY(C8_TO_R4, slot_c8, a.re)
 
-    break; case Op::DIV_I: {
-      --top;
-      if (top[0] == 0) fail(ip, "integer division by zero");
-      top[-1] = to_slot(wrap_div(slot_int(top[-1]), slot_int(top[0])));
-    }
+  F77I_NEXT(); on_C8_TO_C16: {
+    Complex<float> z = slot_c8(top[-1]);
+    put_complex(top - 1, {static_cast<double>(z.re),
+                          static_cast<double>(z.im)});
+    ++top;
+  }
 
-    break; case Op::POW_I: {
-      --top;
-      if (top[-1] == 0 and slot_int(top[0]) < 0)
-        fail(ip, "integer division by zero (0 to the power " +
-             s::to_string(slot_int(top[0])) + ")");
-      top[-1] = to_slot(wrap_pow(slot_int(top[-1]), slot_int(top[0])));
-    }
+  F77I_NEXT(); on_C16_TO_C8: {
+    Complex<double> z = complex_at(top - 2);
+    --top;
+    top[-1] = to_slot(Complex<float>{static_cast<float>(z.re),
+                                     static_cast<float>(z.im)});
+  }
 
-    F77I_UNARY(NEG_I, slot_int, wrap_sub(0, a))
-    F77I_UNARY(SEXT_1, slot_int, wrap_int(a, 1))
-    F77I_UNARY(SEXT_2, slot_int, wrap_int(a, 2))
-    F77I_UNARY(SEXT_4, slot_int, wrap_int(a, 4))
-    F77I_BINARY(ADD_R4, slot_r4, a + b)
-    F77I_BINARY(SUB_R4, slot_r4, a - b)
-    F77I_BINARY(MUL_R4, slot_r4, a * b)
-    F77I_BINARY(DIV_R4, slot_r4, a / b)
-    F77I_BINARY(POW_R4, slot_r4, s::pow(a, b))
-    F77I_UNARY(NEG_R4, slot_r4, -a)
-    F77I_BINARY(ADD_R8, slot_r8, a + b)
-    F77I_BINARY(SUB_R8, slot_r8, a - b)
-    F77I_BINARY(MUL_R8, slot_r8, a * b)
-    F77I_BINARY(DIV_R8, slot_r8, a / b)
-    F77I_BINARY(POW_R8, slot_r8, s::pow(a, b))
-    F77I_UNARY(NEG_R8, slot_r8, -a)
-    F77I_BINARY(ADD_C8, slot_c8, a + b)
-    F77I_BINARY(SUB_C8, slot_c8, a - b)
-    F77I_BINARY(MUL_C8, slot_c8, a * b)
-    F77I_BINARY(DIV_C8, slot_c8, a / b)
-    F77I_BINARY(POW_C8, slot_c8, pow_complex(a, b))
-    F77I_UNARY(NEG_C8, slot_c8, -a)
-    F77I_COMPLEX16(ADD_C16, a + b)
-    F77I_COMPLEX16(SUB_C16, a - b)
-    F77I_COMPLEX16(MUL_C16, a * b)
-    F77I_COMPLEX16(DIV_C16, a / b)
-    F77I_COMPLEX16(POW_C16, pow_complex(a, b))
+  F77I_NEXT(); on_C16_TO_R8:
+    --top;
 
-    break; case Op::NEG_C16:
-      put_complex(top - 2, -complex_at(top - 2));
+  F77I_BINARY(EQ_I, slot_int, a == b)
+  F77I_BINARY(NE_I, slot_int, a != b)
+  F77I_BINARY(LT_I, slot_int, a < b)
+  F77I_BINARY(LE_I, slot_int, a <= b)
+  F77I_BINARY(GT_I, slot_int, a > b)
+  F77I_BINARY(GE_I, slot_int, a >= b)
+  F77I_COMPARE(R4, slot_r4)
+  F77I_COMPARE(R8, slot_r8)
+  F77I_BINARY(EQ_C8, slot_c8, a == b)
+  F77I_BINARY(NE_C8, slot_c8, a != b)
 
-    break; case Op::POWI_R4: {
-      float x = slot_r4(top[-2]);
-      s::int64_t n = slot_int(*--top);
-      top[-1] = to_slot(*ip++ != 0 ? pow_int8(x, n) : pow_int4(x, n));
-    }
+  F77I_NEXT(); on_EQ_C16: on_NE_C16: {
+    bool equal = complex_at(top - 4) == complex_at(top - 2);
+    top -= 3;
+    top[-1] = to_slot(equal == (static_cast<Op>(ip[-1]) == Op::EQ_C16));
+  }
 
-    break; case Op::POWI_R8: {
-      double x = slot_r8(top[-2]);
-      s::int64_t n = slot_int(*--top);
-      top[-1] = to_slot(*ip++ != 0 ? pow_int8(x, n) : pow_int4(x, n));
-    }
+  F77I_UNARY(NOT, slot_int, a == 0)
 
-    break; case Op::POWI_C8: {
-      Complex<float> z = slot_c8(top[-2]);
-      s::int64_t n = slot_int(*--top);
-      top[-1] = to_slot(*ip++ != 0 ? pow_small(z, n) : pow_int(z, n));
-    }
-
-    break; case Op::POWI_C16: {
-      Complex<double> z = complex_at(top - 3);
-      s::int64_t n = slot_int(*--top);
-      put_complex(top - 2, *ip++ != 0 ? pow_small(z, n) : pow_int(z, n));
-    }
-
-    F77I_UNARY(I_TO_L, slot_int, a != 0)
-    F77I_UNARY(I_TO_R4, slot_int, static_cast<float>(a))
-    F77I_UNARY(I_TO_R8, slot_int, static_cast<double>(a))
-    F77I_UNARY(R4_TO_I4, slot_r4, s::int64_t{to_integer<s::int32_t>(a)})
-    F77I_UNARY(R4_TO_I8, slot_r4, to_integer<s::int64_t>(a))
-    F77I_UNARY(R8_TO_I4, slot_r8, s::int64_t{to_integer<s::int32_t>(a)})
-    F77I_UNARY(R8_TO_I8, slot_r8, to_integer<s::int64_t>(a))
-    F77I_UNARY(R4_TO_R8, slot_r4, static_cast<double>(a))
-    F77I_UNARY(R8_TO_R4, slot_r8, static_cast<float>(a))
-    F77I_UNARY(R4_TO_C8, slot_r4, (Complex<float>{a, 0}))
-    F77I_UNARY(C8_TO_R4, slot_c8, a.re)
-
-    break; case Op::C8_TO_C16: {
-      Complex<float> z = slot_c8(top[-1]);
-      put_complex(top - 1, {static_cast<double>(z.re),
-                            static_cast<double>(z.im)});
-      ++top;
-    }
-
-    break; case Op::C16_TO_C8: {
-      Complex<double> z = complex_at(top - 2);
-      --top;
-      top[-1] = to_slot(Complex<float>{static_cast<float>(z.re),
-                                       static_cast<float>(z.im)});
-    }
-
-    break; case Op::C16_TO_R8:
-      --top;
-
-    F77I_BINARY(EQ_I, slot_int, a == b)
-    F77I_BINARY(NE_I, slot_int, a != b)
-    F77I_BINARY(LT_I, slot_int, a < b)
-    F77I_BINARY(LE_I, slot_int, a <= b)
-    F77I_BINARY(GT_I, slot_int, a > b)
-    F77I_BINARY(GE_I, slot_int, a >= b)
-    F77I_COMPARE(R4, slot_r4)
-    F77I_COMPARE(R8, slot_r8)
-    F77I_BINARY(EQ_C8, slot_c8, a == b)
-    F77I_BINARY(NE_C8, slot_c8, a != b)
-
-    break; case Op::EQ_C16: case Op::NE_C16: {
-      bool equal = complex_at(top - 4) == complex_at(top - 2);
-      top -= 3;
-      top[-1] = to_slot(equal == (static_cast<Op>(ip[-1]) == Op::EQ_C16));
-    }
-
-    F77I_UNARY(NOT, slot_int, a == 0)
-
-    break; case Op::AND:
-      if (top[-1] == 0) {
-        ip = code + *ip;
-      } else {
-        --top;
-        ++ip;
-      }
-
-    break; case Op::OR:
-      if (top[-1] != 0) {
-        ip = code + *ip;
-      } else {
-        --top;
-        ++ip;
-      }
-
-    break; case Op::JUMP:
+  F77I_NEXT(); on_AND:
+    if (top[-1] == 0) {
       ip = code + *ip;
-
-    break; case Op::JUMP_TRUE:
-      ip = *--top != 0 ? code + *ip : ip + 1;
-
-    break; case Op::JUMP_FALSE:
-      ip = *--top == 0 ? code + *ip : ip + 1;
-
-    break; case Op::SIGN_JUMP_I: {
-      s::int64_t v = slot_int(*--top);
-      ip = code + ip[v < 0 ? 0 : v == 0 ? 1 : 2];
+    } else {
+      --top;
+      ++ip;
     }
 
-    break; case Op::SIGN_JUMP_R4:
-      ip = code + ip[sign_index(slot_r4(*--top))];
-
-    break; case Op::SIGN_JUMP_R8:
-      ip = code + ip[sign_index(slot_r8(*--top))];
-
-    break; case Op::JUMP_TABLE: {
-      s::uint32_t count = *ip;
-      s::int64_t index = slot_int(*--top);
-      ip = index >= 1 and index <= count ? code + ip[index]
-                                         : ip + 1 + count;
+  F77I_NEXT(); on_OR:
+    if (top[-1] != 0) {
+      ip = code + *ip;
+    } else {
+      --top;
+      ++ip;
     }
 
-    break; case Op::JUMP_LABEL: {
-      s::int64_t label = slot_int(*--top);
-      ip = code + label_target(ip, label);
+  F77I_NEXT(); on_JUMP:
+    ip = code + *ip;
+
+  F77I_NEXT(); on_JUMP_TRUE:
+    ip = *--top != 0 ? code + *ip : ip + 1;
+
+  F77I_NEXT(); on_JUMP_FALSE:
+    ip = *--top == 0 ? code + *ip : ip + 1;
+
+  F77I_NEXT(); on_SIGN_JUMP_I: {
+    s::int64_t v = slot_int(*--top);
+    ip = code + ip[v < 0 ? 0 : v == 0 ? 1 : 2];
+  }
+
+  F77I_NEXT(); on_SIGN_JUMP_R4:
+    ip = code + ip[sign_index(slot_r4(*--top))];
+
+  F77I_NEXT(); on_SIGN_JUMP_R8:
+    ip = code + ip[sign_index(slot_r8(*--top))];
+
+  F77I_NEXT(); on_JUMP_TABLE: {
+    s::uint32_t count = *ip;
+    s::int64_t index = slot_int(*--top);
+    ip = index >= 1 and index <= count ? code + ip[index]
+                                       : ip + 1 + count;
+  }
+
+  F77I_NEXT(); on_JUMP_LABEL: {
+    s::int64_t label = slot_int(*--top);
+    ip = code + label_target(ip, label);
+  }
+
+  F77I_NEXT(); on_DO_I: {
+    top -= 3;
+    s::int64_t first = slot_int(top[0]);
+    s::int64_t last = slot_int(top[1]);
+    s::int64_t step = slot_int(top[2]);
+    if (step == 0) fail(ip, "the step of a DO loop is zero");
+    store_int(storage + ip[0], ip[2], first);
+    if (no_iterations(first, last, step)) {
+      ip = code + ip[3];
+      F77I_NEXT();
     }
+    store_as(storage + ip[1], iterations(first, last, step));
+    store_as(storage + ip[1] + 8, step);
+    ip += 4;
+  }
 
-    break; case Op::DO_I: {
-      top -= 3;
-      s::int64_t first = slot_int(top[0]);
-      s::int64_t last = slot_int(top[1]);
-      s::int64_t step = slot_int(top[2]);
-      if (step == 0) fail(ip, "the step of a DO loop is zero");
-      store_int(storage + ip[0], ip[2], first);
-      if (no_iterations(first, last, step)) {
-        ip = code + ip[3];
-        break;
-      }
-      store_as(storage + ip[1], iterations(first, last, step));
-      store_as(storage + ip[1] + 8, step);
-      ip += 4;
-    }
+  F77I_NEXT(); on_NEXT_I: {
+    unsigned char* cells = storage + ip[1];
+    s::int64_t v = load_int(storage + ip[0], ip[2]);
+    store_int(storage + ip[0], ip[2],
+              wrap_add(v, load_as<s::int64_t>(cells + 8)));
+    auto left = load_as<s::uint64_t>(cells);
+    if (left != 0) store_as(cells, left - 1);
+    ip = left != 0 ? code + ip[3] : ip + 4;
+  }
 
-    break; case Op::NEXT_I: {
-      unsigned char* cells = storage + ip[1];
-      s::int64_t v = load_int(storage + ip[0], ip[2]);
-      store_int(storage + ip[0], ip[2],
-                wrap_add(v, load_as<s::int64_t>(cells + 8)));
-      auto left = load_as<s::uint64_t>(cells);
-      if (left != 0) store_as(cells, left - 1);
-      ip = left != 0 ? code + ip[3] : ip + 4;
-    }
+  F77I_NEXT(); on_NEXT_I4: {
+    unsigned char* cells = storage + ip[1];
+    auto step = static_cast<s::uint32_t>(load_as<Slot>(cells + 8));
+    store_as(storage + ip[0],
+             load_as<s::uint32_t>(storage + ip[0]) + step);
+    auto left = load_as<s::uint64_t>(cells);
+    if (left != 0) store_as(cells, left - 1);
+    ip = left != 0 ? code + ip[2] : ip + 3;
+  }
 
-    break; case Op::NEXT_I4: {
-      unsigned char* cells = storage + ip[1];
-      auto step = static_cast<s::uint32_t>(load_as<Slot>(cells + 8));
-      store_as(storage + ip[0],
-               load_as<s::uint32_t>(storage + ip[0]) + step);
-      auto left = load_as<s::uint64_t>(cells);
-      if (left != 0) store_as(cells, left - 1);
-      ip = left != 0 ? code + ip[2] : ip + 3;
-    }
+  F77I_REAL_LOOP(R4, float, slot_r4)
+  F77I_REAL_LOOP(R8, double, slot_r8)
 
-    F77I_REAL_LOOP(R4, float, slot_r4)
-    F77I_REAL_LOOP(R8, double, slot_r8)
+  F77I_NEXT(); on_UNIT: {
+    s::int64_t unit = slot_int(*--top);
+    if (unit != 6)
+      fail(ip, "output to unit " + s::to_string(unit) +
+           " is not supported yet");
+  }
 
-    break; case Op::UNIT: {
-      s::int64_t unit = slot_int(*--top);
-      if (unit != 6)
-        fail(ip, "output to unit " + s::to_string(unit) +
-             " is not supported yet");
-    }
+  F77I_NEXT(); on_OUT_BEGIN:
+    if (mOutput.is_open())
+      fail(ip, "recursive I/O: a function in the list of an output "
+           "statement writes output");
+    mOutput.begin();
 
-    break; case Op::OUT_BEGIN:
-      mOutput.begin();
+  F77I_NEXT(); on_OUT_I:
+    mOutput.integer(slot_int(*--top), *ip++);
 
-    break; case Op::OUT_I:
-      mOutput.integer(slot_int(*--top), *ip++);
+  F77I_NEXT(); on_OUT_L:
+    mOutput.logical(*--top != 0);
 
-    break; case Op::OUT_L:
-      mOutput.logical(*--top != 0);
+  F77I_NEXT(); on_OUT_R4:
+    mOutput.real(slot_r4(*--top));
 
-    break; case Op::OUT_R4:
-      mOutput.real(slot_r4(*--top));
+  F77I_NEXT(); on_OUT_R8:
+    mOutput.real(slot_r8(*--top));
 
-    break; case Op::OUT_R8:
-      mOutput.real(slot_r8(*--top));
+  F77I_NEXT(); on_OUT_C8:
+    mOutput.complex(slot_c8(*--top));
 
-    break; case Op::OUT_C8:
-      mOutput.complex(slot_c8(*--top));
+  F77I_NEXT(); on_OUT_C16:
+    top -= 2;
+    mOutput.complex(complex_at(top));
 
-    break; case Op::OUT_C16:
-      top -= 2;
-      mOutput.complex(complex_at(top));
+  F77I_NEXT(); on_OUT_S:
+    top -= 2;
+    mOutput.text(text_at(top));
 
-    break; case Op::OUT_S:
-      top -= 2;
-      mOutput.text(text_at(top));
+  F77I_NEXT(); on_OUT_ARRAY:
+    output_array(ip, *ip);
+    ++ip;
 
-    break; case Op::OUT_ARRAY:
-      output_array(mChunk.arrays[*ip++]);
+  F77I_NEXT(); on_OUT_END:
+    mOutput.end();
 
-    break; case Op::OUT_END:
-      mOutput.end();
+  F77I_NEXT(); on_ARG_CELL:
+    put_ref(top, Ref{address_of(storage + ip[0]), ip[1], ip[2]});
+    top += 2;
+    ip += 3;
 
-    break; case Op::HALT:
-      return 0;
+  F77I_NEXT(); on_ARG_REF:
+    put_ref(top, refs[*ip++]);
+    top += 2;
 
-    break; case Op::STOP:
+  F77I_NEXT(); on_ARG_ELEM:
+    put_ref(top - 1, element_ref(arrays[*ip++], top[-1]));
+    ++top;
+
+  F77I_NEXT(); on_ARG_SUBSTR: {
+    s::uint32_t given = *ip++;
+    ++ip;
+    s::int64_t last = (given & SUBSTR_LAST) != 0 ? slot_int(*--top) : -1;
+    s::int64_t first = (given & SUBSTR_FIRST) != 0 ? slot_int(*--top) : 1;
+    Ref ref = ref_at(top - 2);
+    if ((given & SUBSTR_LAST) == 0) last = ref.length;
+    put_ref(top - 2, substring_ref(ip, ref, first, last));
+  }
+
+  F77I_NEXT(); on_ARG_TEXT:
+    put_ref(top - 2, copy_ref(ip, text_at(top - 2)));
+
+  F77I_NEXT(); on_ARG_COPY: {
+    Ref ref = ref_at(top - 2);
+    auto* data = reinterpret_cast<const char*>(data_at(ref.address));
+    ref.address = copy_ref(ip, {data, ref.extent}).address;
+    put_ref(top - 2, ref);
+  }
+
+  F77I_NEXT(); on_ARG_UNIT:
+    put_ref(top - 1, Ref{address_of(&mUnits[*ip++]), 0,
+                         static_cast<s::uint32_t>(top[-1])});
+    ++top;
+
+  F77I_NEXT(); on_RESULT_S: {
+    auto size = static_cast<s::uint32_t>(top[-1]);
+    char* text = temp_text(ip, size);
+    s::memset(text, ' ', size);
+    put_text(top - 1, text, size);
+    put_ref(top + 1, Ref{address_of(text), size, size});
+    top += 3;
+  }
+
+  F77I_NEXT(); on_CALL:
+    top -= 2 * s::size_t{ip[1]};
+    ip = call(mUnits[ip[0]], top, ip[1], ip + 2);
+
+  F77I_NEXT(); on_CALL_REF:
+    top -= 2 * s::size_t{ip[1]};
+    ip = call(dummy_procedure(ip), top, ip[1], ip + 4);
+
+  F77I_NEXT(); on_RESULT_X:
+    *top++ = mReturned->result;
+
+  F77I_NEXT(); on_RETURN:
+    mTemps.release(mUnit->temps);
+    mUnit->active = false;
+    mReturned = mUnit;
+    ip = mUnit->return_ip;
+    mUnit = mUnit->caller;
+
+  F77I_NEXT(); on_CALL_FUNC: {
+    s::uint32_t function = *ip++;
+    mReturns[function] = ip;
+    ip = code + mChunk.functions[function].entry;
+  }
+
+  F77I_NEXT(); on_RETURN_FUNC:
+    ip = mReturns[*ip];
+
+  F77I_NEXT(); on_LENGTH: {
+    const Ref& ref = refs[*ip++];
+    if (ref.length == NO_LENGTH) bad_length(ip, ip[-1]);
+    *top++ = ref.length;
+  }
+
+  F77I_NEXT(); on_SET_LENGTH: {
+    s::uint32_t ref = *ip++;
+    set_length(ip, ref, slot_int(*--top));
+  }
+
+  F77I_NEXT(); on_SET_TEXT: {
+    top -= 2;
+    auto size = static_cast<s::uint32_t>(top[1]);
+    refs[*ip++] = Ref{top[0], size, size};
+  }
+
+  F77I_NEXT(); on_ALLOCATE: {
+    Ref& ref = refs[*ip++];
+    ref.address = automatic(ip, ip[-1], ref.length, true);
+    ref.extent = ref.length;
+  }
+
+  F77I_NEXT(); on_SHAPE: {
+    s::uint32_t index = *ip++;
+    top -= 2 * s::popcount(mChunk.arrays[index].adjustable);
+    bind(ip, index, top);
+  }
+
+  F77I_NEXT(); on_BIND: {
+    s::uint32_t index = *ip++;
+    bind(ip, index, top);
+  }
+
+  F77I_NEXT(); on_HALT:
+    return 0;
+
+  F77I_NEXT(); on_STOP:
+    return stop({}, 0, false);
+
+  // the code is an INTEGER*4 for gfortran
+  F77I_NEXT(); on_STOP_I: {
+    auto status = static_cast<s::int32_t>(slot_int(*--top));
+    return stop(s::to_string(status), status);
+  }
+
+  F77I_NEXT(); on_STOP_S:
+    return stop(text_at(top - 2), 0);
+
+  F77I_NEXT(); on_EXIT:
+    return end({}, static_cast<int>(top[-1] & 0xFF));
+
+  F77I_NEXT(); on_ABORT:
+    return end("\nProgram aborted.\n", ABORT_STATUS);
+
+  F77I_NEXT(); on_FLUSH:
+    --top;
+    mOutput.flush_records();
+
+  F77I_NEXT(); on_PAUSE:
+    if (not resumed({})) return stop({}, 0, false);
+
+  F77I_NEXT(); on_PAUSE_I:
+    if (not resumed(s::to_string(slot_int(*--top))))
       return stop({}, 0, false);
 
-    // the code is an INTEGER*4 for gfortran
-    break; case Op::STOP_I: {
-      auto status = static_cast<s::int32_t>(slot_int(*--top));
-      return stop(s::to_string(status), status);
-    }
+  F77I_NEXT(); on_PAUSE_S:
+    top -= 2;
+    if (not resumed(text_at(top))) return stop({}, 0, false);
 
-    break; case Op::STOP_S:
-      return stop(text_at(top - 2), 0);
-
-    break; case Op::PAUSE:
-      if (not resumed({})) return stop({}, 0, false);
-
-    break; case Op::PAUSE_I:
-      if (not resumed(s::to_string(slot_int(*--top))))
-        return stop({}, 0, false);
-
-    break; case Op::PAUSE_S:
-      top -= 2;
-      if (not resumed(text_at(top))) return stop({}, 0, false);
-
-    break; default:
-      assert(false); // should never get here
-    }
-  }
+  F77I_NEXT();
+#pragma GCC diagnostic pop
+#undef F77I_NEXT
 #undef F77I_BINARY
 #undef F77I_UNARY
 #undef F77I_COMPLEX16
 #undef F77I_COMPARE
+#undef F77I_REF_LOAD
+#undef F77I_REF_STORE
 #undef F77I_REAL_LOOP
 }
 

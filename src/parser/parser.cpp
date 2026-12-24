@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include <exception.h>
@@ -156,38 +157,14 @@ bool non_logical(const Expr& operand) {
          operand.type.type != TY::UNKNOWN;
 }
 
-const char* logical_name(BOP op) {
-  switch (op) {
-  case BOP::AND:  return ".AND.";
-  case BOP::OR:   return ".OR.";
-  case BOP::EQV:  return ".EQV.";
-  default:        return ".NEQV.";
-  }
-}
-
-const char* relational_name(BOP op) {
-  switch (op) {
-  case BOP::EQ: return ".EQ.";
-  case BOP::NE: return ".NE.";
-  case BOP::LT: return ".LT.";
-  case BOP::LE: return ".LE.";
-  case BOP::GT: return ".GT.";
-  default:      return ".GE.";
-  }
-}
-
-// An assignment converts the value to the target's type: gfortran
-// -std=legacy converts between all numeric types and between INTEGER and
-// LOGICAL, a Hollerith constant to any type, CHARACTER only to CHARACTER.
+// An UNKNOWN type was reported already or is left to the interpreter, a
+// Hollerith constant converts to any type.
 bool assignable(FunType target, const Expr& value) {
   TY to = target.type;
   TY from = value.type.type;
-  if (to == TY::UNKNOWN or to == TY::VOID or from == TY::UNKNOWN or
-      from == TY::VOID or is_hollerith(value.node.get()))
-    return true;
-  if ((to == TY::CHARACTER) != (from == TY::CHARACTER)) return false;
-  return (to == TY::LOGICAL) == (from == TY::LOGICAL) or
-         to == TY::INTEGER or from == TY::INTEGER;
+  return to == TY::UNKNOWN or to == TY::VOID or from == TY::UNKNOWN or
+         from == TY::VOID or is_hollerith(value.node.get()) or
+         assignable(to, from);
 }
 
 } // namespace
@@ -1038,6 +1015,7 @@ void Parser::check_end_statement() const {
 // dummy, kept as "*") when alt_returns; the names must be distinct.
 s::vector<s::string_view> Parser::parse_dummy_args(bool alt_returns) {
   s::vector<s::string_view> params;
+  uset<s::string> seen;
   expect(TT::LPAREN, "'('");
   if (accept(TT::RPAREN)) return params;
   do {
@@ -1050,9 +1028,8 @@ s::vector<s::string_view> Parser::parse_dummy_args(bool alt_returns) {
     }
     const Token& t = peek();
     s::string_view name = expect_name("dummy argument name");
-    for (s::string_view seen : params)
-      if (same_name(seen, name))
-        error(t, "duplicate dummy argument '" + s::string(name) + "'");
+    if (not seen.insert(SymbolTable::key(name)).second)
+      error(t, "duplicate dummy argument '" + s::string(name) + "'");
     params.push_back(name);
   } while (accept(TT::COMMA));
   expect(TT::RPAREN, "')'");
@@ -1916,7 +1893,7 @@ FunType Parser::logical_operands(
 {
   if (non_logical(left) or non_logical(right))
     error(op_tok, s::string("operands of logical operator '") +
-          logical_name(op) + "' are " + operand_text(left) + "/" +
+          operator_name(op) + "' are " + operand_text(left) + "/" +
           operand_text(right));
   return logical_type(left.type, right.type);
 }
@@ -1941,19 +1918,19 @@ void Parser::check_comparison(
   if (not hollerith and l == TY::LOGICAL and r == TY::LOGICAL)
     error(op_tok, s::string("LOGICAL operands must be compared with ") +
           (op == BOP::EQ ? ".EQV." : ".NEQV.") + " instead of " +
-          relational_name(op));
+          operator_name(op));
   if (not hollerith and is_numeric(l) and is_numeric(r)) {
     // gfortran: "COMPLEX quantities cannot be compared at (1)"
     if (ordering and (l == TY::COMPLEX or r == TY::COMPLEX))
       error(op_tok, s::string("COMPLEX operands cannot be compared with ") +
-            relational_name(op));
+            operator_name(op));
     return;
   }
   if (not hollerith and l == TY::CHARACTER and r == TY::CHARACTER) return;
   // gfortran: "Operands of comparison operator '.eq.' at (1) are
   // CHARACTER(2)/INTEGER(4)"
   error(op_tok, s::string("operands of comparison operator '") +
-        relational_name(op) + "' are " + operand_text(left) + "/" +
+        operator_name(op) + "' are " + operand_text(left) + "/" +
         operand_text(right));
 }
 
@@ -2530,7 +2507,8 @@ bool Parser::known_scalar(const ASTNode* node) const {
 
 // A KIND argument sizes the result: INT(Z'100000001', 8) is INTEGER*8,
 // REAL(1, 8) DOUBLE PRECISION, CMPLX(X, Y, 8) COMPLEX*16 (gfortran). It
-// must be a constant; one whose value is not folded leaves result.
+// must be a constant; the result of one that is not folded (TRANSFER) is
+// UNKNOWN, and the interpreter finds its kind.
 FunType Parser::kind_result(
     const Token& name,
     const Expr& kind,
@@ -2545,7 +2523,7 @@ FunType Parser::kind_result(
   if (non_constant(kind.node.get()) != nullptr)
     error(name, "KIND argument of " + intrinsic + " must be a constant");
   s::optional<long long> k = const_int(kind.node.get(), name);
-  if (not k) return result;
+  if (not k) return FunType(TY::UNKNOWN);
   // CHAR(65, 1), and gfortran's CHARACTER(KIND=4), here CHARACTER*1 too
   if (type == TY::CHARACTER and (*k == 1 or *k == 4)) return result;
   // gfortran also has INTEGER*16, unsupported like its declaration
@@ -2685,6 +2663,7 @@ s::vector<Expr> Parser::parse_arg_list(
 {
   s::vector<Expr> args;
   bool kind_seen = false;
+  bool stmt_func = resolve(name.value).stmt_func;
   expect(TT::LPAREN, "'('");
   if (accept(TT::RPAREN)) return args;
   do {
@@ -2702,6 +2681,10 @@ s::vector<Expr> Parser::parse_arg_list(
       arg = parse_literal();
     else
       arg = parse_expr();
+    // only parentheses around all of it leave a variable's node
+    if (type == TT::LPAREN and bare == BareArg::PROCEDURE and not stmt_func and
+        is_variable_node(arg.node.get()))
+      arg = make_unary(UOP::PAREN, s::move(arg), arg.type);
     args.push_back(s::move(arg));
   } while (accept(TT::COMMA));
   close_paren();

@@ -164,7 +164,7 @@ classDiagram
         }
         class UOP {
             <<enumeration>>
-            NEG POS NOT UNKNOWN
+            NEG POS NOT PAREN UNKNOWN
         }
         class ASTNode {
             <<abstract>>
@@ -759,6 +759,7 @@ classDiagram
         class typing_h {
             <<free functions>>
             +is_numeric(type TY) bool
+            +assignable(to TY, from TY) bool
             +type_keyword(type TY) const char*
             +type_text(type FunType) string
             +arith_type(left FunType, right FunType) FunType
@@ -775,6 +776,8 @@ classDiagram
             +intrinsic_domain_text(info IntrinsicInfo, i size_t, count size_t) string
             +same_type_args(info IntrinsicInfo, args span~const FunType~) bool
             +intrinsic_result(info IntrinsicInfo, args span~const FunType~) FunType
+            +model_value(name string_view, type FunType) optional~double~
+            +model_number(name string_view, type FunType) optional~long long~
         }
         class BareArg {
             <<enumeration>>
@@ -1171,6 +1174,11 @@ classDiagram
         typed arithmetic, conversions and comparisons
         AND OR JUMP_x SIGN_JUMP_x DO_x NEXT_x
         UNIT OUT_x HALT STOP_x PAUSE_x
+        LOADA_x STOREA_x REFA_S REFAX_S REF_TEXT FIT_S
+        ARG_x RESULT_x CALL CALL_REF RETURN CALL_FUNC RETURN_FUNC
+        LENGTH SET_LENGTH SET_TEXT ALLOCATE SHAPE BIND
+        MOD_I ABS_x SQRT_x MAX_x MIN_x AND_I OR_I XOR_I NATIVE
+        BOUND ARRAY_DATA FLUSH EXIT ABORT
     }
     class OpInfo {
         +string_view name
@@ -1182,7 +1190,25 @@ classDiagram
     class ArrayDim {
         +int64_t lower
         +int64_t upper
+        +uint64_t extent
         +uint64_t stride
+    }
+    class Ref {
+        +Slot address
+        +uint32_t extent
+        +uint32_t length
+    }
+    class UnitDesc {
+        +string name
+        +FunType result
+        +uint32_t entry
+        +uint32_t refs
+        +uint32_t params
+        +uint32_t cell
+    }
+    class FunctionDesc {
+        +string name
+        +uint32_t entry
     }
     class LineRun {
         +uint32_t start
@@ -1194,12 +1220,27 @@ classDiagram
         +uint64_t count
         +FunType type
         +uint32_t base
+        +uint32_t extent
+        +uint32_t ref
+        +uint32_t adjustable
+        +bool automatic
+        +bool assumed
+        +bool open
     }
     class Variable {
         +string name
         +uint64_t size
         +FunType type
         +uint32_t offset
+    }
+    class InitialData {
+        +uint32_t offset
+        +uint32_t data
+        +uint32_t size
+        +uint32_t count
+        +uint32_t stride
+        +uint32_t element
+        +TY type
     }
     class LabelTarget {
         +int label
@@ -1213,7 +1254,12 @@ classDiagram
         +string text
         +vector~ArrayDesc~ arrays
         +vector~Variable~ variables
+        +vector~InitialData~ initials
+        +string data
         +vector~string~ names
+        +vector~UnitDesc~ units
+        +vector~FunctionDesc~ functions
+        +vector~string~ refs
         +vector~LabelTarget~ labels
         +vector~IntList~ label_lists
         +vector~LineRun~ lines
@@ -1236,8 +1282,48 @@ classDiagram
         +fold_comparison(op BOP, type FunType, left Constant, right Constant) bool
         +negated(value Constant, type FunType) Constant
     }
+    class const_math_h {
+        +fold_intrinsic(f IF, type FunType, x span~const Constant~) optional~Constant~
+    }
+    class Wide {
+        +double hi
+        +double lo
+    }
+    class WideComplex {
+        +Wide re
+        +Wide im
+    }
+    class IF {
+        <<enumeration>>
+        ABS ACOS AINT and one for each other behaviour
+        CONVERT ZERO INQUIRY SIZE SIZEOF LBOUND UBOUND TRANSFER
+    }
+    class NativeEnv {
+        <<interface>>
+        +uint64_t RANDOM_START$
+        +native_text(size size_t)* char*
+        +native_error(message string_view)* void
+        +uint64_t random
+        +double[2] last_time
+    }
+    class Native {
+        +call(env NativeEnv, at Slot*) void
+        +FunType type
+        +FunType result
+        +Op op
+        +uint8_t pops
+        +uint8_t pushes
+        +IF function
+    }
+    class intrinsics_h {
+        +intrinsic_function(name string_view) optional~IF~
+        +natives() span~const Native~
+        +find_native(f IF, type FunType, result FunType) optional~uint32_t~
+        +native_name(native Native) string
+    }
     class arith_h {
-        +wrap_add wrap_sub wrap_mul wrap_div wrap_pow
+        +wrap_add wrap_sub wrap_mul wrap_div wrap_mod wrap_pow
+        +ordered(a Real, b Real, result bool) bool
         +to_integer~Int~(v Real) Int
         +pow_int4 pow_int8 pow_int pow_small pow_complex
         +load_as store_as load_int store_int
@@ -1255,11 +1341,108 @@ classDiagram
         -vector~Operand~ mOperands
         -vector~StmtTask~ mWork
         -vector~Loop~ mLoops
-        -umap~int, Terminal~ mTerminals
-        -KeyMap~Cell~ mCells
+        #compile_unit(index size_t) void
+        #compile_entry(body uint32_t) uint32_t
+        #compile_functions() void
+        #visit_call(node Call) void
+        #argument(node ASTNode*) void
+        #measure_areas() void
+        #common_member(name string) optional~Member~
+        #initialize_unit() void
+        #initialize_others() void
+        #add_values(written Written, offset uint64_t, count uint64_t) void
+        #store_areas() void
+        #place_inquired(name string) void
+        #intrinsic(name string) optional~reference_wrapper~const IntrinsicInfo~~
+        #type_of(node ASTNode*) FunType
+        #declared_type(node ASTNode*) FunType
+        #require(node ASTNode*, types initializer_list~TY~, what string_view) void
+        #check_operands(op BOP, left FunType, right FunType) void
+        #check_operand(node UnaryOp) void
+        #argument_error(name string_view, info IntrinsicInfo, types span~const FunType~) string
+        #check_arguments(node Call, info IntrinsicInfo) void
+        #check_dummy(node Call, i size_t, dummy FunType) void
+        #visit_intrinsic(node Call, info IntrinsicInfo) void
+        #finish_native(f IF, count size_t, result FunType) void
+        #fold_native(native Native, args span~const Operand~, result FunType) optional~Constant~
+        #intrinsic_call(node Call) bool
+        #intrinsic_unit(name string, info IntrinsicInfo) uint32_t
+        -uint64_t mDataSteps
+        -uint64_t mDataBytes
+        -KeyMap~uint32_t~ mIntrinsicUnits
+        -umap~const ASTNode*, FunType~ mTypes
+        -UnitState mUnit
+        -vector~Source~ mFile
+        -KeyMap~Source~ mProcedures
+        -vector~Area~ mAreas
+        -DataList mData
+        -vector~Run~ mRuns
+        -vector~Source~ mSources
         -Chunk mChunk
         -const SourceMap* mMap
-        -uint32_t mReturnCell
+    }
+    class UnitState {
+        +const SymbolTable* symbols
+        +Source source
+        +KeyMap~Cell~ cells
+        +KeyMap~Member~ members
+        +umap~uint32_t, uint64_t~ area_sizes
+        +KeyMap~uint32_t~ refs
+        +KeyMap~StmtFunction~ functions
+        +vector~EntryStep~ steps
+        +vector~uint32_t~ arg_cells
+        +umap~int, Terminal~ terminals
+        +umap~int, LabelDef~ labels
+        +uint32_t return_cell
+    }
+    class Area {
+        +string name
+        +uint64_t size
+        +uint32_t offset
+        +vector~Run~ runs
+        +vector~Edge~ edges
+    }
+    class Edge {
+        +uint32_t offset
+        +int change
+        +EG kind
+    }
+    class Member {
+        +uint32_t area
+        +uint32_t offset
+    }
+    class Run {
+        +string bytes
+        +uint32_t offset
+        +uint32_t count
+        +uint32_t stride
+        +uint32_t element
+        +uint32_t repeated
+        +uint32_t area
+        +TY type
+        +int line
+        +bool fresh
+        +bool redundant
+        +same_data(other Run) bool
+    }
+    class DataList {
+        +vector~DataItem~ items
+        +vector~IndexOp~ ops
+        +vector~DataLoop~ loops
+        +const ASTNode* value
+        +uint64_t left
+        +string bytes
+    }
+    class EntryStep {
+        +string_view name
+        +const ASTNode* length
+        +FunType type
+        +size_t after
+        +uint32_t index
+        +int line
+        +EN kind
+        +bool open
+        +bool done
     }
     class Loop {
         +const vector~ASTNode*~* body
@@ -1268,6 +1451,7 @@ classDiagram
         +vector~size_t~ landings
         +uint32_t start
         +uint32_t cells
+        +uint32_t shadow
         +int terminal
         +int block
         +bool lands
@@ -1276,8 +1460,10 @@ classDiagram
         +ListOutput(out ostream, each_record bool)
         +begin() void
         +end() void
+        +is_open() bool
         +abandon() void
         +flush() void
+        +flush_records() void
         +integer(value int64_t, size size_t) void
         +logical(value bool) void
         +real(value Real) void
@@ -1292,13 +1478,47 @@ classDiagram
         +VM(chunk Chunk, in istream, out ostream, err ostream, map SourceMap*, options VMOptions)
         +run() int
         #execute~TRACE~() int
+        #set_up() void
+        #initialize(initial InitialData) void
+        #call(unit Unit, args Slot*, count size_t, ip uint32_t*) const uint32_t*
+        #bind(ip uint32_t*, index uint32_t, bounds Slot*) void
         #fail(ip uint32_t*, message string) void
+        #array_bound(ip uint32_t*, index uint32_t, dim int64_t) int64_t
+        #put_array(ip uint32_t*, index uint32_t, at Slot*) void
+        #end(message string_view, status int) int
+        -const uint32_t* mNativeIp
+        -const Native* mNatives
         -Chunk mChunk
         -ListOutput mOutput
         -bytes mStorage
         -vector~Slot~ mStack
+        -vector~Unit~ mUnits
+        -vector~Ref~ mRefs
+        -vector~Array~ mArrays
+        -vector~ArrayDim~ mDims
+        -vector~Buffer~ mBuffers
+        -Unit* mUnit
         -TempText mTemps
         -bool mTrace
+    }
+    class Unit {
+        +const uint32_t* entry
+        +const uint32_t* return_ip
+        +Unit* caller
+        +Ref* refs
+        +Slot result
+        +Mark temps
+        +uint32_t params
+        +bool active
+    }
+    class Array {
+        +Slot address
+        +uint64_t extent
+        +uint64_t count
+        +ArrayDim* dims
+        +uint32_t size
+        +uint32_t rank
+        +bool text
     }
     class Disassembler {
         +Disassembler(chunk Chunk)
@@ -1312,23 +1532,52 @@ classDiagram
     run_file_h --> Compiler : compile
     run_file_h --> Disassembler : --debug-bytecode
     run_file_h --> VM : run
-    Compiler --> TransUnit : reads the main program
+    Compiler --> TransUnit : reads the units the main program reaches
     Compiler --> SymbolTable : resolves names
     Compiler --> const_fold_h : folds constants
+    Compiler --> const_math_h : folds intrinsic functions
+    Compiler --> intrinsics_h : finds natives, runs them for constants
+    Compiler --> typing_h : result types of intrinsics
+    const_math_h --> Wide : computes in
+    const_fold_h --> Wide : computes in
+    WideComplex --> Wide : parts
+    intrinsics_h --> Native : table
+    intrinsics_h --> IF : names
+    Native --> IF : function
+    Native ..> NativeEnv : text, errors, state
+    VM --|> NativeEnv : implements
+    VM --> intrinsics_h : NATIVE
+    Disassembler --> intrinsics_h : names of natives
     Compiler --> parser_util_h : uses
     Compiler --> SourceMap : names included files
     Compiler --> Loop : open loops
+    Compiler --> UnitState : the unit being compiled
+    UnitState --> EntryStep : steps
+    UnitState --> Member : names in COMMON
+    Compiler --> Area : COMMON blocks
+    Area --> Run : initial data
+    Area --> Edge : where it may be blank
+    Compiler --> DataList : the DATA list being assigned
     Compiler --> Chunk : produces
     Compiler ..> compile_error : throws
     Chunk --> Op : code
     Chunk --> ArrayDesc : arrays
     ArrayDesc --> ArrayDim : dims
+    Chunk --> UnitDesc : units
+    Chunk --> FunctionDesc : functions
     Chunk --> LineRun : lines
     Chunk --> Variable : variables
+    Chunk --> InitialData : initials
     Chunk --> LabelTarget : labels
     Op --> OpInfo : described by
     VM --> Chunk : executes
     VM --> SourceMap : names included files
+    VM --> Unit : mUnits
+    VM --> Array : mArrays
+    VM --> Ref : mRefs
+    Unit --> Ref : dummy arguments
+    Unit --> Unit : caller
+    Array --> ArrayDim : dims
     VM --> ListOutput : list-directed output
     VM --> arith_h : arithmetic
     VM --> Disassembler : --debug-trace

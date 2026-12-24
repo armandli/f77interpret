@@ -21,6 +21,7 @@ struct Disassembler {
   s::size_t print_instruction(s::ostream& out, s::size_t offset) const;
 
 protected:
+  void print_initial(s::ostream& out, const InitialData& initial) const;
   void print_operands(s::ostream& out, s::size_t offset) const;
   // the name of the variable whose storage holds offset
   s::string storage_name(s::uint32_t offset) const;

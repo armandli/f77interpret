@@ -189,51 +189,6 @@ s::optional<double> fold_real(s::string_view name, s::span<const double> x) {
   return s::nullopt;
 }
 
-// HUGE, TINY and EPSILON of a REAL or DOUBLE PRECISION argument.
-s::optional<double> model_value(s::string_view name, FunType type) {
-  using Float = s::numeric_limits<float>;
-  using Double = s::numeric_limits<double>;
-  if (type.type != TY::DOUBLE and (type.type != TY::REAL or type.size != 4))
-    return s::nullopt;
-  bool one = type.type == TY::REAL;
-  if (name == "HUGE") return one ? Float::max() : Double::max();
-  if (name == "TINY") return one ? Float::min() : Double::min();
-  if (name == "EPSILON") return one ? Float::epsilon() : Double::epsilon();
-  return s::nullopt;
-}
-
-// BIT_SIZE, DIGITS, HUGE, RADIX, RANGE, PRECISION, MAXEXPONENT and
-// MINEXPONENT of an argument of type: the parameters of gfortran's number
-// models, a COMPLEX one's those of its parts.
-s::optional<long long> model_number(s::string_view name, FunType type) {
-  struct Model { int digits, range, precision, max, min; };
-  s::size_t size = type.size;
-  if (type.type == TY::INTEGER) {
-    long long bits = static_cast<long long>(8 * size);
-    if (name == "BIT_SIZE") return bits;
-    if (name == "DIGITS") return bits - 1;
-    if (name == "HUGE")
-      return static_cast<long long>(~0ULL >> (65 - bits));
-    if (name == "RANGE")
-      return size == 1 ? 2 : size == 2 ? 4 : size == 4 ? 9 : 18;
-  } else if (type.type == TY::REAL or type.type == TY::DOUBLE or
-             type.type == TY::COMPLEX) {
-    if (type.type == TY::COMPLEX) size /= 2;
-    Model m = size == 4 ? Model{24, 37, 6, 128, -125}
-            : size == 8 ? Model{53, 307, 15, 1024, -1021}
-                        : Model{113, 4931, 33, 16384, -16381};
-    if (name == "DIGITS") return m.digits;
-    if (name == "RANGE") return m.range;
-    if (name == "PRECISION") return m.precision;
-    if (name == "MAXEXPONENT") return m.max;
-    if (name == "MINEXPONENT") return m.min;
-  } else {
-    return s::nullopt;
-  }
-  if (name == "RADIX") return 2;
-  return s::nullopt;
-}
-
 // The bit functions of constants v: the arguments and result are taken as
 // size bytes (size of the first argument for POPCNT, ...); nullopt for
 // another name or a shift or position out of range, which gfortran rejects.
@@ -516,7 +471,7 @@ s::optional<long long> Parser::const_int(
     if (not integer_or_unknown(u->rtype)) return s::nullopt;
     s::optional<long long> x = const_int(u->expr, at, env);
     if (not x or u->op == UOP::NOT) return s::nullopt;
-    if (u->op == UOP::POS) return x;
+    if (u->op != UOP::NEG) return x;
     // the literal of DATA I /-9223372036854775808_8/ holds 2**63 as INT64_MIN
     if (*x == INT64_MIN)
       return dynamic_cast<const Lit*>(u->expr) != nullptr ? x : s::nullopt;

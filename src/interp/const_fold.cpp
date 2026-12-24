@@ -10,65 +10,11 @@
 #include <string>
 
 #include <arith.h>
+#include <wide.h>
 
 namespace f77i {
 
 namespace {
-
-// An unevaluated sum of two doubles, about 106 bits: enough to round the
-// result of a few operations correctly. A zero keeps its sign.
-struct Wide {
-  double hi;
-  double lo;
-};
-
-Wide two_sum(double a, double b) {
-  double sum = a + b;
-  double part = sum - a;
-  return {sum, (a - (sum - part)) + (b - part)};
-}
-
-Wide operator+(Wide a, Wide b) {
-  if (a.hi == 0 and b.hi == 0) return {a.hi + b.hi, 0};
-  Wide high = two_sum(a.hi, b.hi);
-  Wide low = two_sum(a.lo, b.lo);
-  high = two_sum(high.hi, high.lo + low.hi);
-  return two_sum(high.hi, high.lo + low.lo);
-}
-
-Wide operator-(Wide a) { return {-a.hi, -a.lo}; }
-
-Wide operator*(Wide a, Wide b) {
-  double product = a.hi * b.hi;
-  if (product == 0) return {product, 0};
-  double error = s::fma(a.hi, b.hi, -product);
-  return two_sum(product, error + (a.hi * b.lo + a.lo * b.hi));
-}
-
-Wide operator/(Wide a, Wide b) {
-  double q1 = a.hi / b.hi;
-  if (q1 == 0) return {q1, 0};
-  Wide rest = a + -(Wide{q1, 0} * b);
-  double q2 = rest.hi / b.hi;
-  rest = rest + -(Wide{q2, 0} * b);
-  return two_sum(q1, q2) + Wide{rest.hi / b.hi, 0};
-}
-
-// A constant that is too small becomes 0 without its sign (gfortran).
-double to_single(double v) {
-  auto single = static_cast<double>(static_cast<float>(v));
-  return single == 0 and v != 0 ? 0 : single;
-}
-
-// w rounded once to size bytes. For REAL*4 the double nearest to w is made
-// odd first when it is not exact, so that it is not mistaken for a tie.
-double rounded(Wide w, s::size_t size) {
-  double v = w.hi;
-  if (size == 8) return v;
-  if (w.lo != 0 and s::bit_cast<s::uint64_t>(v) % 2 == 0)
-    v = s::nextafter(v, w.lo > 0 ? HUGE_VAL : -HUGE_VAL);
-  return to_single(v);
-}
 
 // a*b + sign*c*d as the double nearest to the exact value and a rest that
 // has the sign of what is left of it: enough for rounded() to be exact too.
@@ -100,21 +46,6 @@ Wide sum_of_products(double a, double b, double sign, double c, double d) {
     if (next - sum.hi == 2 * sum.lo) sum = {next, -sum.lo};
   }
   return sum;
-}
-
-struct WideComplex {
-  Wide re;
-  Wide im;
-};
-
-WideComplex operator*(WideComplex a, WideComplex b) {
-  return {a.re * b.re + -(a.im * b.im), a.re * b.im + a.im * b.re};
-}
-
-WideComplex operator/(WideComplex a, WideComplex b) {
-  Wide norm = b.re * b.re + b.im * b.im;
-  WideComplex n = a * WideComplex{b.re, -b.im};
-  return {n.re / norm, n.im / norm};
 }
 
 template <typename T>
@@ -235,6 +166,7 @@ s::optional<Constant> fold_complex(
   WideComplex x{{a.re, 0}, {a.im, 0}};
   WideComplex y{{b.re, 0}, {b.im, 0}};
   WideComplex z{};
+  int exponent = 0;         // of 2, z's scale
   switch (op) {
   case BOP::ADD:
     z = {x.re + y.re, x.im + y.im};
@@ -246,8 +178,16 @@ s::optional<Constant> fold_complex(
     z = {sum_of_products(a.re, b.re, -1, a.im, b.im),
          sum_of_products(a.re, b.im, 1, a.im, b.re)};
 
-  break; case BOP::DIV:
+  break; case BOP::DIV: {
+    // the squares of the parts of y stay in range
+    double large = s::fmax(s::fabs(b.re), s::fabs(b.im));
+    if (large == 0 or not s::isfinite(large)) return s::nullopt;
+    if (int n = s::ilogb(large); n > 500 or n < -500) {
+      exponent = -n;
+      y = {{s::scalbn(b.re, -n), 0}, {s::scalbn(b.im, -n), 0}};
+    }
     z = x / y;
+  }
 
   break; default:
     if (not int_power) {
@@ -264,8 +204,18 @@ s::optional<Constant> fold_complex(
   for (double v : {z.re.hi, z.re.lo, z.im.hi, z.im.lo})
     if (not s::isfinite(v)) return s::nullopt;
   Constant out;
-  out.re = rounded(z.re, part);
-  out.im = rounded(z.im, part);
+  out.re = rounded(z.re, part, exponent);
+  out.im = rounded(z.im, part, exponent);
+  if (op == BOP::MUL or op == BOP::DIV) {
+    // gfortran: a real part that is too small is 0 without its sign, and
+    // then an imaginary one too; alone the imaginary one keeps its sign
+    if (out.im == 0) out.im = s::copysign(0, z.im.hi);
+    if (out.re == 0 and ((a.re != 0 and b.re != 0) or
+                         (a.im != 0 and b.im != 0))) {
+      out.re = 0;
+      if (out.im == 0) out.im = 0;
+    }
+  }
   return out;
 }
 

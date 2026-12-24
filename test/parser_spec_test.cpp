@@ -1691,6 +1691,8 @@ TEST_F(ParserSpecTest, IntrinsicArgumentTypeErrorsThrow) {
     {"CHAR(1.0)", "argument of CHAR must be INTEGER, not REAL"},
     {"LEN(1)", "argument of LEN must be CHARACTER, not INTEGER"},
     {"INDEX(S, 1)", "argument 2 of INDEX must be CHARACTER, not INTEGER"},
+    {"ISHFTC(5, S)", "argument 2 of ISHFTC must be INTEGER, not CHARACTER*4"},
+    {"ISHFTC(5, 1, L)", "argument 3 of ISHFTC must be INTEGER, not LOGICAL"},
     {"LGE(1, S)", "argument 1 of LGE must be CHARACTER, not INTEGER"},
     {"ICHAR(S)", "argument of ICHAR must be of length one"},
     {"SQRT(4HABCD)", "argument of SQRT must be REAL or COMPLEX, not "

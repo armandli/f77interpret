@@ -389,6 +389,20 @@ TEST_F(ParserTest, ArithmeticKeepsKinds) {
             std::string::npos);
 }
 
+// CALL S((X)) passes the value of X, not X.
+TEST_F(ParserTest, ArgumentsInParentheses) {
+  std::initializer_list<std::string> decls = {"REAL B(3)", "CHARACTER*4 C",
+                                              "EXTERNAL G"};
+  for (auto [expr, tree] : std::initializer_list<
+           std::pair<const char*, const char*>>{
+           {"G((X), X, ((B)))", "G((paren X),X,(paren B))"},
+           {"G((B(1)), B(1))", "G((paren B[1]),B[1])"},
+           {"G((C(1:2)))", "G((paren C{1:2}))"},
+           {"G((X + 1), (5))", "G((+ X 1),5)"},
+           {"(X) + 1", "(+ X 1)"}})
+    EXPECT_EQ(sexpr(parse_expr(expr, decls)), tree) << expr;
+}
+
 TEST_F(ParserTest, UnsupportedKindsThrow) {
   const char* decls[][2] = {
     {"INTEGER*3 X", "line 1: unsupported kind INTEGER*3"},

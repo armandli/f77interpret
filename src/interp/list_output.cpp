@@ -77,14 +77,16 @@ void ListOutput::end() {
   mBuffer += '\n';
   mRecord = mBuffer.size();
   mPartial = false;
+  mOpen = false;
   if (mEachRecord or mBuffer.size() >= BUFFER_SIZE) flush();
 }
 
-void ListOutput::flush() {
-  mOut.write(mBuffer.data(), static_cast<s::streamsize>(mBuffer.size()));
+void ListOutput::write(s::size_t count) {
+  mOut.write(mBuffer.data(), static_cast<s::streamsize>(count));
   mOut.flush();
-  mBuffer.clear();
-  mRecord = 0;
+  if (count > mRecord) mPartial = mOpen;
+  mBuffer.erase(0, count);
+  mRecord -= s::min(mRecord, count);
 }
 
 // The item right-justified in width columns after the blank that separates

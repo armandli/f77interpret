@@ -3,13 +3,16 @@
 ```mermaid
 kanban
     open[Open]
-        interp-procedures["interp-procedures: Procedure calls, intrinsics, COMMON, SAVE and DATA"]
         interp-formatted-io["interp-formatted-io: FORMAT execution and file I/O"]
-        interp-storage-association["interp-storage-association: EQUIVALENCE, ENTRY, alternate returns, BLOCK DATA"]
+        interp-storage-association["interp-storage-association: EQUIVALENCE, ENTRY and alternate returns"]
         interp-list-read["interp-list-read: List-directed READ"]
         interp-repl["interp-repl: Execute REPL blocks"]
+        interp-gnu-intrinsics["interp-gnu-intrinsics: Remaining GNU intrinsic functions and subroutines"]
+        interp-const-followups["interp-const-followups: Fix constant COMPLEX quotients and unfoldable KIND arguments"]
+        parser-size-chains["parser-size-chains: Fold chains of SIZE in array bounds in linear time"]
     inprogress[In Progress]
     complete[Complete]
+        interp-procedures["interp-procedures: Procedure calls, intrinsics, COMMON, SAVE and DATA"]
         interp-core["interp-core: Core interpreter: values, control flow, list-directed output"]
         ast-deep-nesting-2["ast-deep-nesting-2: Raise expression nesting limit to 512"]
         parser-type-followups-4["parser-type-followups-4: Accept array bounds with non-INTEGER intrinsic arguments"]

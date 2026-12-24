@@ -1,0 +1,66 @@
+C     Boundary values, with variables and with constants
+      REAL*8 D,DN,ZERO
+      REAL NAN,INF
+      INTEGER*1 B
+      INTEGER*2 H
+      INTEGER*8 K
+      COMPLEX C
+      CHARACTER*5 S
+      CHARACTER*1 U
+      Q=0
+      ZERO=0
+      INF=1E30
+      INF=INF*INF
+      NAN=INF-INF
+      D=0.49999999999999994D0
+      X=0.49999997
+      BIG=1E20
+      B=-128
+      H=-32768
+      M=-2147483647-1
+      K=M
+      PRINT*,NINT(D),NINT(X),NINT(2.5),NINT(-2.5),ANINT(D),ANINT(X),
+     & NINT(8388609.0),ANINT(-0.4),AINT(-0.4)
+      PRINT*,INT(BIG),INT(-BIG),INT(BIG,8),NINT(-BIG),INT(NAN),INT2(BIG)
+      PRINT*,ABS(B),ABS(H),ABS(M),ABS(K),ABS(-Q),MOD(M,-1),MOD(B,-1_1)
+      PRINT*,MOD(-0.0,1.0),MOD(-Q,2.0),MOD(5.0,INF),MOD(5.0,Q),
+     & MOD(INF,2.0),MODULO(-Q,2.0),MODULO(-5,3),MODULO(5.5,-2.0)
+      PRINT*,SIGN(1.0,-Q),SIGN(3,0),SIGN(-0.0,1.0),DIM(NAN,1.0),
+     & DIM(-Q,Q),DIM(INF,INF)
+      PRINT*,MAX(NAN,1.0),MAX(1.0,NAN),MIN(NAN,1.0),MIN(1.0,NAN,-3.0),
+     & MAX(INF,NAN),MAX(NAN,NAN)
+      S='ABCAB'
+      U=CHAR(200)
+      PRINT*,INDEX(S,''),INDEX(S,'',.TRUE.),INDEX('',''),INDEX('',S),
+     & INDEX(S,'AB',.TRUE.),INDEX(S,'ABCABC'),ICHAR(U),
+     & ICHAR(CHAR(M+301)),LGT('A ','A'),LGE('A',U),LLT('a','b ')
+      PRINT*,SCAN(S,''),VERIFY(S,''),VERIFY('',S),VERIFY(S,'AB',.TRUE.),
+     & LEN(TRIM('  ')),LEN(REPEAT('AB',0)),LEN_TRIM('')
+      C=(-4.0,0.0)
+      PRINT*,SQRT(C),SQRT(CONJG(C)),SQRT((-4.0,0.0)),SQRT((0.0,-2.0)),
+     & ABS((3E30,4E30)),LOG((-1.0,0.0)),LOG((-1.0,-0.0))
+      PRINT*,ISHFT(M,-31),ISHFT(1,31),ISHFT(1_1,7),RSHIFT(M,31),
+     & ISHFTC(M,1),IBITS(-1,0,32),BTEST(M,31),NOT(B),IBSET(B,0)
+      PRINT*,SQRT(2.0),EXP(1.0),LOG(10.0),SIN(1.0),TAN(1.0D0),
+     & ATAN2(1.0D0,-1.0D0),ACOS(-1.0D0),COSH(1.0),SIN(1D15),
+     & SIND(30.0),COSD(90.0),TAND(45.0)
+      PRINT*,INT(Z'FF'),INT(Z'FFFFFFFF'),INT(Z'FFFF',2),
+     & REAL(Z'3F800000'),DBLE(Z'3FF8000000000000'),
+     & CMPLX(Z'3F800000',Z'40000000'),IAND(Z'F',M+5),IOR(B'10000',12)
+      PRINT*,HUGE(1),HUGE(1_1),HUGE(1.0),TINY(1.0D0),EPSILON(1.0),
+     & DIGITS(D),PRECISION(D),RANGE(1),RADIX(1),MAXEXPONENT(1.0),
+     & SELECTED_INT_KIND(9),SELECTED_REAL_KIND(10),KIND(C)
+      CALL SRAND(42)
+      PRINT*,IRAND(),RAND(),RAND(0),IRAND(1),IRAND(-5)
+C     counts outside the kind, a constant EXP below the normal range
+      B=69
+      H=2909
+      DO 9 K=-46,46,23
+    9 PRINT*,ISHFTC(B,K),ISHFTC(H,K),ISHFTC(M,K),ISHFTC(B,K/8,6)
+      PRINT*,EXP((-742.434958170889D0,8.551792136596D0))
+      M=0
+      CALL MVBITS(12,2,2,M,4)
+      B=-1
+      CALL MVBITS(0_1,0,3,B,2)
+      PRINT*,M,B
+      END

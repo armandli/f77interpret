@@ -35,6 +35,28 @@ inline bool real_or_integer(TY type) {
          type == TY::UNKNOWN;
 }
 
+inline const char* operator_name(BOP op) {
+  switch (op) {
+  case BOP::ADD:  return "+";
+  case BOP::SUB:  return "-";
+  case BOP::MUL:  return "*";
+  case BOP::DIV:  return "/";
+  case BOP::POW:  return "**";
+  case BOP::EQ:   return ".EQ.";
+  case BOP::NE:   return ".NE.";
+  case BOP::LT:   return ".LT.";
+  case BOP::LE:   return ".LE.";
+  case BOP::GT:   return ".GT.";
+  case BOP::GE:   return ".GE.";
+  case BOP::AND:  return ".AND.";
+  case BOP::OR:   return ".OR.";
+  case BOP::EQV:  return ".EQV.";
+  case BOP::NEQV: return ".NEQV.";
+  case BOP::CAT:  return "//";
+  default:        return "?";
+  }
+}
+
 // Static type of an expression node; UNKNOWN for other nodes.
 inline FunType node_type(const ASTNode* node) {
   if (auto* n = dynamic_cast<const Lit*>(node)) return n->type;
@@ -45,6 +67,14 @@ inline FunType node_type(const ASTNode* node) {
   if (auto* n = dynamic_cast<const Indexing*>(node)) return n->rtype;
   if (auto* n = dynamic_cast<const Substring*>(node)) return n->rtype;
   return FunType(TY::UNKNOWN);
+}
+
+// A variable, array element or substring: as an actual argument one that the
+// procedure may change.
+inline bool is_variable_node(const ASTNode* node) {
+  if (auto* sub = dynamic_cast<const Substring*>(node)) node = sub->target;
+  return dynamic_cast<const Var*>(node) != nullptr or
+         dynamic_cast<const Indexing*>(node) != nullptr;
 }
 
 // nH... rather than a quoted constant

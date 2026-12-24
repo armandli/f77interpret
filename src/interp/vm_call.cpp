@@ -1,0 +1,385 @@
+#include <vm.h>
+
+#include <cassert>
+#include <cstring>
+
+#include <algorithm>
+#include <new>
+#include <utility>
+
+#include <arith.h>
+#include <parser_util.h>
+#include <typing.h>
+
+// The state of the units, calls, and what refs stand for (ADR-048).
+
+namespace f77i {
+
+namespace {
+
+// the most bytes a ref describes, and more than any memory it can stand for
+constexpr s::uint64_t MAX_EXTENT = UINT32_MAX;
+constexpr s::uint64_t PAST_EXTENT = MAX_EXTENT + 1;
+
+// calls named in the message of an error
+constexpr int MAX_CALLS = 8;
+
+} // namespace
+
+void VM::TempText::next_block(s::size_t bytes) {
+  s::size_t size = s::max(bytes, 2 * blocks[top.block].size);
+  if (top.block + 1 == blocks.size() or blocks[top.block + 1].size < bytes) {
+    blocks.resize(top.block + 1);
+    add_block(size);
+  }
+  top = Mark{top.block + 1, 0};
+}
+
+// Storage and the tables that change while the program runs.
+void VM::set_up() {
+  for (s::size_t i = 0; i < mUnits.size(); ++i) {
+    const UnitDesc& desc = mChunk.units[i];
+    mUnits[i].entry = mChunk.code.data() + desc.entry;
+    mUnits[i].params = desc.params;
+    if (desc.params != 0) mUnits[i].refs = mRefs.data() + desc.refs;
+  }
+  mUnit = mUnits.data();
+  mUnit->active = true;
+  s::size_t size = s::max<s::size_t>(mChunk.storage_size, 1);
+  mStorage.reset(static_cast<unsigned char*>(s::calloc(size, 1)));
+  if (mStorage == nullptr)
+    fail(mUnit->entry, "cannot allocate the program's storage of " +
+         s::to_string(size) + " bytes");
+  for (const Variable& v : mChunk.variables)
+    if (v.type.type == TY::CHARACTER)
+      s::memset(mStorage.get() + v.offset, ' ', v.size);
+  for (const InitialData& initial : mChunk.initials)
+    initialize(initial);
+  auto storage = reinterpret_cast<s::uintptr_t>(mStorage.get());
+  for (s::size_t i = 0; i < mUnits.size(); ++i)
+    mUnits[i].result = storage + mChunk.units[i].cell;
+  s::size_t dims = 0;
+  for (const ArrayDesc& desc : mChunk.arrays)
+    dims += desc.dims.size();
+  mDims.reserve(dims);
+  for (s::size_t i = 0; i < mArrays.size(); ++i) {
+    const ArrayDesc& desc = mChunk.arrays[i];
+    mArrays[i] = Array{storage + desc.base, desc.extent,
+                       desc.count, mDims.data() + mDims.size(),
+                       static_cast<s::uint32_t>(desc.type.size),
+                       static_cast<s::uint32_t>(desc.dims.size()),
+                       desc.type.type == TY::CHARACTER};
+    mDims.insert(mDims.end(), desc.dims.begin(), desc.dims.end());
+  }
+}
+
+void VM::initialize(const InitialData& initial) {
+  const char* data = mChunk.data.data() + initial.data;
+  unsigned char* to = mStorage.get() + initial.offset;
+  if (initial.size == 1 and initial.stride == 1) {
+    s::memset(to, *data, initial.count);
+    return;
+  }
+  for (s::uint32_t i = 0; i < initial.count; ++i)
+    s::memcpy(to + s::size_t{i} * initial.stride, data, initial.size);
+}
+
+// ------------------------------------------------------------------
+// errors
+// ------------------------------------------------------------------
+
+void VM::fail(const s::uint32_t* ip, s::string message) const {
+  s::string calls;
+  int count = 0;
+  for (const Unit* unit = mUnit; unit != nullptr and unit->caller != nullptr;
+       unit = unit->caller) {
+    if (++count > MAX_CALLS) {
+      calls += ", ...";
+      break;
+    }
+    calls += (calls.empty() ? " (in " : " of ") +
+             quoted(mChunk.units[unit - mUnits.data()].name) +
+             ", called at " + line_at(unit->return_ip);
+  }
+  if (not calls.empty()) message += calls + ")";
+  throw execution_error(line_at(ip) + ": " + message);
+}
+
+void VM::check_data(
+    const s::uint32_t* ip,
+    const s::string& name,
+    const Ref& ref) const
+{
+  if (is_missing(ref))
+    fail(ip, "the dummy argument " + quoted(name) + " has no actual argument");
+  if (is_procedure(ref))
+    fail(ip, "the dummy argument " + quoted(name) +
+         " is a procedure, not a variable");
+}
+
+void VM::bad_ref(
+    const s::uint32_t* ip,
+    s::uint32_t ref,
+    s::uint64_t needed) const
+{
+  check_data(ip, mChunk.refs[ref], mRefs[ref]);
+  const UnitDesc& unit = mChunk.units[mUnit - mUnits.data()];
+  if (unit.result.type == TY::CHARACTER and ref == unit.refs)
+    fail(ip, "the function " + quoted(unit.name) + " of length " +
+         s::to_string(needed) + " is referenced as one of length " +
+         s::to_string(mRefs[ref].extent));
+  fail(ip, "the dummy argument " + quoted(mChunk.refs[ref]) + " of " +
+       s::to_string(needed) + " bytes has an actual argument of " +
+       s::to_string(mRefs[ref].extent));
+}
+
+void VM::bad_length(const s::uint32_t* ip, s::uint32_t ref) const {
+  s::string name = quoted(mChunk.refs[ref]);
+  if (is_missing(mRefs[ref]))
+    fail(ip, "the dummy argument " + name + " has no actual argument");
+  fail(ip, "the actual argument of the dummy procedure " + name +
+       " is no CHARACTER function");
+}
+
+void VM::bad_index(
+    const s::uint32_t* ip,
+    s::uint32_t array,
+    s::size_t dim,
+    s::int64_t index) const
+{
+  const ArrayDesc& desc = mChunk.arrays[array];
+  const ArrayDim& d = mArrays[array].dims[dim];
+  bool open = desc.assumed and dim + 1 == desc.dims.size();
+  if (index >= d.lower and (open or index <= d.upper)) bad_element(ip, array);
+  fail(ip, "subscript " + s::to_string(index) + " of dimension " +
+       s::to_string(dim + 1) + " of the array " + quoted(desc.name) +
+       " is outside its bounds " + s::to_string(d.lower) + ":" +
+       (open ? "*" : s::to_string(d.upper)));
+}
+
+void VM::bad_element(const s::uint32_t* ip, s::uint32_t array) const {
+  const ArrayDesc& desc = mChunk.arrays[array];
+  const Ref& ref = mRefs[desc.ref];
+  check_data(ip, desc.name, ref);
+  fail(ip, "an element of the array " + quoted(desc.name) +
+       " is outside its actual argument of " + s::to_string(ref.extent) +
+       " bytes");
+}
+
+// ------------------------------------------------------------------
+// calls
+// ------------------------------------------------------------------
+
+// Starts unit with count Refs at args; ip is where the caller goes on. More
+// arguments than dummies are ignored, a missing one is an error once used
+// (gfortran -std=legacy accepts both).
+const s::uint32_t* VM::call(
+    Unit& unit,
+    const Slot* args,
+    s::size_t count,
+    const s::uint32_t* ip)
+{
+  if (unit.active)
+    fail(ip, "recursive call of " +
+         quoted(mChunk.units[&unit - mUnits.data()].name));
+  s::size_t given = s::min<s::size_t>(count, unit.params);
+  if (given != 0) s::memcpy(unit.refs, args, given * sizeof(Ref));
+  for (s::size_t i = given; i < unit.params; ++i)
+    unit.refs[i] = Ref{reinterpret_cast<s::uintptr_t>(&mMissing), 0,
+                       NO_LENGTH};
+  unit.active = true;
+  unit.return_ip = ip;
+  unit.caller = mUnit;
+  unit.temps = mTemps.top;
+  mUnit = &unit;
+  return unit.entry;
+}
+
+// The procedure of a CALL_REF with its operands at ip. A CALL of a function
+// ignores the result, but the one of a CHARACTER function needs a place.
+VM::Unit& VM::dummy_procedure(const s::uint32_t* ip) {
+  const Ref& ref = mRefs[ip[0]];
+  if (not is_procedure(ref)) bad_procedure(ip);
+  auto index = (ref.address - reinterpret_cast<s::uintptr_t>(mUnits.data())) /
+               sizeof(Unit);
+  FunType result = mChunk.units[index].result;
+  auto wanted = static_cast<TY>(ip[2]);
+  bool text = result.type == TY::CHARACTER;
+  if (wanted == TY::VOID ? text
+                         : wanted != result.type or
+                           (not text and ip[3] != result.size))
+    bad_procedure(ip);
+  return mUnits[index];
+}
+
+void VM::bad_procedure(const s::uint32_t* ip) const {
+  const Ref& ref = mRefs[ip[0]];
+  s::string name = "the dummy procedure " + quoted(mChunk.refs[ip[0]]);
+  if (is_missing(ref)) fail(ip, name + " has no actual argument");
+  if (not is_procedure(ref))
+    fail(ip, "the actual argument of " + name + " is not a procedure");
+  auto index = (ref.address - reinterpret_cast<s::uintptr_t>(mUnits.data())) /
+               sizeof(Unit);
+  const UnitDesc& unit = mChunk.units[index];
+  FunType wanted(static_cast<TY>(ip[2]), s::size_t{ip[3]});
+  fail(ip, name + " is " + quoted(unit.name) + ", " +
+       (unit.result.type == TY::VOID
+            ? s::string("a subroutine")
+            : "a function of type " + s::string(type_text(unit.result))) +
+       ", but is " + (wanted.type == TY::VOID
+            ? s::string("called as a subroutine")
+            : "referenced as one of type " + type_text(wanted)));
+}
+
+// ------------------------------------------------------------------
+// refs
+// ------------------------------------------------------------------
+
+void VM::set_length(
+    const s::uint32_t* ip,
+    s::uint32_t ref,
+    s::int64_t length)
+{
+  if (length >= s::int64_t{NO_LENGTH})
+    fail(ip, "the length " + s::to_string(length) + " of " +
+         quoted(mChunk.refs[ref]) + " is too large");
+  mRefs[ref].length = static_cast<s::uint32_t>(s::max<s::int64_t>(length, 0));
+}
+
+Slot VM::automatic(
+    const s::uint32_t* ip,
+    s::uint32_t ref,
+    s::uint64_t bytes,
+    bool text)
+{
+  Buffer& buffer = mBuffers[ref];
+  if (buffer.data == nullptr or buffer.size < bytes) {
+    s::size_t size = s::max<s::size_t>(bytes, 1);
+    buffer.data.reset(static_cast<unsigned char*>(s::calloc(size, 1)));
+    buffer.size = size;
+    if (buffer.data == nullptr)
+      fail(ip, "no memory for " + quoted(mChunk.refs[ref]) + " of " +
+           s::to_string(bytes) + " bytes");
+    if (text) s::memset(buffer.data.get(), ' ', size);
+  }
+  return reinterpret_cast<s::uintptr_t>(buffer.data.get());
+}
+
+// Computes strides and the extents that are within the ref's memory; bounds
+// holds those of the dimensions with bounds that are not constant. Strides
+// stop at PAST_EXTENT, so no offset of a valid subscript wraps around.
+void VM::bind(
+    const s::uint32_t* ip,
+    s::uint32_t index,
+    const Slot* bounds)
+{
+  const ArrayDesc& desc = mChunk.arrays[index];
+  Array& array = mArrays[index];
+  Ref& ref = mRefs[desc.ref];
+  if (array.text) array.size = ref.length;
+  s::uint64_t stride = array.size;
+  array.count = 1;
+  for (s::uint32_t i = 0; i < array.rank; ++i) {
+    ArrayDim& d = array.dims[i];
+    bool open = desc.assumed and i + 1 == array.rank;
+    if ((desc.adjustable >> i & 1) != 0) {
+      d.lower = static_cast<s::int64_t>(*bounds++);
+      d.upper = static_cast<s::int64_t>(*bounds++);
+    }
+    // the whole range of an INTEGER*8 is 2**64 wide
+    d.extent = d.upper < d.lower ? 0
+        : s::max<s::uint64_t>(static_cast<s::uint64_t>(d.upper) -
+                                  static_cast<s::uint64_t>(d.lower) + 1, 1);
+    d.stride = stride;
+    if (__builtin_mul_overflow(array.count, d.extent, &array.count))
+      array.count = UINT64_MAX;
+    if (__builtin_mul_overflow(stride, d.extent, &stride) or
+        stride > PAST_EXTENT)
+      stride = PAST_EXTENT;
+    if (open) d.extent = UINT64_MAX;
+  }
+  if (desc.automatic) {
+    if (stride > MAX_EXTENT)
+      fail(ip, "the automatic array " + quoted(desc.name) + " is larger than " +
+           s::to_string(MAX_EXTENT) + " bytes");
+    ref.address = automatic(ip, desc.ref, stride, array.text);
+    ref.extent = static_cast<s::uint32_t>(stride);
+    if (not array.text) ref.length = ref.extent;
+  }
+  array.address = ref.address;
+  array.extent = ref.extent;
+  for (s::uint32_t i = 0; i < array.rank; ++i) {
+    ArrayDim& d = array.dims[i];
+    if (d.stride == 0 or (d.extent <= MAX_EXTENT and
+                          d.extent * d.stride <= array.extent))
+      continue;
+    // an element may begin in a part of the last stride; that of a vector is
+    // the element
+    s::uint64_t part = array.rank == 1 ? 0 : d.stride - 1;
+    d.extent = s::min(d.extent, (array.extent + part) / d.stride);
+  }
+}
+
+// ip is at BOUND's second operand.
+s::int64_t VM::array_bound(
+    const s::uint32_t* ip,
+    s::uint32_t index,
+    s::int64_t dim) const
+{
+  const ArrayDesc& desc = mChunk.arrays[index];
+  const Array& array = mArrays[index];
+  if (dim == 0) return static_cast<s::int64_t>(array.count);
+  if (dim < 1 or dim > array.rank)
+    fail(ip, "the array " + quoted(desc.name) + " has no dimension " +
+         s::to_string(dim));
+  const ArrayDim& d = array.dims[dim - 1];
+  if (desc.open and dim == array.rank and *ip != BOUND_LOWER)
+    fail(ip, "the last dimension of the assumed-size array " +
+         quoted(desc.name) + " has no upper bound");
+  // an empty dimension has bounds 1 and 0
+  if (d.upper < d.lower) return *ip == BOUND_LOWER ? 1 : 0;
+  if (*ip == BOUND_LOWER) return d.lower;
+  return *ip == BOUND_UPPER ? d.upper
+                            : wrap_add(wrap_sub(d.upper, d.lower), 1);
+}
+
+Ref VM::substring_ref(
+    const s::uint32_t* ip,
+    Ref ref,
+    s::int64_t first,
+    s::int64_t last) const
+{
+  const s::string& name = mChunk.names[ip[-1]];
+  check_data(ip, name, ref);
+  if (first > last) return Ref{ref.address, 0, 0};
+  if (first < 1 or last > s::int64_t{ref.length} or
+      last > s::int64_t{ref.extent})
+    fail(ip, "the substring (" + s::to_string(first) + ":" +
+         s::to_string(last) + ") of " + quoted(name) + " is outside its " +
+         s::to_string(s::min(ref.length, ref.extent)) + " characters");
+  auto skipped = static_cast<s::uint32_t>(first - 1);
+  return Ref{ref.address + skipped, ref.extent - skipped,
+             static_cast<s::uint32_t>(last - first + 1)};
+}
+
+// A copy of text for the time of the statement.
+Ref VM::copy_ref(const s::uint32_t* ip, s::string_view text) {
+  if (text.size() >= NO_LENGTH)
+    fail(ip, "a character value of " + s::to_string(text.size()) +
+         " characters is too long for an argument");
+  char* to = temp_text(ip, text.size());
+  s::memcpy(to, text.data(), text.size());
+  auto size = static_cast<s::uint32_t>(text.size());
+  return Ref{reinterpret_cast<s::uintptr_t>(to), size, size};
+}
+
+char* VM::temp_text(const s::uint32_t* ip, s::size_t size) {
+  try {
+    return mTemps.allocate(size);
+  } catch (const s::bad_alloc&) {
+    fail(ip, "no memory for a character value of " + s::to_string(size) +
+         " characters");
+  }
+}
+
+} // namespace f77i

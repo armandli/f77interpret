@@ -17,17 +17,18 @@ namespace f77i {
 // A slot of the VM's value stack, raw bits whose meaning the opcode knows
 // (ADR-047): INTEGER of any kind sign-extended to 64 bits, LOGICAL 0 or 1,
 // REAL*4 in the low 32 bits, REAL*8, COMPLEX*8 as two REAL*4 (real part
-// low), the byte offset of a storage cell. COMPLEX*16 takes two slots (real
-// part below), a character value too: its address and its length.
+// low), the address of a storage cell. COMPLEX*16 takes two slots (real
+// part below), a character value too: its address and its length. So does a
+// Ref.
 using Slot = s::uint64_t;
 
 // The instruction set: F77I_OP(name, operand words, slots popped, slots
 // pushed); VARIES where an operand gives the number. Type suffixes: I an
 // INTEGER of any kind, I4 one of 4 bytes, R4 R8 C8 C16 as in F77's *n, L
 // LOGICAL, S CHARACTER. Storage operands are byte offsets, jump targets
-// indexes into Chunk::code.
+// indexes into Chunk::code, refs indexes into Chunk::refs.
 #define F77I_OPS                                                              \
-  /* constants: index into Chunk::constants; offset and length of text */    \
+  /* constants: index into Chunk::constants; offset and length of text */     \
   F77I_OP(CONST_I, 1, 0, 1)                                                   \
   F77I_OP(CONST_L, 1, 0, 1)                                                   \
   F77I_OP(CONST_R4, 1, 0, 1)                                                  \
@@ -46,11 +47,23 @@ using Slot = s::uint64_t;
   F77I_OP(STORE_4, 1, 1, 0)                                                   \
   F77I_OP(STORE_8, 1, 1, 0)                                                   \
   F77I_OP(STORE_16, 1, 2, 0)                                                  \
-  /* subscripts to the offset of an element: index into Chunk::arrays */      \
+  /* the same through a ref: scalar dummy arguments */                        \
+  F77I_OP(LOADA_I1, 1, 0, 1)                                                  \
+  F77I_OP(LOADA_I2, 1, 0, 1)                                                  \
+  F77I_OP(LOADA_I4, 1, 0, 1)                                                  \
+  F77I_OP(LOADA_R4, 1, 0, 1)                                                  \
+  F77I_OP(LOADA_8, 1, 0, 1)                                                   \
+  F77I_OP(LOADA_16, 1, 0, 2)                                                  \
+  F77I_OP(STOREA_1, 1, 1, 0)                                                  \
+  F77I_OP(STOREA_2, 1, 1, 0)                                                  \
+  F77I_OP(STOREA_4, 1, 1, 0)                                                  \
+  F77I_OP(STOREA_8, 1, 1, 0)                                                  \
+  F77I_OP(STOREA_16, 1, 2, 0)                                                 \
+  /* subscripts to the address of an element: index into Chunk::arrays */     \
   F77I_OP(ELEM1, 1, 1, 1)                                                     \
   F77I_OP(ELEM2, 1, 2, 1)                                                     \
   F77I_OP(ELEM, 1, VARIES, 1)                                                 \
-  /* the same at the offset on top of the stack */                            \
+  /* the same at the address on top of the stack */                           \
   F77I_OP(LOADX_I1, 0, 1, 1)                                                  \
   F77I_OP(LOADX_I2, 0, 1, 1)                                                  \
   F77I_OP(LOADX_I4, 0, 1, 1)                                                  \
@@ -62,15 +75,21 @@ using Slot = s::uint64_t;
   F77I_OP(STOREX_4, 0, 2, 0)                                                  \
   F77I_OP(STOREX_8, 0, 2, 0)                                                  \
   F77I_OP(STOREX_16, 0, 3, 0)                                                 \
-  /* CHARACTER: references to storage; the bounds given of a substring       \
+  /* CHARACTER: references to storage; the bounds given of a substring        \
      (SUBSTR_* bits) and the index of its variable's name */                  \
   F77I_OP(REF_S, 2, 0, 2)                                                     \
   F77I_OP(REFX_S, 1, 1, 2)                                                    \
+  F77I_OP(REFA_S, 1, 0, 2)                                                    \
+  F77I_OP(REFAX_S, 1, 1, 2)                                                   \
+  /* the text of a Ref on the stack */                                        \
+  F77I_OP(REF_TEXT, 0, 2, 2)                                                  \
   F77I_OP(SUBSTR, 2, VARIES, 2)                                               \
   F77I_OP(CONCAT, 1, VARIES, 2)                                               \
   F77I_OP(COMPARE_S, 0, 4, 1)                                                 \
   F77I_OP(STORE_S, 0, 4, 0)                                                   \
   F77I_OP(FREE_TEMPS, 0, 0, 0)                                                \
+  /* a copy of the text with the length on top of the stack */                \
+  F77I_OP(FIT_S, 0, 3, 2)                                                     \
   /* arithmetic; SEXT_n wraps a 64-bit INTEGER to n bytes */                  \
   F77I_OP(ADD_I4, 0, 2, 1)                                                    \
   F77I_OP(SUB_I4, 0, 2, 1)                                                    \
@@ -108,12 +127,34 @@ using Slot = s::uint64_t;
   F77I_OP(DIV_C16, 0, 4, 2)                                                   \
   F77I_OP(POW_C16, 0, 4, 2)                                                   \
   F77I_OP(NEG_C16, 0, 2, 2)                                                   \
-  /* to an INTEGER power: operand 1 for an INTEGER*8 exponent; for C8 and    \
+  /* to an INTEGER power: operand 1 for an INTEGER*8 exponent; for C8 and     \
      C16 for a constant one from -1 to 2, which gfortran expands */           \
   F77I_OP(POWI_R4, 1, 2, 1)                                                   \
   F77I_OP(POWI_R8, 1, 2, 1)                                                   \
   F77I_OP(POWI_C8, 1, 2, 1)                                                   \
   F77I_OP(POWI_C16, 1, 3, 2)                                                  \
+  /* intrinsic functions (ADR-050): those used most, then any other by its    \
+     index into natives() */                                                  \
+  F77I_OP(MOD_I, 0, 2, 1)                                                     \
+  F77I_OP(ABS_I4, 0, 1, 1)                                                    \
+  F77I_OP(ABS_R4, 0, 1, 1)                                                    \
+  F77I_OP(ABS_R8, 0, 1, 1)                                                    \
+  F77I_OP(SQRT_R4, 0, 1, 1)                                                   \
+  F77I_OP(SQRT_R8, 0, 1, 1)                                                   \
+  F77I_OP(MAX_I, 0, 2, 1)                                                     \
+  F77I_OP(MIN_I, 0, 2, 1)                                                     \
+  F77I_OP(MAX_R4, 0, 2, 1)                                                    \
+  F77I_OP(MIN_R4, 0, 2, 1)                                                    \
+  F77I_OP(MAX_R8, 0, 2, 1)                                                    \
+  F77I_OP(MIN_R8, 0, 2, 1)                                                    \
+  F77I_OP(AND_I, 0, 2, 1)                                                     \
+  F77I_OP(OR_I, 0, 2, 1)                                                      \
+  F77I_OP(XOR_I, 0, 2, 1)                                                     \
+  F77I_OP(NATIVE, 1, VARIES, 0)                                               \
+  /* index into Chunk::arrays: BOUND what (BOUND_*), pops the dimension, 0    \
+     for all; ARRAY_DATA pushes the address and the number of elements */     \
+  F77I_OP(BOUND, 2, 1, 1)                                                     \
+  F77I_OP(ARRAY_DATA, 1, 0, 2)                                                \
   /* conversions; *_L is "not zero" */                                        \
   F77I_OP(I_TO_L, 0, 1, 1)                                                    \
   F77I_OP(I_TO_R4, 0, 1, 1)                                                   \
@@ -165,11 +206,11 @@ using Slot = s::uint64_t;
   F77I_OP(SIGN_JUMP_R8, 3, 1, 0)                                              \
   /* number of targets, then the targets */                                   \
   F77I_OP(JUMP_TABLE, VARIES, 1, 0)                                           \
-  /* index into Chunk::label_lists or NO_LIST, the position of the           \
+  /* index into Chunk::label_lists or NO_LIST, the position of the            \
      statement (LabelTarget) */                                               \
   F77I_OP(JUMP_LABEL, 2, 1, 0)                                                \
-  /* DO: pops first, last and step. Operands: the variable, two hidden       \
-     cells of 8 bytes (iterations left, step), the target past the loop, or  \
+  /* DO: pops first, last and step. Operands: the variable, two hidden        \
+     cells of 8 bytes (iterations left, step), the target past the loop, or   \
      for NEXT the start of its body; for I the size of the variable. */       \
   F77I_OP(DO_I, 4, 3, 0)                                                      \
   F77I_OP(DO_R4, 3, 3, 0)                                                     \
@@ -178,7 +219,7 @@ using Slot = s::uint64_t;
   F77I_OP(NEXT_I4, 3, 0, 0)                                                   \
   F77I_OP(NEXT_R4, 3, 0, 0)                                                   \
   F77I_OP(NEXT_R8, 3, 0, 0)                                                   \
-  /* list-directed output; I and L take the size of the kind, ARRAY an       \
+  /* list-directed output; I and L take the size of the kind, ARRAY an        \
      index into Chunk::arrays */                                              \
   F77I_OP(UNIT, 0, 1, 0)                                                      \
   F77I_OP(OUT_BEGIN, 0, 0, 0)                                                 \
@@ -191,7 +232,47 @@ using Slot = s::uint64_t;
   F77I_OP(OUT_S, 0, 2, 0)                                                     \
   F77I_OP(OUT_ARRAY, 1, 0, 0)                                                 \
   F77I_OP(OUT_END, 0, 0, 0)                                                   \
-  /* END and STOP */                                                          \
+  /* Actual arguments: each leaves a Ref. ARG_CELL offset, bytes to the end   \
+     of the variable, CHARACTER length; ARG_REF passes a dummy on; ARG_ELEM   \
+     the element at the address on the stack; ARG_SUBSTR as SUBSTR, of a Ref; \
+     ARG_TEXT a copy of a text, ARG_COPY one of the data of a Ref; ARG_UNIT a \
+     procedure, pops the length of its result. */                             \
+  F77I_OP(ARG_CELL, 3, 0, 2)                                                  \
+  F77I_OP(ARG_REF, 1, 0, 2)                                                   \
+  F77I_OP(ARG_ELEM, 1, 1, 2)                                                  \
+  F77I_OP(ARG_SUBSTR, 2, VARIES, 2)                                           \
+  F77I_OP(ARG_TEXT, 0, 2, 2)                                                  \
+  F77I_OP(ARG_COPY, 0, 2, 2)                                                  \
+  F77I_OP(ARG_UNIT, 1, 1, 2)                                                  \
+  /* pops a length, pushes a blank text of it and a Ref to that for the       \
+     result of a CHARACTER function */                                        \
+  F77I_OP(RESULT_S, 0, 1, 4)                                                  \
+  /* Calls: index into Chunk::units, or the ref of a dummy procedure, number  \
+     of Refs on the stack; CALL_REF also the type and size expected of the    \
+     result. RESULT_X gives the address of the result of the unit that        \
+     returned last. */                                                        \
+  F77I_OP(CALL, 2, VARIES, 0)                                                 \
+  F77I_OP(CALL_REF, 4, VARIES, 0)                                             \
+  F77I_OP(RESULT_X, 0, 0, 1)                                                  \
+  F77I_OP(RETURN, 0, 0, 0)                                                    \
+  /* a statement function, index into Chunk::functions; its value stays on    \
+     the stack */                                                             \
+  F77I_OP(CALL_FUNC, 1, 0, 0)                                                 \
+  F77I_OP(RETURN_FUNC, 1, 0, 0)                                               \
+  /* On entry to a unit: SET_LENGTH the CHARACTER length of a ref; SET_TEXT   \
+     makes a ref a text; ALLOCATE the storage of an automatic CHARACTER       \
+     variable; SHAPE pops the bounds of an array and does what BIND does,     \
+     which finds its data. LENGTH pushes the length of a ref. */              \
+  F77I_OP(LENGTH, 1, 0, 1)                                                    \
+  F77I_OP(SET_LENGTH, 1, 1, 0)                                                \
+  F77I_OP(SET_TEXT, 1, 2, 0)                                                  \
+  F77I_OP(ALLOCATE, 1, 0, 0)                                                  \
+  F77I_OP(SHAPE, 1, VARIES, 0)                                                \
+  F77I_OP(BIND, 1, 0, 0)                                                      \
+  /* CALL FLUSH (pops the unit), EXIT (the status), ABORT; END and STOP */    \
+  F77I_OP(FLUSH, 0, 1, 0)                                                     \
+  F77I_OP(EXIT, 0, 1, 0)                                                      \
+  F77I_OP(ABORT, 0, 0, 0)                                                     \
   F77I_OP(HALT, 0, 0, 0)                                                      \
   F77I_OP(STOP, 0, 0, 0)                                                      \
   F77I_OP(STOP_I, 0, 1, 0)                                                    \
@@ -220,28 +301,92 @@ const OpInfo& op_info(Op op);
 constexpr s::uint32_t SUBSTR_FIRST = 1;
 constexpr s::uint32_t SUBSTR_LAST = 2;
 
+// BOUND's second operand: SIZE, LBOUND or UBOUND
+constexpr s::uint32_t BOUND_SIZE = 0;
+constexpr s::uint32_t BOUND_LOWER = 1;
+constexpr s::uint32_t BOUND_UPPER = 2;
+
+// What a dummy argument, or an automatic object, stands for while its unit is
+// active; the form of an actual argument on the value stack. A procedure's
+// address is that of its VM::Unit and its extent 0.
+struct Ref {
+  Slot address;
+  s::uint32_t extent;   // bytes from address to the end of the variable or
+                        // array it lies in: none beyond is ever touched
+  s::uint32_t length;   // CHARACTER: of a value; else extent
+};
+static_assert(sizeof(Ref) == 2 * sizeof(Slot));
+
+constexpr s::uint32_t NO_REF = UINT32_MAX;
+// Ref::length of what is no text: a procedure that is no CHARACTER function,
+// a dummy without an actual argument
+constexpr s::uint32_t NO_LENGTH = UINT32_MAX;
+
 struct ArrayDim {
   s::int64_t lower;
   s::int64_t upper;
+  s::uint64_t extent;   // subscripts from lower on that are valid
   s::uint64_t stride;   // bytes between elements along this dimension
 };
 
-// An array of the unit, column-major from the byte offset base.
+// An array of a unit, column-major from the byte offset base, or what ref
+// stands for. Extents and strides of a dummy or automatic array, and bounds
+// that are not constant, are known on entry to the unit.
 struct ArrayDesc {
   s::string name;
   s::vector<ArrayDim> dims;
   s::uint64_t count;    // elements
-  FunType type;         // of an element
+  FunType type;         // of an element; varlen: the length is the ref's
   s::uint32_t base;
+  s::uint32_t extent;   // bytes from base to the end of the array, or of its
+                        // COMMON block: what a procedure may reach
+  s::uint32_t ref;      // or NO_REF
+  s::uint32_t adjustable;   // bit i: the bounds of dims[i] are not constant
+  bool automatic;
+  bool assumed;         // A(*), or the A(1) of a dummy: as large as the
+                        // actual argument (ADR-048)
+  bool open;            // A(*) only: it has no last upper bound
 };
 
-// A scalar's or array's storage: its name in the disassembly; CHARACTER
-// storage starts as blanks, all other as zero bytes.
+// A program unit. The main program is the first.
+struct UnitDesc {
+  s::string name;
+  FunType result;       // VOID for a subroutine
+  s::uint32_t entry;    // offset of its first instruction
+  s::uint32_t refs;     // its first ref; one for a CHARACTER function's
+                        // result, then the dummy arguments
+  s::uint32_t params;   // number of these
+  s::uint32_t cell;     // storage of another function's result
+};
+
+// A statement function.
+struct FunctionDesc {
+  s::string name;
+  s::uint32_t entry;
+};
+
+// The storage of a scalar, an array or a COMMON block (/NAME/, of type
+// UNKNOWN): its name in the disassembly; CHARACTER storage starts as blanks,
+// all other as zero bytes.
 struct Variable {
   s::string name;
   s::uint64_t size;     // bytes
   FunType type;
   s::uint32_t offset;
+};
+
+// Values that storage has when the program starts (DATA), over the zeros and
+// blanks: count copies of size bytes, the first at offset, each stride bytes
+// after the one before. They are values of element bytes each. Later ones
+// overwrite earlier ones.
+struct InitialData {
+  s::uint32_t offset;
+  s::uint32_t data;     // index into Chunk::data
+  s::uint32_t size;
+  s::uint32_t count;
+  s::uint32_t stride;
+  s::uint32_t element;
+  TY type;
 };
 
 // Where an assigned GO TO goes for a label. Statement bodies are numbered
@@ -254,7 +399,7 @@ struct LabelTarget {
   s::uint32_t exit;
 };
 
-// The compiled main program: the boundary between compiler and VM. Holds no
+// The compiled program: the boundary between compiler and VM. Holds no
 // references into the source or the AST.
 struct Chunk {
   // code from offset start on, up to the next run's, is of one line
@@ -279,12 +424,18 @@ struct Chunk {
   s::string text;                  // characters of CHARACTER constants
   s::vector<ArrayDesc> arrays;
   s::vector<Variable> variables;   // by increasing offset
+  s::vector<InitialData> initials;
+  s::string data;                  // their bytes
   s::vector<s::string> names;      // of substring targets, for messages
+  s::vector<UnitDesc> units;       // those the main program may reach
+  s::vector<FunctionDesc> functions;
+  s::vector<s::string> refs;       // names, for messages
   s::vector<LabelTarget> labels;   // assigned ones, by label, then enter
   s::vector<s::vector<int>> label_lists;     // of assigned GO TOs, sorted
   s::vector<LineRun> lines;        // by increasing start
   s::uint64_t storage_size = 0;    // bytes of static storage
-  s::size_t stack_size = 0;        // most slots in use
+  // most slots in use: the sum over all units, none of which is active twice
+  s::size_t stack_size = 0;
 };
 
 } // namespace f77i

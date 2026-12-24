@@ -98,6 +98,7 @@ const char* ASTPrinter::uop_name(UOP op) const {
     case UOP::NEG:     return "NEG";
     case UOP::POS:     return "POS";
     case UOP::NOT:     return "NOT";
+    case UOP::PAREN:   return "PAREN";
     case UOP::UNKNOWN: return "UNKNOWN";
   }
   return "UNKNOWN";
