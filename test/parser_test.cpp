@@ -745,8 +745,40 @@ TEST_F(ParserTest, HollerithIsNoRelationalOperand) {
         << c.expr;
   // still valid: CHARACTER with CHARACTER, a Hollerith elsewhere
   EXPECT_EQ(error_of(decls + source({"L = C .EQ. 'AB'", "C = 2HAB",
-                                     "L = C // 2HAB .EQ. C", "END"})),
+                                     "END"})),
             "");
+}
+
+// gfortran -std=legacy: "Operands of binary numeric operator '+' at (1) are
+// HOLLERITH/INTEGER(4)", "Operands of string concatenation operator at (1)
+// are HOLLERITH/HOLLERITH", "Operand of unary numeric operator '-'".
+TEST_F(ParserTest, HollerithIsNoArithmeticOperand) {
+  struct Case { const char* stmt; const char* error; };
+  const Case cases[] = {
+    {"I = 2HAB + 1", "operands of operator '+' are HOLLERITH/INTEGER"},
+    {"I = 1 - 2HAB", "operands of operator '-' are INTEGER/HOLLERITH"},
+    {"X = 1D0 * (2HAB)",
+     "operands of operator '*' are DOUBLE PRECISION/HOLLERITH"},
+    {"I = 2HAB / 2HAB", "operands of operator '/' are HOLLERITH/HOLLERITH"},
+    {"I = 2 ** 2HAB", "operands of operator '**' are INTEGER/HOLLERITH"},
+    {"I = 2HAB ** 2", "operands of operator '**' are HOLLERITH/INTEGER"},
+    {"I = -2HAB", "operand of unary operator '-' is HOLLERITH"},
+    {"I = 2 * +2HAB", "operand of unary operator '+' is HOLLERITH"},
+    {"X = 'AB' // 2HCD",
+     "operands of operator '//' are CHARACTER*2/HOLLERITH"},
+    {"CALL S(2HAB // 1)", "operands of operator '//' are HOLLERITH/INTEGER"},
+    {"F(X) = X + 2HAB", "operands of operator '+' are REAL/HOLLERITH"},
+    {"PARAMETER (I = 2HAB + 1)",
+     "operands of operator '+' are HOLLERITH/INTEGER"},
+    {"IF (X .GT. 1) PRINT *, 2HAB * 3",
+     "operands of operator '*' are HOLLERITH/INTEGER"},
+  };
+  for (const Case& c : cases)
+    EXPECT_EQ(error_of(source({c.stmt, "END"})),
+              std::string("line 1: ") + c.error) << c.stmt;
+  EXPECT_EQ(error_of(source({"PARAMETER (I = (2HAB))", "J = I + 1",
+                             "CALL S((2HAB), 3HA+B)", "X = 4H-*+/",
+                             "PRINT *, 2HAB", "END"})), "");
 }
 
 // gfortran -std=legacy: "Cannot convert LOGICAL(4) to REAL(4)"; INTEGER and

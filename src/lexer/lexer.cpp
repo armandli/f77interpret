@@ -1606,11 +1606,11 @@ s::vector<Token> Lexer::tokenize(
     bool empty_initial = cont and not started and stray_comment(line);
     if (empty_initial) cont = false;
     // gfortran also rejects code in column 7 of the first continuation
-    // line after it whose column 7 is not a '!'
+    // line after it whose column 7 is not a '!'; a TAB there is code
     s::size_t code_start = tab != s::string_view::npos
         ? tab + (cont ? 2 : 1) : byteOffsetOfCol(line, src_col, cp);
     bool col7 = code_start < line.size() and line[code_start] != ' ' and
-                line[code_start] != '\t' and line[code_start] != '!';
+                line[code_start] != '!';
     if (cont and (not started or (after_stray and col7)))
       throw syntax_error(line_msg(lno, "continuation line without a "
                                        "statement to continue"));

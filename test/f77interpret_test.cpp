@@ -1769,6 +1769,16 @@ TEST_F(LexerTest, ContinuationLineWithoutStatementThrows) {
               "line 2: continuation line without a statement to continue");
     EXPECT_EQ(values("     ! c\n     +! x\n" + fmtLine("X = 1")),
               "|X = 1 |");
+    // a TAB in column 7 is code there, also with nothing after it
+    EXPECT_EQ(lex_error(first, "     !\n     +\tX=1\n"),
+              "line 2: continuation line without a statement to continue");
+    EXPECT_EQ(lex_error(first, "     !\n     +\t\n"),
+              "line 2: continuation line without a statement to continue");
+    EXPECT_EQ(lex_error(first, "     !\n\t1\tX=1\n"),
+              "line 2: continuation line without a statement to continue");
+    EXPECT_EQ(values("     !\n     + \tX=1\n"), "X = 1 |");
+    EXPECT_EQ(values("     !\n     + \n     +\tX=1\n"), "X = 1 |");
+    EXPECT_EQ(values("     0\n     +\tX=1\n"), "X = 1 |");
     // the rule holds across continuation lines whose column 7 is a '!'
     EXPECT_EQ(lex_error(first, "     ! c\n     +! x\n     +X=2\n"),
               "line 3: continuation line without a statement to continue");

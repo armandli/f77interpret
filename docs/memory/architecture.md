@@ -572,6 +572,8 @@ classDiagram
             +bool used
             +bool exec_used
             +bool called
+            +bool func_ref
+            +bool sub_ref
         }
         class SymbolTable {
             -unordered_map~string, Symbol, KeyHash, equal_to~ mSymbols
@@ -599,6 +601,7 @@ classDiagram
             +bool stmt_func
             +bool param
             +bool procedure
+            +bool subroutine
             +bool may_be_intrinsic
         }
         class ConstEnv {
@@ -617,7 +620,7 @@ classDiagram
         class DK {
             <<enumeration>>
             BOUND_VAR ASSUMED_LENGTH SAVED_BLOCK ASSIGNED_GOTO ASSIGNED_FORMAT
-            BLOCK_DATA_COMMON LENGTH_VAR AUTOMATIC
+            BLOCK_DATA_COMMON LENGTH_VAR AUTOMATIC ASSUMED_FUNCTION ENTRY_DUMMY
         }
         class LR {
             <<enumeration>>
@@ -712,6 +715,7 @@ classDiagram
             +CmpStmt* body
             +long long data_steps
             +uint32_t implicit_letters
+            +size_t first_ref
             +int clock
             +UK kind
             +bool executable
@@ -733,6 +737,7 @@ classDiagram
             +real_of_size(size size_t) FunType
             +find_intrinsic(name string_view) optional~reference_wrapper~const IntrinsicInfo~~
             +is_gnu_intrinsic(name string_view) bool
+            +gnu_kind_index(name string_view) uint8_t
             +is_gnu_intrinsic_subroutine(name string_view) bool
             +intrinsic_accepts(info IntrinsicInfo, type FunType) bool
             +intrinsic_domain_text(info IntrinsicInfo) string
@@ -864,6 +869,7 @@ classDiagram
             #note_use(name string_view) void
             #note_arg_use(name string_view) void
             #note_call(name Token) void
+            #check_call(name Token) void
             #add_global_ref(name Token, type FunType, call bool) void
             #check_global_refs(root TransUnit) void
             #add_global_name(name string_view, at Token, kind const char*) void
@@ -984,6 +990,8 @@ classDiagram
             #logical_operands(op_tok Token, op BOP, left Expr, right Expr) FunType
             #parse_relational() Expr
             #check_comparison(op_tok Token, op BOP, left Expr, right Expr) void
+            #check_hollerith(op_tok Token, left Expr, right Expr) void
+            #check_hollerith(sign Token, operand Expr) void
             #parse_concat() Expr
             #parse_additive() Expr
             #parse_signed_term() Expr
@@ -994,8 +1002,9 @@ classDiagram
             #parse_literal() Expr
             #parse_name_ref() Expr
             #parse_array_element(name string_view, type FunType) Expr
-            #parse_substring(target Expr) Expr
-            #parse_arg_list(alt_returns bool, boz size_t) vector~Expr~
+            #parse_substring(target Expr, equivalence bool) Expr
+            #check_substring(sub Substring, whole FunType, at Token, equivalence bool) void
+            #parse_arg_list(name Token, alt_returns bool, boz size_t, kind size_t) vector~Expr~
             #check_stmt_func_args(name Token, args vector~Expr~) void
             #call_type(name Token, info NameInfo, intrinsic optional~reference_wrapper~const IntrinsicInfo~~, args vector~Expr~) FunType
             #check_intrinsic_args(name Token, in IntrinsicInfo, args vector~Expr~, typed size_t) void

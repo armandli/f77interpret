@@ -503,7 +503,9 @@ void Parser::declare_interface(const Interface& node, const Token& at) {
                                        : static_cast<const Sub*>(unit)->name;
     generic_is_body = generic_is_body or same_name(name, node.name);
     Symbol& sym = declare(name);
+    sym.sub_ref = f == nullptr;
     if (f == nullptr) continue;
+    sym.func_ref = true;
     sym.type = f->return_type;
     sym.typed = true;
     if (generic and not same_type(*generic, f->return_type)) agree = false;
@@ -511,6 +513,8 @@ void Parser::declare_interface(const Interface& node, const Token& at) {
   }
   if (node.name.empty() or generic_is_body) return;
   Symbol& sym = declare(node.name);
+  sym.func_ref = generic.has_value();
+  sym.sub_ref = not generic and not node.bodies.empty();
   if (generic and agree) {
     sym.type = *generic;
     sym.typed = true;
@@ -742,7 +746,7 @@ Expr Parser::parse_designator(bool data) {
       error(name_tok, quoted(name) + " is not an array");
     target = parse_array_element(name, info.type);
   }
-  if (at(TT::LPAREN)) target = parse_substring(s::move(target));
+  if (at(TT::LPAREN)) target = parse_substring(s::move(target), not data);
   if (data) {
     mSymbols->declare(name).initialized = true;
     if (mUnit.kind == UK::BLOCK_DATA)
@@ -1054,6 +1058,25 @@ s::unique_ptr<ASTNode> Parser::parse_data_constant() {
     if (sign and at(TT::BOZ_LITERAL))
       error(t, "sign before a BOZ constant in a DATA value list");
     value = parse_literal();
+    // 'ABC'(1:2), Fortran 90 (gfortran -std=legacy accepts it), typed with
+    // the length its constant bounds give
+    if (t.type == TT::CHR_LITERAL and at(TT::LPAREN) and
+        group_has_colon(mPos)) {
+      long long whole = static_cast<long long>(value.type.size);
+      value = parse_substring(s::move(value));
+      auto* sub = static_cast<Substring*>(value.node.get());
+      for (const ASTNode* bound : {sub->first, sub->last})
+        if (const ASTNode* bad = non_constant(bound))
+          error(t, "substring in a DATA value list: " +
+                non_constant_reason(bad));
+      s::optional<long long> from = sub->first ? const_int(sub->first, t) : 1;
+      s::optional<long long> to = sub->last ? const_int(sub->last, t) : whole;
+      if (from and to) {
+        value.type = FunType(TY::CHARACTER, static_cast<s::size_t>(
+                                                s::max(0LL, *to - *from + 1)));
+        sub->rtype = value.type;
+      }
+    }
   }
   if (not sign) return s::move(value.node);
   FunType type = sign_type(value.type);

@@ -631,4 +631,129 @@ TEST_F(ParserOrderTest, ProcedureReferencesMatchTheirUnits) {
   });
 }
 
+// A name is a function, a subroutine or a variable in a unit. gfortran:
+// "'f' at (1) has a type, which is not consistent with the CALL at (2)",
+// "Unexpected use of subroutine name 'f' at (1)", "VARIABLE attribute of
+// 'g' conflicts with PROCEDURE attribute at (1)".
+TEST_F(ParserOrderTest, CallAndFunctionReference) {
+  expect_errors({
+    {{"X = F(1.0)", "CALL F(Y)"},
+     "line 2: 'F' is a function, not a subroutine"},
+    {{"CALL F(Y)", "X = F(1.0)"},
+     "line 2: 'F' is a subroutine and cannot be used in an expression"},
+    {{"EXTERNAL F", "X = F(1.0)", "CALL F(Y)"},
+     "line 3: 'F' is a function, not a subroutine"},
+    {{"SUBROUTINE S(F)", "EXTERNAL F", "CALL F(Y)", "X = F(1.0)"},
+     "line 4: 'F' is a subroutine and cannot be used in an expression"},
+    {{"SUBROUTINE S(F)", "X = F(1.0)", "CALL T(F)", "CALL F(Y)"},
+     "line 4: 'F' is a function, not a subroutine"},
+    {{"CALL F(F(1.0))"},
+     "line 1: 'F' is a subroutine and cannot be used in an expression"},
+    {{"H(X) = F(X)", "CALL F(1.0)"},
+     "line 2: 'F' is a function, not a subroutine"},
+    {{"F(X) = X", "CALL F(1.0)"},
+     "line 2: 'F' is a function, not a subroutine"},
+    // intrinsics too; a CALL alone calls a user's subroutine
+    {{"X = SECOND()", "CALL SECOND(Y)"},
+     "line 2: 'SECOND' is a function, not a subroutine"},
+    {{"CALL SECOND(Y)", "X = SECOND()"},
+     "line 2: 'SECOND' is a subroutine and cannot be used in an expression"},
+    {{"X = SIN(1.0)", "CALL SIN(Y)"},
+     "line 2: 'SIN' is a function, not a subroutine"},
+    {{"INTRINSIC SIN", "CALL SIN(Y)"},
+     "line 2: 'SIN' is a function, not a subroutine"},
+    {{"CALL SIN(Y)", "CALL ABS"}, ""},
+    // a typed name is a function
+    {{"REAL F", "CALL F(Y)"},
+     "line 2: 'F' has a type, so it is a function, not a subroutine"},
+    {{"SUBROUTINE S(F)", "INTEGER F", "CALL F(Y)"},
+     "line 3: 'F' has a type, so it is a function, not a subroutine"},
+    {{"IMPLICIT INTEGER (F)", "CALL F(Y)"}, ""},
+    // variables
+    {{"X = G", "CALL G"}, "line 2: 'G' is a variable, not a subroutine"},
+    {{"G = 1", "CALL G"}, "line 2: 'G' is a variable, not a subroutine"},
+    {{"DIMENSION G(3)", "CALL G"},
+     "line 2: 'G' is a variable, not a subroutine"},
+    {{"COMMON /B/ G", "CALL G"},
+     "line 2: 'G' is a variable, not a subroutine"},
+    {{"SAVE G", "CALL G"}, "line 2: 'G' is a variable, not a subroutine"},
+    {{"DATA G /1.0/", "CALL G"},
+     "line 2: 'G' is a variable, not a subroutine"},
+    {{"PARAMETER (G = 1.0)", "CALL G"},
+     "line 2: 'G' is a PARAMETER, not a subroutine"},
+    {{"CALL F", "F = 1"}, "line 2: 'F' is a procedure, not a variable"},
+    {{"CALL F", "READ (5, *) F"},
+     "line 2: 'F' is a subroutine and cannot be used in an expression"},
+    {{"CALL F", "DO 1 F = 1, 2", "    1 CONTINUE"},
+     "line 2: 'F' is not a variable"},
+    {{"CALL L", "IF (L) 1, 1, 1", "    1 CONTINUE"},
+     "line 2: 'L' is a subroutine and cannot be used in an expression"},
+    {{"X = F(1.0)", "Y = F"},
+     "line 2: procedure 'F' requires an argument list"},
+    {{"X = SIN(1.0)", "SIN = 2"},
+     "line 2: 'SIN' is a procedure, not a variable"},
+    // either may be passed as an argument
+    {{"EXTERNAL F", "CALL T(F)", "CALL F(Y)", "CALL G", "CALL T(G)",
+      "CALL T(H)", "X = H(1.0)", "CALL T(H)", "CALL F(F)"}, ""},
+    // a statement function may be defined after a reference to its name
+    {{"H(X) = F(X)", "F(X) = X", "Y = H(1.0) + F(2.0)"}, ""},
+    {{"H(X) = SIN(X)", "DIMENSION SIN(3)", "SIN(1) = 1", "X = SIN(1)"}, ""},
+    {{"INTERFACE", "SUBROUTINE F(X)", "END SUBROUTINE", "END INTERFACE",
+      "CALL F(1.0)", "CALL T(F)"}, ""},
+    {{"INTERFACE", "SUBROUTINE F(X)", "END SUBROUTINE", "END INTERFACE",
+      "X = F(1.0)"},
+     "line 5: 'F' is a subroutine and cannot be used in an expression"},
+    // the names of other units are their own
+    {{"SUBROUTINE S(F)", "X = F(1.0)", "END", "SUBROUTINE T(F)",
+      "CALL F"}, ""},
+  });
+}
+
+// An ENTRY may introduce a dummy procedure, EXTERNAL, called or referenced
+// before it (gfortran -std=legacy accepts), but not one passed as a typed
+// name.
+TEST_F(ParserOrderTest, EntryDummyProcedures) {
+  expect_errors({
+    {{"SUBROUTINE S(A)", "EXTERNAL B", "RETURN", "ENTRY E(B)", "CALL B",
+      "RETURN", "ENTRY F(B)"}, ""},
+    {{"SUBROUTINE S(B)", "EXTERNAL B", "RETURN", "ENTRY E(B)", "CALL B"},
+     ""},
+    {{"SUBROUTINE S(A)", "REAL B", "EXTERNAL B", "X = B(1.0)", "RETURN",
+      "ENTRY E(B)", "X = B(2.0)"}, ""},
+    {{"SUBROUTINE S(A)", "EXTERNAL B", "CALL T(B)", "RETURN", "ENTRY E(B)"},
+     ""},
+    {{"SUBROUTINE S(A)", "CALL T(B)", "RETURN", "ENTRY E(B)", "CALL B"}, ""},
+    {{"FUNCTION F(A)", "EXTERNAL B", "F = B(2.0)", "RETURN", "ENTRY E(B)",
+      "E = B(1.0)"}, ""},
+    {{"SUBROUTINE S(A)", "CHARACTER*(*) B", "EXTERNAL B", "PRINT *, B(1)",
+      "RETURN", "ENTRY E(B)"}, ""},
+    {{"SUBROUTINE S(A)", "INTERFACE", "SUBROUTINE B(X)", "END SUBROUTINE",
+      "END INTERFACE", "CALL T(B)", "RETURN", "ENTRY E(B)", "CALL B(1.0)"},
+     ""},
+    // the dummy is no global name, also in references before the ENTRY
+    {{"SUBROUTINE S(A)", "EXTERNAL B", "CALL B(1)", "RETURN", "ENTRY E(B)",
+      "END", "FUNCTION B(X)", "B = 1"}, ""},
+    {{"SUBROUTINE S(A)", "CALL B(1)", "RETURN", "ENTRY E(B)", "END",
+      "BLOCK DATA", "COMMON /B/ X"}, ""},
+    {{"SUBROUTINE S(A)", "CALL C(1)", "RETURN", "ENTRY E(B)", "END",
+      "FUNCTION C(X)", "C = 1"},
+     "line 2: 'C' is a FUNCTION of this file, not a subroutine"},
+    {{"SUBROUTINE S(A)", "INTRINSIC SIN", "RETURN", "ENTRY E(SIN)"},
+     "line 4: 'SIN' cannot be a dummy argument of ENTRY 'E'"},
+    {{"SUBROUTINE S(A)", "RETURN", "ENTRY E(B)", "RETURN", "ENTRY F(E)"},
+     "line 5: 'E' cannot be a dummy argument of ENTRY 'F'"},
+    {{"SUBROUTINE S(A)", "REAL B", "EXTERNAL B", "CALL T(B)", "RETURN",
+      "ENTRY E(B)"}, "line 6: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"SUBROUTINE S(A)", "EXTERNAL B", "X = B(1.0)", "CALL T(B)", "RETURN",
+      "ENTRY E(B)"}, "line 6: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"SUBROUTINE S(A)", "CALL T(B)", "RETURN", "ENTRY E(B)", "X = B(1.0)"},
+     "line 4: variable 'B' is used before the ENTRY statement in which it "
+     "is a dummy argument"},
+    {{"SUBROUTINE S(A)", "X = B", "RETURN", "ENTRY E(B)", "CALL B"},
+     "line 5: 'B' is a variable, not a subroutine"},
+  });
+}
+
 } // namespace f77i

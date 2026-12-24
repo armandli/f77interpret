@@ -237,6 +237,23 @@ TEST(ReplTest, StorageRecheckedAfterLaterTypeOrDimension) {
             "of COMMON /B/\n");
 }
 
+// The session is one program unit: a name is a function or a subroutine in
+// all its blocks; a failed block leaves no mark.
+TEST(ReplTest, CallAndFunctionReferenceAcrossBlocks) {
+  ReplRun r = run("X = F(1.0)\n\nCALL F(Y)\n\nCALL G\nX = +\n\n"
+                  "X = G(1.0)\n\nCALL H\n\nX = H(1.0)\n");
+  EXPECT_EQ(r.err, "error: line 3: 'F' is a function, not a subroutine\n"
+                   "error: line 6: unexpected end of statement\n"
+                   "error: line 12: 'H' is a subroutine and cannot be used "
+                   "in an expression\n");
+  // substring bounds of an EQUIVALENCE are checked at the end of its block
+  // and again when a later block changes the length
+  r = run("IMPLICIT CHARACTER*10 (C)\nEQUIVALENCE (C(1:4), D)\n\n"
+          "CHARACTER*2 C\n\nCHARACTER*8 C\n");
+  EXPECT_EQ(r.err, "error: line 2: substring end index 4 exceeds the length "
+                   "2 of the string\n");
+}
+
 // A continuation line is typed as in a file: columns 1-5 blank, column 6
 // neither blank nor zero (ADR-037); it may not start a block.
 TEST(ReplTest, ContinuationLines) {

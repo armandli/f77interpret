@@ -1,4 +1,3 @@
-#include <chrono>
 #include <initializer_list>
 #include <sstream>
 #include <stdexcept>
@@ -66,6 +65,13 @@ std::string items(const IoStmt& node) {
   return out;
 }
 
+// text n times
+std::string times(const std::string& text, int n) {
+  std::string out;
+  for (int i = 0; i < n; ++i) out += text;
+  return out;
+}
+
 } // namespace
 
 struct ParserIoTest : ParserTest {
@@ -118,14 +124,6 @@ protected:
     std::ostringstream out;
     ASTPrinter().print(out, mTree.get());
     return out.str();
-  }
-
-  double parse_seconds(const std::string& text) {
-    auto start = std::chrono::steady_clock::now();
-    mTree = parse(text);
-    std::chrono::duration<double> elapsed =
-        std::chrono::steady_clock::now() - start;
-    return elapsed.count();
   }
 };
 
@@ -974,70 +972,60 @@ TEST_F(ParserIoTest, WriteOfFunctionResults) {
 // ============================================================
 
 TEST_F(ParserIoTest, PathologicalIoParsesFast) {
-  // a 10001-descriptor FORMAT over 1000 continuation lines
-  std::string wide = "  100 FORMAT (I5\n";
-  for (int i = 0; i < 1000; ++i)
-    wide += "     +,I5,I5,I5,I5,I5,I5,I5,I5,I5,I5\n";
-  wide += "     +)\n      END\n";
-  // groups nested 1000 deep
-  std::string deep = "  100 FORMAT (\n";
-  for (int i = 0; i < 50; ++i)
-    deep += "     +2(2(2(2(2(2(2(2(2(2(2(2(2(2(2(2(2(2(2(2(\n";
-  deep += "     +I5\n";
-  for (int i = 0; i < 50; ++i)
-    deep += "     +))))))))))))))))))))\n";
-  deep += "     +)\n      END\n";
-  // 10001-item input and output lists
-  std::string list = "      READ (5, *) X\n";
-  for (int i = 0; i < 1000; ++i)
-    list += "     +,X,X,X,X,X,X,X,X,X,X\n";
-  list += "      WRITE (6, *) X\n";
-  for (int i = 0; i < 1000; ++i)
-    list += "     +,X,X,X,X,X,X,X,X,X,X\n";
-  list += "      END\n";
-  // implied DOs nested 240 deep (Parser::MAX_NESTING is 256), read and
-  // written
-  std::string nest;
-  for (int i = 0; i < 12; ++i)
-    nest += "     +((((((((((((((((((((\n";
-  nest += "     +A(I)\n";
-  for (int i = 0; i < 240; ++i)
-    nest += "     +,I=1,2)\n";
-  std::string ido = "      DIMENSION A(2)\n      WRITE (6, *)\n" + nest +
-                    "      READ (5, *)\n" + nest + "      END\n";
-  // PARAMETERs that double per level, used as a format and a STATUS=
-  std::string param = "      CHARACTER*(*) P0, Q0\n"
-                      "      PARAMETER (P0 = '(I5)', Q0 = '')\n";
-  for (int i = 1; i <= 40; ++i) {
-    std::string p = std::to_string(i);
-    std::string q = std::to_string(i - 1);
-    param += "      CHARACTER*(*) P" + p + ", Q" + p + "\n"
-             "      PARAMETER (P" + p + " = P" + q + " // P" + q + ")\n"
-             "      PARAMETER (Q" + p + " = Q" + q + " // Q" + q + ")\n";
-  }
-  param += "      PRINT P40, 1\n      OPEN (1, FILE=Q40)\n";
-  // each CHARACTER PARAMETER is folded once, however often it is used
-  std::string uses = param;
-  for (int i = 0; i < 2000; ++i)
-    uses += i % 10 == 0 ? "      WRITE (6, '(' // P10 // 'I5)') X\n"
-                        : "      PRINT P14, X\n";
-  param += "      END\n";
-  uses += "      OPEN (1, FILE='x', STATUS=Q40)\n      END\n";
-  EXPECT_LT(parse_seconds(wide), 1.0);
+  // a FORMAT of 10 n + 1 descriptors over n continuation lines
+  expect_linear_parse([](int n) {
+    return "  100 FORMAT (I5\n" +
+           times("     +,I5,I5,I5,I5,I5,I5,I5,I5,I5,I5\n", n) +
+           "     +)\n      END\n";
+  }, 250);
   EXPECT_EQ(as<Format>(body(*mTree).stmts.at(0))->items.size(), 10001u);
-  EXPECT_LT(parse_seconds(deep), 1.0);
-  EXPECT_EQ(as<Format>(body(*mTree).stmts.at(0))->items.size(), 1001u);
-  EXPECT_LT(parse_seconds(list), 1.0);
+  // groups nested 20 n deep
+  expect_linear_parse([](int n) {
+    return "  100 FORMAT (\n" +
+           times("     +" + times("2(", 20) + "\n", n) + "     +I5\n" +
+           times("     +" + times(")", 20) + "\n", n) +
+           "     +)\n      END\n";
+  }, 50);
+  EXPECT_EQ(as<Format>(body(*mTree).stmts.at(0))->items.size(), 4001u);
+  // input and output lists of 10 n + 1 items
+  expect_linear_parse([](int n) {
+    std::string items = times("     +,X,X,X,X,X,X,X,X,X,X\n", n);
+    return "      READ (5, *) X\n" + items + "      WRITE (6, *) X\n" +
+           items + "      END\n";
+  }, 250);
   EXPECT_EQ(as<Read>(body(*mTree).stmts.at(0))->items.size(), 10001u);
-  EXPECT_LT(parse_seconds(ido), 1.0);
-  EXPECT_LT(parse_seconds(param), 1.0);
-  auto start = std::chrono::steady_clock::now();
+  // implied DOs nested 20 n deep (Parser::MAX_NESTING is 256), read and
+  // written
+  expect_linear_parse([](int n) {
+    std::string nest = times("     +" + times("(", 20) + "\n", n) +
+                       "     +A(I)\n" + times("     +,I=1,2)\n", 20 * n);
+    return "      DIMENSION A(2)\n      WRITE (6, *)\n" + nest +
+           "      READ (5, *)\n" + nest + "      END\n";
+  }, 3);
+  // n PARAMETERs that double per level, used as a format and a STATUS=, in
+  // 50 n statements: each is folded once, however often it is used
+  auto params = [](int n) {
+    std::string text = "      CHARACTER*(*) P0, Q0\n"
+                       "      PARAMETER (P0 = '(I5)', Q0 = '')\n";
+    for (int i = 1; i <= n; ++i) {
+      std::string p = std::to_string(i);
+      std::string q = std::to_string(i - 1);
+      text += "      CHARACTER*(*) P" + p + ", Q" + p + "\n"
+              "      PARAMETER (P" + p + " = P" + q + " // P" + q + ")\n"
+              "      PARAMETER (Q" + p + " = Q" + q + " // Q" + q + ")\n";
+    }
+    std::string last = std::to_string(n);
+    text += "      PRINT P" + last + ", 1\n      OPEN (1, FILE=Q" + last +
+            ")\n";
+    return text + times("      WRITE (6, '(' // P10 // 'I5)') X\n" +
+                        times("      PRINT P10, X\n", 9), 5 * n);
+  };
+  expect_linear_parse([&](int n) { return params(n) + "      END\n"; }, 10);
   // the empty chain folds to '', which is not a STATUS value
-  EXPECT_EQ(error_of(uses), "line 2125: STATUS= value '' in OPEN is not one "
-            "of OLD, NEW, SCRATCH, REPLACE, UNKNOWN");
-  std::chrono::duration<double> elapsed =
-      std::chrono::steady_clock::now() - start;
-  EXPECT_LT(elapsed.count(), 2.0);
+  EXPECT_EQ(error_of(params(40) + "      OPEN (1, FILE='x', STATUS=Q40)\n"
+                     "      END\n"),
+            "line 2125: STATUS= value '' in OPEN is not one of OLD, NEW, "
+            "SCRATCH, REPLACE, UNKNOWN");
 }
 
 TEST_F(ParserIoTest, DebugPrinterShowsIoNodes) {

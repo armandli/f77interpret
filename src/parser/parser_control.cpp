@@ -1,5 +1,6 @@
 #include <parser.h>
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <string>
@@ -444,15 +445,12 @@ s::unique_ptr<ASTNode> Parser::parse_entry() {
     if (p == "*") continue;
     Symbol& dummy = mSymbols->declare(p);
     if (mUnit.entry_names.contains(SymbolTable::key(p)) or dummy.is_param() or
-        dummy.in_common or dummy.external or dummy.intrinsic or
+        dummy.in_common or dummy.intrinsic or
         dummy.stmt_func or dummy.saved or dummy.initialized)
       error(name_tok, quoted(p) + " cannot be a dummy argument of ENTRY " +
             quoted(name));
-    // gfortran: "Variable 'b' is used at (1) before the ENTRY statement in
-    // which it is a parameter"
     if (dummy.exec_used and not dummy.dummy)
-      error(name_tok, "variable " + quoted(p) + " is used before the ENTRY "
-            "statement in which it is a dummy argument");
+      mUnit.deferred.push_back(Deferred{&name_tok, p, DK::ENTRY_DUMMY});
     dummy.dummy = true;
   }
   add_global_name(name, name_tok,
@@ -464,8 +462,21 @@ s::unique_ptr<ASTNode> Parser::parse_entry() {
 
 // At END: an entry name is not also a dummy, PARAMETER, array, COMMON or
 // DATA variable, statement function or saved; FUNCTION entries get their
-// result types, which must be compatible with the function's.
+// result types, which must be compatible with the function's. References
+// to a dummy procedure before the ENTRY that introduces it name no global
+// procedure.
 void Parser::finish_entries() {
+  if (not mUnit.entries.empty())
+    mGlobalRefs.erase(
+        s::remove_if(
+            mGlobalRefs.begin() +
+                static_cast<s::ptrdiff_t>(mUnit.first_ref),
+            mGlobalRefs.end(),
+            [&](const GlobalRef& ref) {
+              auto sym = mSymbols->find(ref.at->value);
+              return sym and sym->get().dummy;
+            }),
+        mGlobalRefs.end());
   FunType result = mUnit.kind == UK::FUNCTION
       ? mSymbols->type_of(mUnit.function) : FunType(TY::VOID);
   for (const PendingEntry& e : mUnit.entries) {
@@ -499,17 +510,15 @@ s::unique_ptr<ASTNode> Parser::parse_call() {
   ++mPos;
   const Token& name_tok = peek();
   s::string_view name = expect_name("subroutine name");
+  check_call(name_tok);
   note_call(name_tok);
-  // gfortran: "has a type, which is not consistent with the CALL"
-  auto sym = mSymbols->find(name);
-  if (sym and sym->get().external and sym->get().typed)
-    error(name_tok, quoted(name) + " has a type, so it is a function, not "
-          "a subroutine");
+  Symbol& sym = mSymbols->declare(name);
+  sym.sub_ref = true;
   add_global_ref(name_tok, FunType(TY::VOID), true,
-                 not (sym and sym->get().external) and
+                 not sym.external and
                  is_gnu_intrinsic_subroutine(name));
   s::vector<Expr> args;
-  if (at(TT::LPAREN)) args = parse_arg_list(true);
+  if (at(TT::LPAREN)) args = parse_arg_list(name_tok, true);
   return s::make_unique<Call>(
       name, release_all(s::move(args)), FunType(TY::VOID), mLabel);
 }
