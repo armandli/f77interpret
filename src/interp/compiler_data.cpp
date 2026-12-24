@@ -20,10 +20,13 @@ namespace {
 // Equal values of up to so many bytes stay within a run of different ones.
 constexpr s::size_t DENSE_BYTES = 64;
 
-// Limits for all DATA of a program: items of implied DOs, and records of
-// initial values. They stop input that would take minutes or gigabytes.
+// Limits for all DATA of a program: steps of implied DOs, records of initial
+// values and their bytes. They stop input that would take minutes or
+// gigabytes. A trip takes a step for each of its items and one for its end:
+// (A(I), I = 1, N) are 2 * N.
 constexpr s::uint64_t MAX_DATA_STEPS = 200'000'000;
 constexpr s::uint64_t MAX_DATA_RECORDS = 4'000'000;
+constexpr s::uint64_t MAX_DATA_BYTES = 268'435'456;
 
 template <typename T>
 void append_as(s::string& out, T value) {
@@ -388,7 +391,7 @@ void Compiler::add_index(const ASTNode* node, s::int64_t missing) {
   mData.ends.push_back(mData.ops.size());
 }
 
-Compiler::IndexOp Compiler::index_leaf(const ASTNode* node) const {
+Compiler::IndexOp Compiler::index_leaf(const ASTNode* node) {
   s::optional<Int128> value;
   if (auto* lit = dynamic_cast<const Lit*>(node)) {
     value = integer_constant(lit->value);
@@ -398,8 +401,12 @@ Compiler::IndexOp Compiler::index_leaf(const ASTNode* node) const {
         return IndexOp{static_cast<s::int64_t>(i), IK::LOOP};
     value = param_value(var->name).value.integer;
   } else if (auto* call = dynamic_cast<const Call*>(node)) {
-    unsupported("a reference to the function " + quoted(call->name) +
-                " in a DATA list");
+    Operand operand = compile_expr(call);
+    drop(operand);
+    if (operand.kind != OK::CONSTANT or operand.type.type != TY::INTEGER)
+      unsupported("a reference to the function " + quoted(call->name) +
+                  " in a DATA list");
+    value = operand.value.integer;
   } else {
     unsupported("this kind of expression in a DATA list");
   }
@@ -676,15 +683,21 @@ void Compiler::blank_element(
       return;
     }
   }
-  count_record();
+  count_record(0);
   area.edges.push_back(Edge{begin, 1, EG::PARTIAL});
   area.edges.push_back(Edge{end, -1, EG::PARTIAL});
 }
 
-void Compiler::count_record() {
-  if (++mRecords > MAX_DATA_RECORDS)
+// Counts a new record of size bytes, or, with none, a longer one.
+void Compiler::count_record(s::uint64_t size, s::uint64_t records) {
+  mRecords += records;
+  if (mRecords > MAX_DATA_RECORDS)
     error("the values in DATA are too scattered: more than " +
           s::to_string(MAX_DATA_RECORDS) + " pieces");
+  mDataBytes += size;
+  if (mDataBytes > MAX_DATA_BYTES)
+    error("the different values in DATA take more than " +
+          s::to_string(MAX_DATA_BYTES) + " bytes");
 }
 
 // Adds count copies of the value in use, one after the other from offset on.
@@ -740,6 +753,7 @@ void Compiler::add_values(
       last->bytes = repeated_text(last->bytes, last->count);
       last->repeated = s::exchange(last->count, 1);
     }
+    count_record(count * element, 0);
     bool same = last->bytes.ends_with(bytes);
     last->bytes += repeated_text(bytes, count);
     last->repeated = static_cast<s::uint32_t>(
@@ -755,7 +769,7 @@ void Compiler::add_values(
     redundant = zero and fresh;
     if (redundant) written.end = offset;
   }
-  count_record();
+  count_record(redundant ? 0 : element);
   written.last = mRuns.size();
   mRuns.push_back(Run{bytes, static_cast<s::uint32_t>(offset),
                       static_cast<s::uint32_t>(count),

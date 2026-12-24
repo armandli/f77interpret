@@ -7,6 +7,7 @@
 #include <new>
 #include <utility>
 
+#include <arith.h>
 #include <parser_util.h>
 #include <typing.h>
 
@@ -317,6 +318,29 @@ void VM::bind(
     s::uint64_t part = array.rank == 1 ? 0 : d.stride - 1;
     d.extent = s::min(d.extent, (array.extent + part) / d.stride);
   }
+}
+
+// ip is at BOUND's second operand.
+s::int64_t VM::array_bound(
+    const s::uint32_t* ip,
+    s::uint32_t index,
+    s::int64_t dim) const
+{
+  const ArrayDesc& desc = mChunk.arrays[index];
+  const Array& array = mArrays[index];
+  if (dim == 0) return static_cast<s::int64_t>(array.count);
+  if (dim < 1 or dim > array.rank)
+    fail(ip, "the array " + quoted(desc.name) + " has no dimension " +
+         s::to_string(dim));
+  const ArrayDim& d = array.dims[dim - 1];
+  if (desc.open and dim == array.rank and *ip != BOUND_LOWER)
+    fail(ip, "the last dimension of the assumed-size array " +
+         quoted(desc.name) + " has no upper bound");
+  // an empty dimension has bounds 1 and 0
+  if (d.upper < d.lower) return *ip == BOUND_LOWER ? 1 : 0;
+  if (*ip == BOUND_LOWER) return d.lower;
+  return *ip == BOUND_UPPER ? d.upper
+                            : wrap_add(wrap_sub(d.upper, d.lower), 1);
 }
 
 Ref VM::substring_ref(

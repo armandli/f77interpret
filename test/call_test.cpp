@@ -83,8 +83,6 @@ TEST(Call, CompileErrors) {
        "line 1: a reference to the ENTRY 'E' is not supported yet"},
       {{"CALL S(*10)", "   10 END", "SUBROUTINE S(*)", "RETURN 1", "END"},
        "line 1: the alternate return dummy '*' of 'S' is not supported yet"},
-      {{"INTRINSIC COS", "CALL S(COS)", "END", "SUBROUTINE S(F)", "END"},
-       "line 2: the intrinsic 'COS' as an argument is not supported yet"},
       {{"F(X) = G(X)", "G(X) = F(X)", "Y = F(1.0)", "END"},
        "line 1: the statement function 'F' refers to itself"},
       {{"CALL S", "END", "SUBROUTINE S", "READ *, I", "END"},

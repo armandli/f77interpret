@@ -55,14 +55,6 @@ void put_complex(Slot* at, Complex<double> value) {
   at[1] = to_slot(value.im);
 }
 
-// An ordered comparison of a NaN signals, as the one gfortran compiles does
-// (the note STOP prints); == and != do not.
-template <typename Real>
-bool ordered(Real a, Real b, bool result) {
-  if (not result and (s::isnan(a) or s::isnan(b))) s::feraiseexcept(FE_INVALID);
-  return result;
-}
-
 // 0, 1 or 2 for a negative, zero or positive value; a NaN is positive
 // (gfortran).
 template <typename Real>
@@ -83,6 +75,9 @@ template <typename Number>
 bool no_iterations(Number first, Number last, Number step) {
   return step > 0 ? last < first : last > first;
 }
+
+// what the shell gives a program that SIGABRT ends
+constexpr int ABORT_STATUS = 134;
 
 constexpr s::string_view RESUME_HELP =
     "To resume execution, type go.  Other input will terminate the job.\n";
@@ -187,6 +182,15 @@ void VM::output_array(const s::uint32_t* ip, s::uint32_t index) {
   }
 }
 
+// The address and the number of elements of a whole array.
+void VM::put_array(const s::uint32_t* ip, s::uint32_t index, Slot* at) const {
+  const Array& array = mArrays[index];
+  if (array.size != 0 and array.count > array.extent / array.size)
+    bad_element(ip, index);
+  at[0] = array.address;
+  at[1] = array.count;
+}
+
 // STOP: the output, then on the error stream a note on the floating-point
 // exceptions so far and the message.
 int VM::stop(s::string_view code, int status, bool message) {
@@ -209,6 +213,14 @@ int VM::stop(s::string_view code, int status, bool message) {
   mErr.flush();
   // the parent process sees the low 8 bits
   return status & 0xFF;
+}
+
+// EXIT and ABORT: the output, then the message on the error stream.
+int VM::end(s::string_view message, int status) {
+  mOutput.abandon();
+  mOutput.flush();
+  mErr << message << s::flush;
+  return status;
 }
 
 // PAUSE: whether the next three characters of input are "go" and a newline,
@@ -569,6 +581,12 @@ int VM::execute() {
     top[-1] = to_slot(wrap_div(slot_int(top[-1]), slot_int(top[0])));
   }
 
+  F77I_NEXT(); on_MOD_I: {
+    --top;
+    if (top[0] == 0) fail(ip, "integer division by zero");
+    top[-1] = to_slot(wrap_mod(slot_int(top[-1]), slot_int(top[0])));
+  }
+
   F77I_NEXT(); on_POW_I: {
     --top;
     if (top[-1] == 0 and slot_int(top[0]) < 0)
@@ -631,6 +649,40 @@ int VM::execute() {
     s::int64_t n = slot_int(*--top);
     put_complex(top - 2, *ip++ != 0 ? pow_small(z, n) : pow_int(z, n));
   }
+
+  F77I_UNARY(ABS_I4, slot_int, wrap_int(a < 0 ? -a : a, 4))
+  F77I_UNARY(ABS_R4, slot_r4, s::fabs(a))
+  F77I_UNARY(ABS_R8, slot_r8, s::fabs(a))
+  F77I_UNARY(SQRT_R4, slot_r4, s::sqrt(a))
+  F77I_UNARY(SQRT_R8, slot_r8, s::sqrt(a))
+  F77I_BINARY(MAX_I, slot_int, s::max(a, b))
+  F77I_BINARY(MIN_I, slot_int, s::min(a, b))
+  F77I_BINARY(MAX_R4, slot_r4, s::fmax(b, a))
+  F77I_BINARY(MIN_R4, slot_r4, s::fmin(b, a))
+  F77I_BINARY(MAX_R8, slot_r8, s::fmax(b, a))
+  F77I_BINARY(MIN_R8, slot_r8, s::fmin(b, a))
+  F77I_BINARY(AND_I, slot_int, a & b)
+  F77I_BINARY(OR_I, slot_int, a | b)
+  F77I_BINARY(XOR_I, slot_int, a ^ b)
+
+  F77I_NEXT(); on_NATIVE: {
+    const Native& native = mNatives[*ip++];
+    mNativeIp = ip;
+    top -= native.pops;
+    native.call(*this, top);
+    top += native.pushes;
+  }
+
+  F77I_NEXT(); on_BOUND: {
+    s::uint32_t index = *ip++;
+    top[-1] = to_slot(array_bound(ip, index, slot_int(top[-1])));
+    ++ip;
+  }
+
+  F77I_NEXT(); on_ARRAY_DATA:
+    put_array(ip, *ip, top);
+    ++ip;
+    top += 2;
 
   F77I_UNARY(I_TO_L, slot_int, a != 0)
   F77I_UNARY(I_TO_R4, slot_int, static_cast<float>(a))
@@ -932,6 +984,16 @@ int VM::execute() {
 
   F77I_NEXT(); on_STOP_S:
     return stop(text_at(top - 2), 0);
+
+  F77I_NEXT(); on_EXIT:
+    return end({}, static_cast<int>(top[-1] & 0xFF));
+
+  F77I_NEXT(); on_ABORT:
+    return end("\nProgram aborted.\n", ABORT_STATUS);
+
+  F77I_NEXT(); on_FLUSH:
+    --top;
+    mOutput.flush_records();
 
   F77I_NEXT(); on_PAUSE:
     if (not resumed({})) return stop({}, 0, false);

@@ -41,6 +41,11 @@ inline s::int64_t wrap_div(s::int64_t a, s::int64_t b) {
   return b == -1 ? wrap_sub(0, a) : a / b;
 }
 
+// b is not 0
+inline s::int64_t wrap_mod(s::int64_t a, s::int64_t b) {
+  return b == -1 ? 0 : a % b;
+}
+
 // a**n; a is not 0 when n is negative
 inline s::int64_t wrap_pow(s::int64_t a, s::int64_t n) {
   if (n < 0) return a == 1 ? 1 : a == -1 ? (n % 2 == 0 ? 1 : -1) : 0;
@@ -61,6 +66,14 @@ Int to_integer(Real v) {
   if (s::isnan(v)) return 0;
   return v < 0 ? s::numeric_limits<Int>::min()
                : s::numeric_limits<Int>::max();
+}
+
+// An ordered comparison of a NaN signals, as the one gfortran compiles does
+// (the note STOP prints); == and != do not.
+template <typename Real>
+bool ordered(Real a, Real b, bool result) {
+  if (not result and (s::isnan(a) or s::isnan(b))) s::feraiseexcept(FE_INVALID);
+  return result;
 }
 
 // X**N as libgcc's __powisf2 and __powidf2 compute it.

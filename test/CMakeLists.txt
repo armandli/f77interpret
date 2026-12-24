@@ -31,7 +31,7 @@ target_compile_definitions(parser_test PRIVATE
 )
 
 add_executable(interp_test call_test.cpp compiler_test.cpp data_test.cpp
-    vm_test.cpp list_output_test.cpp)
+    intrinsic_test.cpp vm_test.cpp list_output_test.cpp)
 target_include_directories(interp_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(interp_test PRIVATE
     GTest::gtest_main

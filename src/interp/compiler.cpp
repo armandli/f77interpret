@@ -134,6 +134,12 @@ bool is_executable(const ASTNode* node) {
          dynamic_cast<const Call*>(node) != nullptr;
 }
 
+// its value depends on the bounds of its argument
+bool is_shape_inquiry(s::string_view name) {
+  return same_name(name, "SIZE") or same_name(name, "LBOUND") or
+         same_name(name, "UBOUND") or same_name(name, "SIZEOF");
+}
+
 // The GO TO of IF (L) GO TO 10, which is one conditional jump; nullptr for
 // another IF.
 const Goto* conditional_goto(const If& node) {
@@ -159,7 +165,8 @@ Chunk Compiler::compile(const TransUnit& file) {
   add_unit(*main);
   // compiling a unit adds those it refers to
   for (s::size_t i = 0; i < mSources.size(); ++i)
-    compile_unit(i);
+    if (mSources[i].node != nullptr) compile_unit(i);
+    else compile_intrinsic_unit(i);
   initialize_others();
   store_areas();
   s::sort(mChunk.labels.begin(), mChunk.labels.end(),
@@ -389,6 +396,7 @@ const Compiler::Cell& Compiler::cell(s::string_view name, FunType type) {
   if (auto it = mUnit.cells.find(name); it != mUnit.cells.end())
     return it->second;
   check_type(type);
+  place_inquired(name);
   return mUnit.cells.emplace(name, new_cell(name, type)).first->second;
 }
 
@@ -452,7 +460,7 @@ ArrayDesc Compiler::array_shape(
     const s::vector<ASTNode*>& dims)
 {
   ArrayDesc desc{SymbolTable::key(name), {}, 1, type, 0, 0, NO_REF, 0, false,
-                 false};
+                 false, false};
   for (const ASTNode* node : dims) {
     auto* bound = static_cast<const Bound*>(node);
     Int128 lower = bound->lower == nullptr ? 1
@@ -494,11 +502,12 @@ ArrayDesc Compiler::ref_array(
     s::uint32_t ref)
 {
   ArrayDesc desc{SymbolTable::key(name), {}, 0, type, 0, 0, ref, 0, false,
-                 false};
+                 false, false};
   for (const ASTNode* node : dims) {
     auto* bound = static_cast<const Bound*>(node);
     ArrayDim dim{1, INT64_MAX, 0, 0};
-    desc.assumed = dynamic_cast<const Star*>(bound->upper) != nullptr;
+    desc.open = dynamic_cast<const Star*>(bound->upper) != nullptr;
+    desc.assumed = desc.open;
     if (not is_constant(bound)) {
       desc.adjustable |= 1U << desc.dims.size();
     } else {
@@ -521,14 +530,74 @@ ArrayDesc Compiler::ref_array(
   return desc;
 }
 
+// Places the arrays whose shape the bounds of the array name, a key, ask for
+// (SIZE(A)), before it: a chain of them would recurse from cell to cell.
+void Compiler::place_inquired(s::string_view name) {
+  auto dims = [this](s::string_view key) {
+    auto sym = mUnit.symbols->find(key);
+    return sym and sym->get().is_array() ? &*sym->get().dims : nullptr;
+  };
+  if (dims(name) == nullptr) return;
+  s::vector<s::string> waiting{s::string(name)};
+  uset<s::string> open;
+  while (not waiting.empty()) {
+    s::string key = waiting.back();
+    if (mUnit.cells.contains(key) or not open.insert(key).second) {
+      waiting.pop_back();
+      if (not waiting.empty()) cell(key, mUnit.symbols->type_of(key));
+      continue;
+    }
+    s::vector<const ASTNode*> nodes;
+    for (const ASTNode* node : *dims(key)) {
+      auto* bound = static_cast<const Bound*>(node);
+      nodes.push_back(bound->lower);
+      nodes.push_back(bound->upper);
+    }
+    while (not nodes.empty()) {
+      const ASTNode* node = nodes.back();
+      nodes.pop_back();
+      s::vector<const ASTNode*> parts = operands(node);
+      nodes.insert(nodes.end(), parts.begin(), parts.end());
+      auto* call = dynamic_cast<const Call*>(node);
+      auto* var = call != nullptr and is_shape_inquiry(call->name)
+          ? dynamic_cast<const Var*>(call->arguments[0]) : nullptr;
+      if (var == nullptr) continue;
+      s::string inquired = SymbolTable::key(var->name);
+      if (dims(inquired) == nullptr or mUnit.cells.contains(inquired))
+        continue;
+      if (open.contains(inquired))
+        error("the declaration of " + quoted(inquired) +
+              " depends on itself");
+      waiting.push_back(s::move(inquired));
+    }
+  }
+}
+
 // Whether a bound has the same value on every entry to the unit: it names no
-// variable. An assumed one counts as constant.
+// variable, but for inquiries that do not depend on its value. An assumed
+// one counts as constant.
 bool Compiler::is_constant(const ASTNode* bound) const {
   auto* b = static_cast<const Bound*>(bound);
   s::vector<const ASTNode*> nodes{b->lower, b->upper};
   while (not nodes.empty()) {
     const ASTNode* node = nodes.back();
     nodes.pop_back();
+    if (auto* call = dynamic_cast<const Call*>(node))
+      if (auto info = intrinsic(call->name); info and info->get().inquiry) {
+        FunType type = node_type(call->arguments[0]);
+        if (type.varlen) return false;
+        nodes.insert(nodes.end(), call->arguments.begin() + 1,
+                     call->arguments.end());
+        if (not is_shape_inquiry(call->name) or
+            not is_array(call->arguments[0]))
+          continue;
+        // placed before by place_inquired
+        auto* var = static_cast<const Var*>(call->arguments[0]);
+        const Cell& cell = mUnit.cells.at(SymbolTable::key(var->name));
+        const ArrayDesc& array = mChunk.arrays[cell.array];
+        if (array.adjustable != 0 or array.open) return false;
+        continue;
+      }
     if (auto* v = dynamic_cast<const Var*>(node)) {
       auto sym = mUnit.symbols->find(v->name);
       if (not sym or not sym->get().is_param()) return false;
@@ -624,6 +693,34 @@ void Compiler::run_tasks(s::size_t base) {
     break; case EK::CALL_FUNCTION:
       finish_function(static_cast<const Call&>(*task.node));
 
+    break; case EK::FUNCTION:
+      finish_native(task.function, task.count, task.type);
+
+    break; case EK::EXTREME:
+      finish_extreme(task.function, task.node, task.type);
+
+    break; case EK::REF_FUNCTION:
+      finish_ref_function(task.function, task.type);
+
+    break; case EK::DEFAULT: {
+      Constant value;
+      value.integer = task.count;
+      push_constant(value, task.type);
+    }
+
+    break; case EK::BOZ:
+      boz_argument(static_cast<const Lit&>(*task.node), task.type);
+
+    break; case EK::COMPLEX:
+      finish_complex(task.type);
+
+    break; case EK::BOUND:
+      finish_bound(static_cast<const Call&>(*task.node),
+                   static_cast<s::uint32_t>(task.count));
+
+    break; case EK::TRANSFER:
+      finish_transfer(task.type);
+
     break; default:
       assert(false); // should never get here
     }
@@ -656,6 +753,7 @@ void Compiler::visit(const ASTNode* node) {
     return push_subscripts(*n);
   }
   if (auto* n = dynamic_cast<const UnaryOp*>(node)) {
+    check_operand(*n);
     if (n->op != UOP::POS and n->op != UOP::PAREN) push_task(EK::UNARY, n);
     return push_task(EK::VISIT, n->expr);
   }
@@ -666,8 +764,9 @@ void Compiler::visit(const ASTNode* node) {
 }
 
 void Compiler::visit_binary(const BinaryOp& node) {
-  FunType left = node_type(node.left);
-  FunType right = node_type(node.right);
+  FunType left = type_of(node.left);
+  FunType right = type_of(node.right);
+  check_operands(node.op, left, right);
   switch (node.op) {
   case BOP::CAT:
     visit_concat(node);
@@ -683,7 +782,7 @@ void Compiler::visit_binary(const BinaryOp& node) {
     // the common type of the operands; an INTEGER exponent is not
     // converted
     FunType common = is_relational(node.op) ? arith_type(left, right)
-                                            : node.rtype;
+                                            : type_of(&node);
     bool convert = is_numeric(common.type);
     if (convert and
         not (node.op == BOP::POW and right.type == TY::INTEGER))
@@ -704,6 +803,7 @@ void Compiler::visit_concat(const BinaryOp& node) {
   const ASTNode* left = &node;
   while (auto* cat = dynamic_cast<const BinaryOp*>(left)) {
     if (cat->op != BOP::CAT) break;
+    check_operands(BOP::CAT, type_of(cat->left), type_of(cat->right));
     push_task(EK::VISIT, cat->right);
     left = cat->left;
   }
@@ -824,14 +924,17 @@ void Compiler::visit_substring(const Substring& node) {
   push_task(EK::VISIT, node.target);
 }
 
-// Converts the top operand to a numeric or LOGICAL type; a CHARACTER value
-// stays as it is.
+// Converts the top operand to type to, of which only the length may differ
+// when it is CHARACTER.
 void Compiler::convert_top(FunType to) {
   Operand& top = mOperands.back();
   FunType from = top.type;
-  if (to.type == TY::CHARACTER or (from.type == to.type and
-                                   from.size == to.size))
+  if (from.type == to.type and
+      (from.type == TY::CHARACTER ? not top.hollerith : from.size == to.size))
     return;
+  if (not top.hollerith and not assignable(to.type, from.type))
+    error("cannot convert " + type_text(from) + " to " + type_text(to));
+  if (to.type == TY::CHARACTER) return;
   if (top.kind == OK::CONSTANT) {
     Operand old = pop_operand();
     replace_constant(old,
@@ -890,7 +993,7 @@ Constant Compiler::hollerith_value(const Operand& operand, FunType to) {
 void Compiler::finish_arithmetic(const BinaryOp& node, bool int_power) {
   Operand right = pop_operand();
   Operand left = pop_operand();
-  FunType type = node.rtype;
+  FunType type = type_of(&node);
   check_type(type);
   if (left.kind == OK::CONSTANT and right.kind == OK::CONSTANT)
     if (s::optional<Constant> value = fold_arithmetic(
@@ -954,7 +1057,7 @@ void Compiler::finish_comparison(const BinaryOp& node) {
            : node.op == BOP::NEQV ? BOP::NE : node.op;
     Constant value;
     value.integer = fold_comparison(op, type, a, b) ? 1 : 0;
-    replace_constant(left, value, node.rtype);
+    replace_constant(left, value, type_of(&node));
     return;
   }
   if (text) {
@@ -962,7 +1065,7 @@ void Compiler::finish_comparison(const BinaryOp& node) {
     emit_value(0, Op::CONST_I);
   }
   emit(comparison_op(node.op, type));
-  push_operand(node.rtype, left.code, left.depth);
+  push_operand(type_of(&node), left.code, left.depth);
 }
 
 void Compiler::finish_unary(const UnaryOp& node) {
@@ -1008,11 +1111,11 @@ void Compiler::finish_logical(const BinaryOp& node) {
     value.integer = node.op == BOP::AND
         ? left.value.integer & right.value.integer
         : left.value.integer | right.value.integer;
-    replace_constant(left, value, node.rtype);
+    replace_constant(left, value, type_of(&node));
     return;
   }
   patch(jump);
-  push_operand(node.rtype, left.code, left.depth);
+  push_operand(type_of(&node), left.code, left.depth);
 }
 
 void Compiler::finish_concat(s::size_t count) {
@@ -1159,7 +1262,7 @@ void Compiler::define_param(const Param& node) {
       param = ParamValue{value.value, type};
     }
   } catch (const compile_error&) {
-    mTasks.resize(tasks, ExprTask{nullptr, type, 0, EK::VISIT});
+    mTasks.resize(tasks, ExprTask{nullptr, type, 0, EK::VISIT, IF::CONVERT});
     mOperands.clear();
     mDecisions.clear();
   }
@@ -1182,6 +1285,7 @@ void Compiler::compile_body(const s::vector<ASTNode*>& body) {
   while (not mWork.empty()) {
     StmtTask task = mWork.back();
     mWork.pop_back();
+    assert(mDepth == 0 and mOperands.empty());
     switch (task.kind) {
     case SK::BLOCK: {
       if (task.index == task.list->size()) break;
@@ -1224,7 +1328,7 @@ void Compiler::statement(const ASTNode* node) {
   if (auto* n = dynamic_cast<const Assign*>(node)) return assign(*n);
   if (auto* n = dynamic_cast<const If*>(node)) {
     if (const Goto* jump = conditional_goto(*n)) {
-      compile_expr(n->conditions.front());
+      condition(n->conditions.front());
       free_temps();
       append_word(static_cast<s::uint32_t>(Op::JUMP_TRUE));
       --mDepth;
@@ -1271,23 +1375,27 @@ void Compiler::assign(const Assign& node) {
                 quoted(static_cast<const Var*>(node.variable)->name));
   FunType type = node_type(node.variable);
   if (type.type == TY::CHARACTER) {
-    compile_expr(node.expr);
+    compile_as(node.expr, type);
     compile_expr(node.variable);
     emit(Op::STORE_S);
     return free_temps();
   }
   check_type(type);
   compile_as(node.expr, type);
-  if (auto* element = dynamic_cast<const Indexing*>(node.variable)) {
+  store(node.variable, type);
+  free_temps();
+}
+
+// Stores the value on the stack in a variable or array element of type type.
+void Compiler::store(const ASTNode* variable, FunType type) {
+  if (auto* element = dynamic_cast<const Indexing*>(variable)) {
     s::size_t base = mTasks.size();
     push_subscripts(*element);
     run_tasks(base);
     emit_store(element_place(*element));
   } else {
-    emit_store(place(cell(static_cast<const Var*>(node.variable)->name,
-                          type)));
+    emit_store(place(cell(static_cast<const Var*>(variable)->name, type)));
   }
-  free_temps();
 }
 
 // Compiles condition index of the IF, or its ELSE, after the block before.
@@ -1308,7 +1416,7 @@ void Compiler::branch(const If& node, s::size_t index) {
   if (index < node.conditions.size()) {
     if (index > 0 and node.blocks[index].line != 0)
       mLine = node.blocks[index].line;
-    compile_expr(node.conditions[index]);
+    condition(node.conditions[index]);
     free_temps();
     mBranches.back().next = emit_jump(Op::JUMP_FALSE);
   }
@@ -1356,6 +1464,8 @@ void Compiler::open_do(
   if (cell.ref != NO_REF)
     offset = shadow = allocate("DO " + SymbolTable::key(var.name), type,
                                type.size);
+  for (const ASTNode* limit : {first, last, step})
+    require(limit, {TY::INTEGER, TY::REAL, TY::DOUBLE}, "a DO parameter");
   compile_as(first, type);
   compile_as(last, type);
   if (step != nullptr) {
@@ -1396,7 +1506,7 @@ void Compiler::loop_end(const ASTNode* node) {
     emit_next(n->variable);
   } else {
     patch(loop.exit);
-    compile_expr(static_cast<const DoWhile*>(node)->condition);
+    condition(static_cast<const DoWhile*>(node)->condition);
     free_temps();
     s::size_t back = emit_jump(Op::JUMP_TRUE);
     mChunk.code[back] = loop.start;
@@ -1530,7 +1640,8 @@ void Compiler::jump_to(int label) {
 }
 
 void Compiler::computed_goto(const ComputedGoto& node) {
-  compile_expr(node.index);
+  require(node.index, {TY::INTEGER}, "computed GO TO index");
+  compile_as(node.index, FunType(TY::INTEGER, 8));
   free_temps();
   emit(Op::JUMP_TABLE, {static_cast<s::uint32_t>(node.labels.size())});
   for (int label : node.labels)
@@ -1538,6 +1649,8 @@ void Compiler::computed_goto(const ComputedGoto& node) {
 }
 
 void Compiler::arith_if(const ArithIf& node) {
+  require(node.expr, {TY::INTEGER, TY::REAL, TY::DOUBLE},
+          "arithmetic IF expression");
   FunType type = compile_expr(node.expr).type;
   check_type(type);
   free_temps();
@@ -1620,9 +1733,15 @@ void Compiler::resolve_labels() {
 
 void Compiler::stop(const ASTNode* message, bool pause) {
   if (message == nullptr) return emit(pause ? Op::PAUSE : Op::STOP);
-  bool text = compile_expr(message).type.type == TY::CHARACTER;
-  if (text) emit(pause ? Op::PAUSE_S : Op::STOP_S);
-  else emit(pause ? Op::PAUSE_I : Op::STOP_I);
+  require(message, {TY::INTEGER, TY::CHARACTER},
+          pause ? "PAUSE code" : "STOP code");
+  if (type_of(message).type == TY::CHARACTER) {
+    compile_expr(message);
+    emit(pause ? Op::PAUSE_S : Op::STOP_S);
+  } else {
+    compile_as(message, FunType(TY::INTEGER, 8));
+    emit(pause ? Op::PAUSE_I : Op::STOP_I);
+  }
   free_temps();
 }
 
@@ -1647,7 +1766,8 @@ void Compiler::output_unit(const IoStmt& node) {
     return;
   if (node_type(unit->value).type == TY::CHARACTER)
     unsupported("output to an internal file");
-  Operand number = compile_expr(unit->value);
+  require(unit->value, {TY::INTEGER}, "UNIT");
+  Operand number = compile_as(unit->value, FunType(TY::INTEGER, 8));
   if (number.kind != OK::CONSTANT) return emit(Op::UNIT);
   drop(number);
   if (number.value.integer != 6)

@@ -9,6 +9,7 @@
 #include <functional>
 #include <initializer_list>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -20,9 +21,11 @@
 #include <chunk.h>
 #include <const_fold.h>
 #include <exception.h>
+#include <intrinsics.h>
 #include <parser_util.h>
 #include <source_map.h>
 #include <symbol_table.h>
+#include <typing.h>
 
 namespace f77i {
 
@@ -48,7 +51,8 @@ protected:
   enum class EK : int {
     VISIT, CONVERT, BINARY, UNARY, DECIDE, LOGICAL, CONCAT, ELEMENT, SUBSTR,
     ARGUMENT, ARG_ELEMENT, ARG_SUBSTR, REF_TEXT, ARG_VALUE, CALL,
-    CALL_FUNCTION,
+    CALL_FUNCTION, FUNCTION, EXTREME, REF_FUNCTION, DEFAULT, BOZ, COMPLEX,
+    BOUND, TRANSFER,
   };
   // what is known of an operand: nothing, its value, or, of a CHARACTER
   // variable or part of one, its place in storage
@@ -73,9 +77,13 @@ protected:
 
   struct ExprTask {
     const ASTNode* node;
-    FunType type;             // CONVERT: the type to convert to
-    s::size_t count;          // CONCAT: the number of operands
+    // CONVERT: the type to convert to; of intrinsic functions that of the
+    // value or, for DEFAULT and BOZ, of the argument
+    FunType type;
+    s::size_t count;          // CONCAT, FUNCTION: the number of operands;
+                              // DEFAULT: the value; BOUND: BOUND_*
     EK kind;
+    IF function;              // FUNCTION, EXTREME, REF_FUNCTION
   };
 
   // An operand the code emitted since code leaves on the value stack.
@@ -212,6 +220,8 @@ protected:
     const Function* function;                     // nullptr: no function
     s::string_view name;      // empty for a main program
     bool commons;             // it has COMMON statements
+    int line;                 // of an intrinsic function that is passed,
+                              // which has no node: where first
   };
 
   // Values DATA gives to one variable: count copies of bytes, each stride
@@ -483,7 +493,7 @@ protected:
   void substring_argument(const Substring& node);
   void value_argument();
   void call_statement(const Call& node) {
-    compile_expr(&node);
+    if (not intrinsic_call(node)) compile_expr(&node);
     free_temps();
   }
   void return_statement(const Return& node) {
@@ -523,12 +533,76 @@ protected:
       FunType type,
       const s::vector<ASTNode*>& dims,
       s::uint32_t ref);
+  void place_inquired(s::string_view name);
   bool is_constant(const ASTNode* bound) const;
   Int128 bound_value(const ASTNode* bound, s::string_view array);
   bool is_array(const ASTNode* node) const {
     auto* v = dynamic_cast<const Var*>(node);
     return v != nullptr and mUnit.symbols->is_array(v->name);
   }
+
+  // intrinsic functions and subroutines (compiler_intrinsic.cpp)
+  s::optional<s::reference_wrapper<const IntrinsicInfo>> intrinsic(
+      s::string_view name) const;
+  // the type of an expression, also of one the parser left UNKNOWN
+  FunType type_of(const ASTNode* node) {
+    FunType type = node_type(node);
+    return type.type == TY::UNKNOWN and node != nullptr ? unknown_type(node)
+                                                        : type;
+  }
+  FunType unknown_type(const ASTNode* node);
+  FunType own_type(const ASTNode* node);
+  // checks of types (compiler_check.cpp)
+  FunType declared_type(const ASTNode* node);
+  void require(
+      const ASTNode* node,
+      s::initializer_list<TY> types,
+      s::string_view what);
+  void check_operands(BOP op, FunType left, FunType right) const;
+  void check_operand(const UnaryOp& node);
+  static s::string argument_error(
+      s::string_view name,
+      const IntrinsicInfo& info,
+      s::span<const FunType> types);
+  void check_arguments(const Call& node, const IntrinsicInfo& info);
+  void check_dummy(const Call& node, s::size_t i, FunType dummy);
+  void visit_intrinsic(const Call& node, const IntrinsicInfo& info);
+  void push_argument(const ASTNode* node, FunType type);
+  void boz_argument(const Lit& node, FunType type);
+  void finish_native(IF f, s::size_t count, FunType result);
+  void finish_extreme(IF f, const ASTNode* first, FunType type);
+  s::optional<Constant> fold_native(
+      const Native& native,
+      s::span<const Operand> args,
+      FunType result);
+  static s::size_t slot_count(FunType type) {
+    return type.type == TY::CHARACTER or type.size == 16 ? 2 : 1;
+  }
+  s::pair<Slot, Slot> constant_slots(const Constant& value, FunType type) const;
+  Constant slot_constant(const Slot* at, FunType type);
+  void finish_complex(FunType type);
+  void finish_ref_function(IF f, FunType result);
+  void visit_inquiry(s::string_view name, const ASTNode* node, FunType result);
+  void visit_len(const ASTNode* node, FunType result);
+  void visit_sizeof(const Call& node, FunType result);
+  void visit_bound(IF f, const Call& node, s::size_t count, FunType result);
+  s::uint32_t whole_array(const Call& node, s::size_t i);
+  void finish_bound(const Call& node, s::uint32_t what);
+  void visit_reduction(
+      IF f,
+      const Call& node,
+      s::size_t count,
+      FunType result);
+  void visit_transfer(const Call& node, s::size_t count, FunType result);
+  void finish_transfer(FunType type);
+  bool intrinsic_call(const Call& node);
+  void subroutine_argument(const Call& node, s::size_t i, FunType type);
+  void store_result(const Call& node, s::size_t i, FunType type);
+  s::uint32_t intrinsic_unit(s::string_view name, const IntrinsicInfo& info);
+  static s::vector<FunType> passed_types(
+      s::string_view name,
+      const IntrinsicInfo& info);
+  void compile_intrinsic_unit(s::size_t index);
 
   // COMMON and DATA (compiler_data.cpp)
   void measure_areas();
@@ -544,7 +618,7 @@ protected:
   void open_list(const Data& node);
   void add_item(const ASTNode* node);
   void add_index(const ASTNode* node, s::int64_t missing);
-  IndexOp index_leaf(const ASTNode* node) const;
+  IndexOp index_leaf(const ASTNode* node);
   s::int64_t index_value(s::size_t index);
   bool enter_loop(const DataItem& item, s::size_t at);
   void assign_element(const DataItem& item);
@@ -562,7 +636,7 @@ protected:
       s::uint64_t offset,
       s::uint64_t size);
   void add_values(Written& written, s::uint64_t offset, s::uint64_t count);
-  void count_record();
+  void count_record(s::uint64_t size, s::uint64_t records = 1);
   void keep_runs();
   void store_run(const Run& run);
   s::vector<s::pair<s::uint32_t, s::uint32_t>> store_blanks(Area& area);
@@ -576,6 +650,10 @@ protected:
     convert_top(type);
     return pop_operand();
   }
+  void condition(const ASTNode* node) {
+    require(node, {TY::LOGICAL}, "a condition");
+    compile_expr(node);
+  }
   void run_tasks(s::size_t base);
   void push_task(
       EK kind,
@@ -583,7 +661,10 @@ protected:
       FunType type = FunType(TY::UNKNOWN),
       s::size_t count = 0)
   {
-    mTasks.push_back(ExprTask{node, type, count, kind});
+    mTasks.push_back(ExprTask{node, type, count, kind, IF::CONVERT});
+  }
+  void push_function(EK kind, IF f, FunType type, s::size_t count = 0) {
+    mTasks.push_back(ExprTask{nullptr, type, count, kind, f});
   }
   void push_visit_as(const ASTNode* node, FunType type) {
     push_task(EK::CONVERT, node, type);
@@ -635,8 +716,8 @@ protected:
       finish_comparison(node);
     else
       finish_arithmetic(node, node.op == BOP::POW and
-                                  node_type(node.right).type == TY::INTEGER and
-                                  node.rtype.type != TY::INTEGER);
+                                  type_of(node.right).type == TY::INTEGER and
+                                  type_of(&node).type != TY::INTEGER);
   }
   void finish_arithmetic(const BinaryOp& node, bool int_power);
   void finish_comparison(const BinaryOp& node);
@@ -646,6 +727,8 @@ protected:
   void finish_substring(const Substring& node);
   void push_bounds(const Substring& node) {
     FunType index(TY::INTEGER, 8);
+    require(node.first, {TY::INTEGER}, "substring start index");
+    require(node.last, {TY::INTEGER}, "substring end index");
     if (node.last != nullptr) push_visit_as(node.last, index);
     if (node.first != nullptr) push_visit_as(node.first, index);
   }
@@ -659,8 +742,10 @@ protected:
   s::uint32_t substring_name(const Substring& node);
   void push_subscripts(const Indexing& node) {
     const s::vector<ASTNode*>& indexes = node.indexes->indexes;
-    for (s::size_t i = indexes.size(); i-- > 0;)
+    for (s::size_t i = indexes.size(); i-- > 0;) {
+      require(indexes[i], {TY::INTEGER, TY::REAL, TY::DOUBLE}, "a subscript");
       push_visit_as(indexes[i], FunType(TY::INTEGER, 8));
+    }
   }
   Place element_place(const Indexing& node);
   void push_loaded(const Place& place, s::size_t code, s::size_t depth);
@@ -683,6 +768,7 @@ protected:
   }
   void statement(const ASTNode* node);
   void assign(const Assign& node);
+  void store(const ASTNode* variable, FunType type);
   void branch(const If& node, s::size_t index);
   void open_do(
       const ASTNode* variable,
@@ -740,7 +826,10 @@ private:
   // of the program's DATA so far
   s::uint64_t mDataSteps = 0;       // of implied DOs
   s::uint64_t mRecords = 0;
+  s::uint64_t mDataBytes = 0;       // of their patterns
   s::vector<Source> mSources;       // of Chunk::units
+  KeyMap<s::uint32_t> mIntrinsicUnits;      // index into Chunk::units
+  umap<const ASTNode*, FunType> mTypes;     // of those the parser left UNKNOWN
   // the dummies of the statement function being compiled
   KeyMap<Cell> mFunctionCells;
   const StmtFunction* mFunction = nullptr;
@@ -761,6 +850,7 @@ private:
   s::size_t mCallEnd = 0;           // end of the last call's code
   int mLine = 0;                    // of the statement being compiled
   int mClock = 0;                   // next Block::enter or Block::exit
+  s::uint32_t mTransferCell = NO_CELLS;
   bool mTemps = false;              // the statement makes temporary strings
 };
 

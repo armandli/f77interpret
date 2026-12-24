@@ -20,6 +20,11 @@ namespace f77i {
 // UNKNOWN or does not fit, which the parser reports.
 
 bool is_numeric(TY type);
+// An assignment converts the value to the target's type: gfortran
+// -std=legacy converts between all numeric types and between INTEGER and
+// LOGICAL, CHARACTER only to CHARACTER.
+bool assignable(TY to, TY from);
+
 // INTEGER, DOUBLE PRECISION, ...; "type" for VOID and UNKNOWN
 const char* type_keyword(TY type);
 // a type as F77 source spells it: INTEGER*2, CHARACTER*(*), REAL (a
@@ -130,6 +135,13 @@ bool same_type_args(const IntrinsicInfo& info, s::span<const FunType> args);
 FunType intrinsic_result(
     const IntrinsicInfo& info,
     s::span<const FunType> args);
+
+// HUGE, TINY and EPSILON of a REAL or DOUBLE PRECISION argument; nullopt for
+// another name (a key) or type.
+s::optional<double> model_value(s::string_view name, FunType type);
+// BIT_SIZE, DIGITS, HUGE, RADIX, RANGE, PRECISION, MAXEXPONENT and
+// MINEXPONENT of an argument of type.
+s::optional<long long> model_number(s::string_view name, FunType type);
 
 } // namespace f77i
 

@@ -6,6 +6,7 @@
 #include <string>
 
 #include <arith.h>
+#include <intrinsics.h>
 
 namespace f77i {
 
@@ -165,6 +166,15 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
   case Op::LENGTH: case Op::SET_LENGTH: case Op::SET_TEXT: case Op::ALLOCATE:
     out << " " << args[0] << " ; " << mChunk.refs[args[0]];
 
+  break; case Op::NATIVE:
+    out << " " << args[0] << " ; " << native_name(natives()[args[0]]);
+
+  break; case Op::BOUND:
+    out << " " << args[0] << " "
+        << (args[1] == BOUND_SIZE ? "size"
+            : args[1] == BOUND_LOWER ? "lower" : "upper")
+        << " ; " << mChunk.arrays[args[0]].name;
+
   break; case Op::ARG_CELL:
     out << " " << args[0] << " " << args[1] << " " << args[2] << " ; "
         << storage_name(args[0]);
@@ -184,7 +194,7 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
     out << " " << args[0] << " ; " << mChunk.functions[args[0]].name;
 
   break; case Op::ELEM1: case Op::ELEM2: case Op::ELEM: case Op::OUT_ARRAY:
-  case Op::ARG_ELEM: case Op::SHAPE: case Op::BIND:
+  case Op::ARG_ELEM: case Op::SHAPE: case Op::BIND: case Op::ARRAY_DATA:
     out << " " << args[0] << " ; " << mChunk.arrays[args[0]].name;
 
   break; case Op::SUBSTR: case Op::ARG_SUBSTR:

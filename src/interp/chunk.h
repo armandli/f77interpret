@@ -133,6 +133,28 @@ using Slot = s::uint64_t;
   F77I_OP(POWI_R8, 1, 2, 1)                                                   \
   F77I_OP(POWI_C8, 1, 2, 1)                                                   \
   F77I_OP(POWI_C16, 1, 3, 2)                                                  \
+  /* intrinsic functions (ADR-050): those used most, then any other by its    \
+     index into natives() */                                                  \
+  F77I_OP(MOD_I, 0, 2, 1)                                                     \
+  F77I_OP(ABS_I4, 0, 1, 1)                                                    \
+  F77I_OP(ABS_R4, 0, 1, 1)                                                    \
+  F77I_OP(ABS_R8, 0, 1, 1)                                                    \
+  F77I_OP(SQRT_R4, 0, 1, 1)                                                   \
+  F77I_OP(SQRT_R8, 0, 1, 1)                                                   \
+  F77I_OP(MAX_I, 0, 2, 1)                                                     \
+  F77I_OP(MIN_I, 0, 2, 1)                                                     \
+  F77I_OP(MAX_R4, 0, 2, 1)                                                    \
+  F77I_OP(MIN_R4, 0, 2, 1)                                                    \
+  F77I_OP(MAX_R8, 0, 2, 1)                                                    \
+  F77I_OP(MIN_R8, 0, 2, 1)                                                    \
+  F77I_OP(AND_I, 0, 2, 1)                                                     \
+  F77I_OP(OR_I, 0, 2, 1)                                                      \
+  F77I_OP(XOR_I, 0, 2, 1)                                                     \
+  F77I_OP(NATIVE, 1, VARIES, 0)                                               \
+  /* index into Chunk::arrays: BOUND what (BOUND_*), pops the dimension, 0    \
+     for all; ARRAY_DATA pushes the address and the number of elements */     \
+  F77I_OP(BOUND, 2, 1, 1)                                                     \
+  F77I_OP(ARRAY_DATA, 1, 0, 2)                                                \
   /* conversions; *_L is "not zero" */                                        \
   F77I_OP(I_TO_L, 0, 1, 1)                                                    \
   F77I_OP(I_TO_R4, 0, 1, 1)                                                   \
@@ -247,7 +269,10 @@ using Slot = s::uint64_t;
   F77I_OP(ALLOCATE, 1, 0, 0)                                                  \
   F77I_OP(SHAPE, 1, VARIES, 0)                                                \
   F77I_OP(BIND, 1, 0, 0)                                                      \
-  /* END and STOP */                                                          \
+  /* CALL FLUSH (pops the unit), EXIT (the status), ABORT; END and STOP */    \
+  F77I_OP(FLUSH, 0, 1, 0)                                                     \
+  F77I_OP(EXIT, 0, 1, 0)                                                      \
+  F77I_OP(ABORT, 0, 0, 0)                                                     \
   F77I_OP(HALT, 0, 0, 0)                                                      \
   F77I_OP(STOP, 0, 0, 0)                                                      \
   F77I_OP(STOP_I, 0, 1, 0)                                                    \
@@ -275,6 +300,11 @@ const OpInfo& op_info(Op op);
 // SUBSTR's first operand: which bounds are on the stack
 constexpr s::uint32_t SUBSTR_FIRST = 1;
 constexpr s::uint32_t SUBSTR_LAST = 2;
+
+// BOUND's second operand: SIZE, LBOUND or UBOUND
+constexpr s::uint32_t BOUND_SIZE = 0;
+constexpr s::uint32_t BOUND_LOWER = 1;
+constexpr s::uint32_t BOUND_UPPER = 2;
 
 // What a dummy argument, or an automatic object, stands for while its unit is
 // active; the form of an actual argument on the value stack. A procedure's
@@ -315,6 +345,7 @@ struct ArrayDesc {
   bool automatic;
   bool assumed;         // A(*), or the A(1) of a dummy: as large as the
                         // actual argument (ADR-048)
+  bool open;            // A(*) only: it has no last upper bound
 };
 
 // A program unit. The main program is the first.

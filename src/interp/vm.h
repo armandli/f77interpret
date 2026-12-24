@@ -15,6 +15,7 @@
 #include <alias.h>
 #include <chunk.h>
 #include <exception.h>
+#include <intrinsics.h>
 #include <list_output.h>
 #include <source_map.h>
 
@@ -32,7 +33,7 @@ struct VMOptions {
 // value stack and the units' static storage. Storage starts as zero bytes,
 // CHARACTER variables as blanks. A unit is never active twice, so what a call
 // needs (its Refs, the return address) has a fixed place as well.
-struct VM {
+struct VM : private NativeEnv {
   // in is read by PAUSE; map names the lines of included files
   VM(
       const Chunk& chunk,
@@ -162,6 +163,17 @@ protected:
       s::int64_t first,
       s::int64_t last) const;
   char* temp_text(const s::uint32_t* ip, s::size_t size);
+  char* native_text(s::size_t size) override {
+    return temp_text(mNativeIp, size);
+  }
+  [[noreturn]] void native_error(s::string_view message) override {
+    fail(mNativeIp, s::string(message));
+  }
+  // what BOUND gives for the array index and dimension dim, from 1, or 0
+  s::int64_t array_bound(
+      const s::uint32_t* ip,
+      s::uint32_t index,
+      s::int64_t dim) const;
   Ref copy_ref(const s::uint32_t* ip, s::string_view text);
   // reports the ref of the dummy argument name if it stands for no data
   void check_data(
@@ -191,7 +203,9 @@ protected:
   // the code offset of label for the assigned GO TO at ip
   s::uint32_t label_target(const s::uint32_t* ip, s::int64_t label) const;
   void output_array(const s::uint32_t* ip, s::uint32_t index);
+  void put_array(const s::uint32_t* ip, s::uint32_t index, Slot* at) const;
   int stop(s::string_view code, int status, bool message = true);
+  int end(s::string_view message, int status);
   bool resumed(s::string_view code);
 
 private:
@@ -209,8 +223,10 @@ private:
   s::vector<ArrayDim> mDims;       // of all arrays
   s::vector<Buffer> mBuffers;      // by ref
   s::vector<const s::uint32_t*> mReturns;  // of the statement functions
+  const Native* mNatives = natives().data();
   Unit* mUnit = nullptr;           // the active one that waits for no other
   Unit* mReturned = nullptr;
+  const s::uint32_t* mNativeIp = nullptr;  // past the NATIVE that runs
   TempText mTemps;
   bool mTrace;
   unsigned char mMissing = 0;      // the address of refs without an argument

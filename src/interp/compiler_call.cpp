@@ -18,7 +18,7 @@ namespace f77i {
 
 void Compiler::collect_units(const TransUnit& file) {
   for (const ASTNode* unit : file.units) {
-    Source source{unit, nullptr, nullptr, nullptr, nullptr, {}, false};
+    Source source{unit, nullptr, nullptr, nullptr, nullptr, {}, false, 0};
     if (auto* sub = dynamic_cast<const Sub*>(unit)) {
       source.name = sub->name;
       source.body = &sub->body;
@@ -281,6 +281,7 @@ void Compiler::compile_step(const EntryStep& step) {
   FunType wide(TY::INTEGER, 8);
   switch (step.kind) {
   case EN::LENGTH:
+    require(step.length, {TY::INTEGER}, "a CHARACTER length");
     if (step.length != nullptr) compile_as(step.length, wide);
     else emit_value(step.type.size, Op::CONST_I);
     emit(Op::SET_LENGTH, {step.index});
@@ -291,13 +292,16 @@ void Compiler::compile_step(const EntryStep& step) {
     for (s::size_t i = 0; i < dims.size(); ++i) {
       if ((adjustable >> i & 1) == 0) continue;
       auto* bound = static_cast<const Bound*>(dims[i]);
+      require(bound->lower, {TY::INTEGER}, "an array bound");
       if (bound->lower != nullptr) compile_as(bound->lower, wide);
       else emit_value(1, Op::CONST_I);
       // that of A(N:*) is not looked at
-      if (dynamic_cast<const Star*>(bound->upper) == nullptr)
+      if (dynamic_cast<const Star*>(bound->upper) == nullptr) {
+        require(bound->upper, {TY::INTEGER}, "an array bound");
         compile_as(bound->upper, wide);
-      else
+      } else {
         emit_value(1, Op::CONST_I);
+      }
     }
     if (adjustable != 0)
       emit(Op::SHAPE, {step.index}, 2 * s::popcount(adjustable));
@@ -343,7 +347,7 @@ void Compiler::compile_functions() {
     mMaxDepth = 0;
     mChunk.functions[mFunction->index].entry = here();
     if (node.rtype.type == TY::CHARACTER) {
-      compile_expr(node.expr);
+      compile_as(node.expr, node.rtype);
       emit_length(node.name, node.rtype);
       emit(Op::FIT_S);
     } else {
@@ -414,8 +418,10 @@ void Compiler::visit_function(const Call& node, StmtFunction& function) {
           s::to_string(function.params.size()) + " arguments");
   push_operand(definition.rtype, mChunk.code.size(), mDepth);
   push_task(EK::CALL_FUNCTION, &node);
-  for (s::size_t i = node.arguments.size(); i-- > 0;)
+  for (s::size_t i = node.arguments.size(); i-- > 0;) {
+    check_dummy(node, i, function.params[i].type);
     push_visit_as(node.arguments[i], function.params[i].type);
+  }
 }
 
 // All arguments are on the stack, so a reference within them to the same
@@ -461,9 +467,6 @@ Compiler::Callee Compiler::callee(const Call& node) {
   if (node.rtype.type == TY::VOID) {
     if (not external and is_gnu_intrinsic_subroutine(name))
       unsupported("the intrinsic subroutine " + quoted(node.name));
-  } else if (not external and
-             (find_intrinsic(name) or find_gnu_intrinsic(name))) {
-    unsupported("a reference to the function " + quoted(node.name));
   }
   s::uint32_t index = unit_index(name);
   FunType result = mChunk.units[index].result;
@@ -479,6 +482,8 @@ Compiler::Callee Compiler::callee(const Call& node) {
 void Compiler::visit_call(const Call& node) {
   if (auto function = stmt_function(node.name))
     return visit_function(node, *function);
+  if (auto info = intrinsic(node.name); info and node.rtype.type != TY::VOID)
+    return visit_intrinsic(node, *info);
   callee(node);
   push_operand(node.rtype, mChunk.code.size(), mDepth);
   mOperands.back().value.integer = mUnit.args;
@@ -572,8 +577,13 @@ void Compiler::variable_argument(const Var& node) {
     if (node.rtype.type == TY::CHARACTER) length_ref(name, node.rtype);
     return emit(Op::ARG_REF, {ref->second});
   }
-  if (sym and sym->get().intrinsic)
-    unsupported("the intrinsic " + quoted(node.name) + " as an argument");
+  if (sym and (sym->get().intrinsic or sym->get().func_ref))
+    if (auto info = intrinsic(name)) {
+      if (not intrinsic_function(name))
+        unsupported("the intrinsic function " + quoted(name));
+      emit_value(NO_LENGTH, Op::CONST_I);
+      return emit(Op::ARG_UNIT, {intrinsic_unit(name, *info)});
+    }
   bool self = mUnit.source.function == nullptr and
               name == mChunk.units[mUnit.index].name;
   if (self or (sym and sym->get().is_procedure())) {

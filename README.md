@@ -46,12 +46,14 @@ Outputs: `build/bin/f77interpret`, `build/bin/f77interpret_test`, `build/compile
 
 Programs run with all F77 types, arrays, control flow, `STOP`, `PAUSE`,
 subroutines, functions and statement functions of the same file (arguments by
-reference, adjustable and assumed-size arrays, procedures as arguments),
-`COMMON`, `SAVE`, `DATA`, `BLOCK DATA` and list-directed output (`PRINT *`,
+reference, adjustable and assumed-size arrays, procedures as arguments), the
+intrinsic functions of F77 and most of GNU Fortran's for scalars, `COMMON`,
+`SAVE`, `DATA`, `BLOCK DATA` and list-directed output (`PRINT *`,
 `WRITE(*,*)`), printed as gfortran prints it.
 Not implemented yet, and reported with their line before anything runs:
-intrinsics, `EQUIVALENCE`, `ENTRY`, alternate returns, `READ`,
-formatted output and other files. The REPL parses but does not run its input.
+`EQUIVALENCE`, `ENTRY`, alternate returns, `READ`, formatted output, other
+files and some GNU intrinsics (file system, system calls, array results).
+The REPL parses but does not run its input.
 
 The exit status is the `STOP` code (0 without one), 1 for syntax errors and
 unsupported features, and 70 for run-time errors, which name the line and,

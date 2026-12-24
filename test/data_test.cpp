@@ -208,6 +208,20 @@ TEST(Data, Limits) {
        "line 3: the values in DATA are too scattered: more than 4000000 "
        "pieces"},
   }, 1);
+  // a trip of (A(I), ...) takes two steps
+  Result r = run({"DIMENSION A(3000000)",
+                  "DATA (A(I), I = 1, 3000000) /1500000*1.0, 1500000*2.0/",
+                  "PRINT *, A(1500000), A(1500001)", "END"});
+  EXPECT_EQ(r.error, "");
+  EXPECT_EQ(r.out, "   1.00000000       2.00000000    \n");
+  std::string values;
+  for (int i = 0; i < 30; ++i)
+    values += std::string(i == 0 ? "" : ",") + (i % 2 == 0 ? "'A'" : "'B'");
+  r = run(source({"CHARACTER*9000000 C(30)", "DATA C /"}) + "     &" +
+          values.substr(0, 60) + "\n     &" + values.substr(60) + "/\n" +
+          source({"PRINT *, C(1)(1:1)", "END"}));
+  EXPECT_EQ(r.error, "line 2: the different values in DATA take more than "
+                     "268435456 bytes");
 }
 
 TEST(Data, SizeIsLinear) {

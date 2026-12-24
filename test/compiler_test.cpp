@@ -149,8 +149,8 @@ TEST(Compiler, LineTable) {
 
 TEST(Compiler, UnsupportedFeaturesAreErrorsBeforeAnythingRuns) {
   for (const Unsupported& c : std::initializer_list<Unsupported>{
-           {{"PRINT *, 1", "X = SQRT(2.0)", "END"},
-            "line 2: a reference to the function 'SQRT' is not supported yet"},
+           {{"PRINT *, 1", "PRINT *, CTIME(1)", "END"},
+            "line 2: the intrinsic function 'CTIME' is not supported yet"},
            {{"EQUIVALENCE (I, J)", "END"},
             "line 1: the EQUIVALENCE statement is not supported yet"},
            {{"COMMON /A/ I", "EQUIVALENCE (I, J)", "DATA K /1/", "END"},
@@ -175,8 +175,8 @@ TEST(Compiler, UnsupportedFeaturesAreErrorsBeforeAnythingRuns) {
             "line 2: the type REAL*16 is not supported yet"},
            {{"COMPLEX*32 X", "PRINT *, X", "END"},
             "line 2: the type COMPLEX*32 is not supported yet"},
-           {{"IF (.FALSE.) THEN", "X = SIN(X)", "END IF", "END"},
-            "line 2: a reference to the function 'SIN' is not supported yet"},
+           {{"IF (.FALSE.) THEN", "CALL GETARG(1, C)", "END IF", "END"},
+            "line 2: the intrinsic subroutine 'GETARG' is not supported yet"},
            {{"SUBROUTINE S", "END"}, "the file has no main program"}}) {
     interp_test::Result r = run(c.lines);
     EXPECT_EQ(r.error, c.error);

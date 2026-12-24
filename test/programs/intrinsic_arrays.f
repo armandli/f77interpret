@@ -1,0 +1,28 @@
+C     whole arrays
+      INTEGER I(4),I0(3:2)
+      INTEGER*8 J(2,2)
+      REAL R(5),S(5)
+      REAL*8 D(3)
+      COMPLEX Z(2),ZZ(2)
+      LOGICAL L(3)
+      LOGICAL*1 L1(2)
+      INTEGER*1 IB(3)
+      DATA I/3,-7,12,5/,J/1,2,3,4/,R/1.1,2.2,-3.3,4.4,5.5/
+      DATA S/5*.1/,D/1D0,1D-17,2D0/,Z/(1.,2.),(3.,-4.)/
+      DATA ZZ/(0.,1.),(1.,1.)/,L/.TRUE.,.FALSE.,.TRUE./,L1/2*.TRUE./
+      DATA IB/100,100,3/
+      PRINT*,SUM(I),PRODUCT(I),MAXVAL(I),MINVAL(I),DOT_PRODUCT(I,I)
+      PRINT*,SUM(J),PRODUCT(J),MAXVAL(J),MINVAL(J),DOT_PRODUCT(R,S)
+      PRINT*,SUM(R),PRODUCT(R),MAXVAL(R),MINVAL(R),SUM(D),MAXVAL(D)
+      PRINT*,SUM(Z),PRODUCT(Z),DOT_PRODUCT(Z,ZZ)
+      PRINT*,SUM(I0),PRODUCT(I0),MAXVAL(I0),MINVAL(I0)
+      PRINT*,ALL(L),ANY(L),COUNT(L),ALL(L1),COUNT(L1),SUM(IB),
+     & PRODUCT(IB)
+      CALL T(R,3,2)
+      END
+      SUBROUTINE T(R,N,M)
+      REAL R(N),Q(M)
+      Q(1)=5
+      Q(2)=7
+      PRINT*,SUM(R),MAXVAL(R),SUM(Q)*2,PRODUCT(Q)+SUM(R)
+      END
