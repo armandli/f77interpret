@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 
 #include <memory>
 #include <optional>
@@ -121,6 +122,15 @@ inline bool fits_integer_kind(long long v, s::size_t size) {
   return v >= -max - 1 and v <= max;
 }
 
+// hi - lo + 1, 0 for hi < lo; nullopt past 64 bits.
+inline s::optional<long long> extent(long long lo, long long hi) {
+  long long n = 0;
+  if (hi < lo) return 0;
+  if (__builtin_sub_overflow(hi, lo, &n) or __builtin_add_overflow(n, 1, &n))
+    return s::nullopt;
+  return n;
+}
+
 // d truncated toward zero, when it fits INTEGER*size.
 inline s::optional<long long> truncated(double d, s::size_t size) {
   double t = s::trunc(d);
@@ -138,6 +148,17 @@ inline double to_float(double d) {
   if (s::isnan(d)) return d;
   if (s::fabs(d) >= 0x1.ffffffp+127) return s::copysign(HUGE_VAL, d);
   return static_cast<double>(static_cast<float>(d));
+}
+
+// The value of a real constant's text: blanks and a kind suffix (1.0_8) are
+// skipped, D is an exponent letter like E.
+inline double real_text(s::string_view text) {
+  s::string digits;
+  for (char c : text)
+    if (c == '_') break;
+    else if (c != ' ' and c != '\t' and c != '(' and c != ')')
+      digits += c == 'd' or c == 'D' ? 'E' : c;
+  return s::strtod(digits.c_str(), nullptr);
 }
 
 // Equal F77 names: case-insensitive (ASCII, like F77 names), blanks
@@ -161,12 +182,17 @@ inline bool same_name(s::string_view a, s::string_view b) {
 }
 
 // How many leading arguments of intrinsic name may be BOZ constants
-// (gfortran -std=legacy, ADR-041): the value of INT, REAL and DBLE, both
-// parts of CMPLX, never a KIND argument.
+// (gfortran -std=legacy, ADR-041): the value of INT, REAL, DBLE, INT2 and
+// INT8, both parts of CMPLX, the operands of the bit functions, never a KIND
+// argument.
 inline s::size_t boz_arguments(s::string_view name) {
-  if (same_name(name, "CMPLX")) return 2;
-  return same_name(name, "INT") or same_name(name, "REAL") or
-         same_name(name, "DBLE") ? 1 : 0;
+  for (s::string_view one : {"INT", "REAL", "DBLE", "INT2", "INT8"})
+    if (same_name(name, one)) return 1;
+  for (s::string_view two : {"CMPLX", "DCMPLX", "IAND", "IOR", "IEOR", "AND",
+                             "OR", "XOR", "BGE", "BGT", "BLE", "BLT",
+                             "DSHIFTL", "DSHIFTR"})
+    if (same_name(name, two)) return 2;
+  return same_name(name, "MERGE_BITS") ? 3 : 0;
 }
 
 inline void append(s::vector<ASTNode*>& list, s::unique_ptr<ASTNode> node) {
@@ -237,6 +263,21 @@ auto fold_left_chain(
   return value;
 }
 
+// The operands of an expression node, in source order: walks over a
+// long sum, a deep tree, take them from a stack rather than recursing.
+inline s::vector<const ASTNode*> operands(const ASTNode* node) {
+  if (auto* b = dynamic_cast<const BinaryOp*>(node))
+    return {b->left, b->right};
+  if (auto* u = dynamic_cast<const UnaryOp*>(node)) return {u->expr};
+  if (auto* c = dynamic_cast<const Call*>(node))
+    return {c->arguments.begin(), c->arguments.end()};
+  if (auto* i = dynamic_cast<const Indexing*>(node))
+    return {i->indexes->indexes.begin(), i->indexes->indexes.end()};
+  if (auto* s = dynamic_cast<const Substring*>(node))
+    return {s->target, s->first, s->last};
+  return {};
+}
+
 // Subscript and substring expressions of a DATA or EQUIVALENCE item.
 inline s::vector<const ASTNode*> subscripts(const ASTNode* item) {
   s::vector<const ASTNode*> exprs;
@@ -249,6 +290,11 @@ inline s::vector<const ASTNode*> subscripts(const ASTNode* item) {
                  element->indexes->indexes.end());
   }
   return exprs;
+}
+
+// kind and assumed length included
+inline bool same_type(FunType a, FunType b) {
+  return a.type == b.type and a.size == b.size and a.varlen == b.varlen;
 }
 
 } // namespace f77i

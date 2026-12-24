@@ -21,6 +21,15 @@ struct Param;
 struct Symbol {
   bool is_array() const { return dims != nullptr; }
   bool is_param() const { return param != nullptr; }
+  // has a value or storage, so no later statement makes it a procedure
+  // (a PARAMETER is separate)
+  bool is_variable() const {
+    return is_array() or used or value_arg or in_common or saved or
+           initialized or equivalenced;
+  }
+  bool is_procedure() const {
+    return external or intrinsic or func_ref or sub_ref or stmt_func;
+  }
 
   // Non-owning: the Bound nodes belong to the Decl or Dimension node in the
   // same program unit body, which outlives the table entry. nullptr for a
@@ -37,18 +46,39 @@ struct Symbol {
   bool in_common : 1 = false;
   bool saved : 1 = false;      // named in a SAVE statement
   bool initialized : 1 = false;  // in a DATA list or type statement /values/
+  bool equivalenced : 1 = false;
   // referenced as a variable or array: a node holds the type the name had
   bool used : 1 = false;
   // so referenced in an executable statement (not a statement function
   // body): a later ENTRY must not make it a dummy
   bool exec_used : 1 = false;
+  // the bare argument of an intrinsic in a specification statement or
+  // statement function: as used, but may still become an array or PARAMETER
+  bool value_arg : 1 = false;
+  // its implicit type is part of a PARAMETER (K = KIND(X)): a later type
+  // statement must agree and it is no subroutine, but it may still become a
+  // variable or a function
+  bool inquired : 1 = false;
   // referenced as a function or by CALL (not an intrinsic)
   bool called : 1 = false;
-  // referenced as a function in an executable statement, intrinsics
-  // included: no longer a variable or subroutine
+  // referenced as a function, intrinsics included: no longer a variable or
+  // subroutine
   bool func_ref : 1 = false;
   // named by a CALL or a SUBROUTINE interface: a subroutine
   bool sub_ref : 1 = false;
+  // the generic name of an INTERFACE whose functions differ in type: the type
+  // of a reference depends on the arguments
+  bool overloaded : 1 = false;
+  // passed by name as an actual argument, the name of an intrinsic that
+  // cannot be: a later reference to the intrinsic is an error
+  bool passed : 1 = false;
+  // typed by its use in the length of a FUNCTION header (CHARACTER*(N)
+  // FUNCTION F(N)), before the unit's IMPLICIT statements: a type statement
+  // may still repeat the type
+  bool header : 1 = false;
+  // the function of an INTERFACE body with a CHARACTER*(expr) length: typed
+  // CHARACTER*(*), but its references have a length
+  bool explicit_length : 1 = false;
 };
 
 // Names declared in one program unit plus its IMPLICIT typing rules. Lookup

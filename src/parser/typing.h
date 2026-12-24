@@ -16,8 +16,8 @@
 namespace f77i {
 
 // Static F77 typing rules as gfortran -std=legacy applies them (ADR-016,
-// ADR-024). An operator's result is TY::UNKNOWN when an operand's type does
-// not fit: those type errors are left to the interpreter.
+// ADR-024). An operator's result is TY::UNKNOWN when an operand's type is
+// UNKNOWN or does not fit, which the parser reports.
 
 bool is_numeric(TY type);
 // INTEGER, DOUBLE PRECISION, ...; "type" for VOID and UNKNOWN
@@ -43,15 +43,29 @@ enum class IR : int {
   SAME,   // the arguments' common type, keeping the largest kind
   ABS,    // as SAME, but COMPLEX*n gives REAL*(n/2)
   PART,   // REAL, AIMAG: COMPLEX*n gives REAL*(n/2), others default REAL
+  FIRST,  // the first argument's type (HUGE, ISHFT, ADJUSTL)
+  LAST,   // the last argument's type (BESJN)
+  PROMOTE,  // fixed promoted with the arguments' types (COMPLEX)
+  OTHER,  // not typed: UNKNOWN (array-valued RESHAPE, TRANSFER)
 };
 
 // No upper bound on the argument count (MAX, MIN and their specific names).
 constexpr s::uint8_t MANY_ARGS = UINT8_MAX;
 
+// What the bare name of a procedure is as an argument (SIN(F)): nothing
+// special, a value (an error for a procedure), a value unless it is only
+// EXTERNAL, with no type and never referenced (INT(F)), or the procedure
+// itself (CALL S(F), LOC(F)).
+enum class BareArg : s::uint8_t { NONE, VALUE, EXTERNAL, PROCEDURE };
+
 struct IntrinsicInfo {
   FunType fixed;
   IR rule;
-  s::uint8_t domain;  // bit per TY the typed arguments may have
+  // bit per TY the typed arguments may have; the second and the third
+  // argument have their own domain when it is not 0 (SCALE(X, I))
+  s::uint8_t domain;
+  s::uint8_t domain2;
+  s::uint8_t domain3;
   // argument counts gfortran accepts, a KIND argument included
   // (INT(A, KIND), CMPLX(X, Y, KIND))
   s::uint8_t min_args;
@@ -65,8 +79,23 @@ struct IntrinsicInfo {
   // leading arguments whose types are checked: INDEX(S, T, BACK) checks
   // the two strings
   s::uint8_t checked;
-  // the typed arguments have one type and kind (SIGN, ATAN2)
-  bool same_kind;
+  // leading arguments with one type and kind (SIGN, ATAN2: 2), 0 for none
+  s::uint8_t same_kind;
+  BareArg bare_arg;
+  // may be passed as an actual argument (SIN; not MAX, DERF)
+  bool passable : 1;
+  // a type statement for the name (REAL*8 RAND) may change the type of a
+  // reference in gfortran, which ignores it for most names
+  bool declarable : 1;
+  // the first argument is an array (SIZE, SUM)
+  bool array : 1;
+  // a reference whose arguments are constant is a constant (IAND, not RAND)
+  bool constant : 1;
+  // the value does not depend on the arguments' values (KIND, LEN, SIZE): an
+  // array bound may inquire about any variable
+  bool inquiry : 1;
+  // an inquiry about the argument's type only, always a constant (HUGE)
+  bool model : 1;
 };
 static_assert(sizeof(IntrinsicInfo) <= 32);
 
@@ -76,19 +105,25 @@ s::optional<s::reference_wrapper<const IntrinsicInfo>> find_intrinsic(
     s::string_view name);
 // A function gfortran knows beyond the F77 table (MIL-STD-1753 IAND,
 // ISHFT, BTEST; DFLOAT, CDABS, HUGE, LEN_TRIM, SCAN, SIND, NORM2, ...; 233
-// names, binary search): not typed here, but it needs no type under
-// IMPLICIT NONE.
-bool is_gnu_intrinsic(s::string_view name);
-// Position of the KIND argument of a function of that list, 0 for none:
-// SCAN(STRING, SET, BACK, KIND) has 3.
-s::uint8_t gnu_kind_index(s::string_view name);
+// names, binary search), with its result type, argument counts and types.
+s::optional<s::reference_wrapper<const IntrinsicInfo>> find_gnu_intrinsic(
+    s::string_view name);
 // A subroutine gfortran knows (EXIT, FLUSH, GETARG, ETIME, SLEEP, ...; 74
 // names probed with CALL, binary search).
 bool is_gnu_intrinsic_subroutine(s::string_view name);
-// an argument of type type fits the intrinsic's domain and kind
-bool intrinsic_accepts(const IntrinsicInfo& info, FunType type);
-// the types an argument may have: "REAL or COMPLEX", "INTEGER*4", ...
-s::string intrinsic_domain_text(const IntrinsicInfo& info);
+// argument i (from 0) of count typed ones may be of type type
+bool intrinsic_accepts(
+    const IntrinsicInfo& info,
+    FunType type,
+    s::size_t i,
+    s::size_t count);
+// argument i may be of any type, a Hollerith constant included (KIND)
+bool accepts_any(const IntrinsicInfo& info, s::size_t i, s::size_t count);
+// the types argument i may have: "REAL or COMPLEX", "INTEGER*4", ...
+s::string intrinsic_domain_text(
+    const IntrinsicInfo& info,
+    s::size_t i,
+    s::size_t count);
 // false when two known numeric arguments of a SAME/ABS intrinsic differ in
 // type (INTEGER, REAL/DOUBLE, COMPLEX): gfortran rejects MAX(1, 2.0)
 bool same_type_args(const IntrinsicInfo& info, s::span<const FunType> args);

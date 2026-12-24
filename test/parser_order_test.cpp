@@ -26,7 +26,7 @@ namespace {
 
 struct ErrorCase {
   std::initializer_list<std::string> lines;
-  const char* error;
+  std::string error;
 };
 
 template <typename T>
@@ -697,7 +697,10 @@ TEST_F(ParserOrderTest, CallAndFunctionReference) {
       "CALL T(H)", "X = H(1.0)", "CALL T(H)", "CALL F(F)"}, ""},
     // a statement function may be defined after a reference to its name
     {{"H(X) = F(X)", "F(X) = X", "Y = H(1.0) + F(2.0)"}, ""},
-    {{"H(X) = SIN(X)", "DIMENSION SIN(3)", "SIN(1) = 1", "X = SIN(1)"}, ""},
+    {{"H(X) = SIN(X)", "DIMENSION SIN(3)"}, ""},
+    // gfortran: "'x' argument of 'sin' intrinsic at (1) must be REAL"
+    {{"H(X) = SIN(X)", "DIMENSION SIN(3)", "SIN(1) = 1"},
+     "line 3: 'SIN' is a procedure, not a variable"},
     {{"INTERFACE", "SUBROUTINE F(X)", "END SUBROUTINE", "END INTERFACE",
       "CALL F(1.0)", "CALL T(F)"}, ""},
     {{"INTERFACE", "SUBROUTINE F(X)", "END SUBROUTINE", "END INTERFACE",
@@ -753,6 +756,279 @@ TEST_F(ParserOrderTest, EntryDummyProcedures) {
      "is a dummy argument"},
     {{"SUBROUTINE S(A)", "X = B", "RETURN", "ENTRY E(B)", "CALL B"},
      "line 5: 'B' is a variable, not a subroutine"},
+  });
+}
+
+// F(...) is no function after F has been used as a variable (gfortran:
+// "Unclassifiable statement", "PROCEDURE attribute conflicts ...").
+TEST_F(ParserOrderTest, VariableThenFunctionReference) {
+  const std::string f = "'F' is a variable, not a function or array";
+  const std::string two = "line 2: " + f;
+  expect_errors({
+    {{"F = 1", "X = F(1.0)"}, two},
+    {{"X = F", "X = F(1.0)"}, two},
+    {{"READ *, F", "X = F(1.0)"}, two},
+    {{"DO 1 F = 1, 2", "X = F(1.0)", "    1 CONTINUE"}, two},
+    {{"COMMON F", "X = F(1.0)"}, two},
+    {{"SAVE F", "X = F(1.0)"}, two},
+    {{"DATA F /1.0/", "X = F(1.0)"}, two},
+    {{"EQUIVALENCE (F, G)", "X = F(1.0)"}, two},
+    {{"X = SIN(F)", "X = F(1.0)"}, two},
+    {{"H(X) = X + F", "X = F(1.0)"}, two},
+    {{"F = F(1.0)"}, "line 1: " + f},
+    {{"X = F + F(1.0)"}, "line 1: " + f},
+    {{"PARAMETER (F = 1.0)", "X = F(1.0)"},
+     "line 2: 'F' is a PARAMETER, not a function or array"},
+    // intrinsics too
+    {{"LEN = 2", "I = LEN('A')"},
+     "line 2: 'LEN' is a variable, not a function or array"},
+    {{"SCAN = 2", "I = SCAN('A', 'B')"},
+     "line 2: 'SCAN' is a variable, not a function or array"},
+    // a name only passed or typed is still open
+    {{"CALL T(F)", "X = F(1.0)"}, ""},
+    {{"REAL F", "X = F(1.0)", "CALL T(F)"}, ""},
+    {{"MAX = 1", "SUM = 0", "SUM = SUM + MAX", "CALL T(SUM, INDEX)"}, ""},
+    // the dummy of a statement function is another name
+    {{"H(F) = F + 1", "X = H(1.0)"}, ""},
+    {{"H(F) = 1.0", "X = F(1.0)"}, ""},
+  });
+}
+
+// A reference in a statement function body or a specification expression
+// makes the name a function like one in an executable statement.
+TEST_F(ParserOrderTest, FunctionReferenceInSpecifications) {
+  expect_errors({
+    {{"P(X) = F(X)", "F = 1"},
+     "line 2: 'F' is a procedure, not a variable"},
+    {{"P(X) = F(X)", "CALL F"}, "line 2: 'F' is a function, not a subroutine"},
+    {{"P(X) = F(X)", "Y = F"},
+     "line 2: procedure 'F' requires an argument list"},
+    {{"DIMENSION A(MAX(1, 2))", "MAX = 1"},
+     "line 2: 'MAX' is a procedure, not a variable"},
+    {{"DIMENSION A(MAX(1, 2))", "CALL MAX"},
+     "line 2: 'MAX' is a function, not a subroutine"},
+    {{"CHARACTER*(MAX(1, 2)) C", "MAX = 1"},
+     "line 2: 'MAX' is a procedure, not a variable"},
+    {{"PARAMETER (I = MAX(1, 2))", "COMMON MAX"},
+     "line 2: procedure 'MAX' cannot appear in COMMON"},
+    {{"P(X) = F(X)", "F(X) = X", "Y = P(1.0) + F(2.0)"}, ""},
+    {{"P(X) = F(X)", "EXTERNAL F", "CALL T(F)"}, ""},
+    {{"P(X) = F(X)", "REAL F"}, ""},
+    {{"DIMENSION A(MAX(1, 2))", "INTEGER MAX", "I = MAX(1, 2)"}, ""},
+    {{"DIMENSION A(MAX(1, 2))", "INTRINSIC MAX"}, ""},
+  });
+}
+
+// The bare argument of an intrinsic is a value, but may still become an
+// array or a PARAMETER; one whose type is settled also a procedure.
+TEST_F(ParserOrderTest, BareIntrinsicArgument) {
+  expect_errors({
+    {{"P(X) = SIN(A)", "PARAMETER (A = 1.0)"}, ""},
+    {{"P(X) = KIND(A)", "DIMENSION A(3)"}, ""},
+    {{"CHARACTER*3 C", "PARAMETER (N = LEN(C))", "DIMENSION C(N)",
+      "C(3) = 'ABC'"}, ""},
+    {{"REAL F", "PARAMETER (K = KIND(F))", "X = F(1.0)"}, ""},
+    {{"PARAMETER (K = KIND(K))"}, ""},
+    {{"PARAMETER (K = KIND(F))", "X = F(1.0)"}, ""},
+    {{"PARAMETER (K = KIND(X))", "DOUBLE PRECISION X"},
+     "line 2: 'X' already has the implicit type REAL from an earlier use; "
+     "declare it DOUBLE PRECISION before that"},
+    {{"P(X) = SIN(A)", "CALL A"},
+     "line 2: 'A' is a variable, not a subroutine"},
+    {{"P(X) = SIN(A)", "EXTERNAL A"}, "line 2: 'A' cannot be EXTERNAL"},
+    {{"EXTERNAL F", "X = SIN(F)"},
+     "line 2: procedure 'F' requires an argument list"},
+  });
+}
+
+// ABS, INT, INT2, INT8 and RANGE take the name of an EXTERNAL procedure with
+// no type that the unit has not referenced (gfortran).
+TEST_F(ParserOrderTest, ExternalNameAsIntrinsicArgument) {
+  auto needs_list = [](int line, const std::string& name) {
+    return "line " + std::to_string(line) + ": procedure '" + name +
+           "' requires an argument list";
+  };
+  expect_errors({
+    {{"EXTERNAL F", "X = ABS(F)", "I = INT(F) + INT8(F) + RANGE(F)"}, ""},
+    {{"EXTERNAL F", "REAL F", "I = LOC(F)"}, ""},
+    {{"Y = F(1.0)", "X = ABS(F)"}, needs_list(2, "F")},
+    {{"REAL F", "EXTERNAL F", "X = ABS(F)"}, needs_list(3, "F")},
+    {{"EXTERNAL F", "Y = F(1.0)", "I = RANGE(F)"}, needs_list(3, "F")},
+    {{"INTRINSIC SIN", "X = ABS(SIN)"}, needs_list(2, "SIN")},
+    {{"X = INT(F)", "Y = F(1.0)"},
+     "line 2: 'F' is a variable, not a function or array"},
+    {{"IMPLICIT NONE", "INTEGER I", "EXTERNAL F", "I = INT(F)"},
+     "line 4: function 'F' has no IMPLICIT type"},
+  });
+}
+
+// The name of a FUNCTION is its result, not storage of its own (gfortran:
+// "PROCEDURE attribute conflicts with SAVE attribute in 'f'").
+TEST_F(ParserOrderTest, FunctionNameIsNoStorage) {
+  const std::string f = "line 2: 'F' is the name of the FUNCTION and cannot ";
+  expect_errors({
+    {{"FUNCTION F(X)", "SAVE F", "F = 1"}, f + "be saved"},
+    {{"FUNCTION F(X)", "COMMON F", "F = 1"}, f + "appear in COMMON"},
+    {{"FUNCTION F(X)", "DATA F /1/", "F = 1"}, f + "appear in DATA"},
+    {{"REAL FUNCTION F(X)", "EQUIVALENCE (F, G)", "F = 1"},
+     f + "appear in EQUIVALENCE"},
+    {{"FUNCTION F(X)", "F(Y) = Y + 1"}, f + "be a statement function"},
+    {{"FUNCTION F(X)", "PARAMETER (F = 1.0)"}, f + "be a PARAMETER"},
+    {{"FUNCTION F(X)", "EXTERNAL F"}, f + "be EXTERNAL"},
+    {{"FUNCTION F(X)", "EQUIVALENCE (E, G)", "F = 1", "ENTRY E(X)"},
+     "line 4: ENTRY name 'E' cannot be in EQUIVALENCE"},
+    {{"FUNCTION F(X)", "REAL F", "SAVE", "SAVE G", "COMMON H", "F = 1"}, ""},
+  });
+}
+
+// A procedure is no variable in a later specification or DATA statement and
+// the reverse.
+TEST_F(ParserOrderTest, ProcedureAndStorageConflicts) {
+  expect_errors({
+    {{"CALL F", "DATA F /1.0/"}, "line 2: procedure 'F' cannot appear in DATA"},
+    {{"X = F(1.0)", "DATA F /1.0/"},
+     "line 2: procedure 'F' cannot appear in DATA"},
+    {{"EQUIVALENCE (G, H)", "CALL G"},
+     "line 2: 'G' is a variable, not a subroutine"},
+    {{"EQUIVALENCE (G, H)", "EXTERNAL G"}, "line 2: 'G' cannot be EXTERNAL"},
+    {{"EQUIVALENCE (G, H)", "G(X) = X"},
+     "line 2: 'G' is a variable, not a statement function or array"},
+    {{"F(X) = X", "COMMON F"},
+     "line 2: procedure 'F' cannot appear in COMMON"},
+    {{"F(X) = X", "F(Y) = Y"},
+     "line 2: 'F' is a statement function, not a variable"},
+    {{"P(X) = F(X)", "PARAMETER (F = 1.0)"},
+     "line 2: PARAMETER 'F' must not be a procedure"},
+    {{"H(X) = X + A", "PARAMETER (A = 1.0)"},
+     "line 2: PARAMETER 'A' must not be a variable"},
+    {{"H(F) = F(1.0)"},
+     "line 1: statement function dummy argument 'F' cannot be referenced as "
+     "a function"},
+    {{"EXTERNAL F", "H(F) = F(1.0)"},
+     "line 2: statement function dummy argument 'F' cannot be referenced as "
+     "a function"},
+    {{"H(X) = X", "DATA X /1.0/", "X = X + 1"}, ""},
+    {{"EQUIVALENCE (F, G)", "DIMENSION F(3)", "CALL T(F)"}, ""},
+  });
+}
+
+// gfortran: "Global name 'f' at (1) is already being used as a FUNCTION at
+// (2)", for a name the file does not define.
+TEST_F(ParserOrderTest, UndefinedNameIsFunctionOrSubroutine) {
+  const std::string as_function =
+      "line 4: global name 'F' is already being used as a FUNCTION at line 1";
+  expect_errors({
+    {{"X = F(1.0)", "END", "SUBROUTINE Q", "CALL F(1.0)"}, as_function},
+    {{"CALL F(1.0)", "END", "SUBROUTINE Q", "X = F(1.0)"},
+     "line 4: global name 'F' is already being used as a SUBROUTINE at "
+     "line 1"},
+    {{"P(X) = F(X)", "END", "SUBROUTINE Q", "CALL F(1.0)"}, as_function},
+    // intrinsic functions are no global names, CALL SIN and EXTERNAL SIN are
+    {{"X = SIN(1.0)", "END", "SUBROUTINE Q", "CALL SIN(1.0)"}, ""},
+    {{"CALL SIN(1.0)", "END", "SUBROUTINE Q", "EXTERNAL SIN",
+      "X = SIN(1.0)"},
+     "line 5: global name 'SIN' is already being used as a SUBROUTINE at "
+     "line 1"},
+    {{"CALL FLUSH(6)", "END", "SUBROUTINE Q", "EXTERNAL FLUSH",
+      "X = FLUSH(6)"}, ""},
+    // nor are dummies and statement functions, also defined after the use
+    {{"X = F(1.0)", "END", "SUBROUTINE Q(F)", "CALL F(1.0)"}, ""},
+    {{"CALL F(1.0)", "END", "SUBROUTINE Q", "P(X) = F(X)", "F(X) = X"}, ""},
+    // passing or declaring a name says nothing
+    {{"EXTERNAL F", "CALL T(F)", "END", "SUBROUTINE Q", "X = F(1.0)", "END",
+      "SUBROUTINE R", "CALL T(F)"}, ""},
+  });
+}
+
+// A name passed without a type must be a procedure by the end of the unit.
+TEST_F(ParserOrderTest, UntypedArgumentBecomesProcedure) {
+  expect_errors({
+    {{"IMPLICIT NONE", "CALL T(F)", "CALL F(1)"}, ""},
+    {{"IMPLICIT NONE", "CALL F(1)", "CALL T(F)"}, ""},
+    {{"IMPLICIT NONE", "CALL T(F)"},
+     "line 2: symbol 'F' has no IMPLICIT type"},
+    {{"IMPLICIT NONE", "CALL T(F)", "CALL T(F, G)", "CALL F(1)"},
+     "line 3: symbol 'G' has no IMPLICIT type"},
+    {{"IMPLICIT NONE", "CALL T((F))", "CALL F(1)"},
+     "line 2: symbol 'F' has no IMPLICIT type"},
+    {{"IMPLICIT NONE", "CALL T(F)", "END", "SUBROUTINE Q", "CALL F"},
+     "line 2: symbol 'F' has no IMPLICIT type"},
+  });
+}
+
+// gfortran: "Intrinsic 'derf' at (1) is not allowed as an actual argument",
+// if the unit uses the name as the intrinsic; otherwise it is a variable.
+TEST_F(ParserOrderTest, IntrinsicActualArguments) {
+  auto rejected = [](int line, const std::string& name) {
+    return "line " + std::to_string(line) + ": intrinsic '" + name +
+           "' is not allowed as an actual argument";
+  };
+  expect_errors({
+    {{"IMPLICIT NONE", "REAL X", "X = DERF(1D0)", "CALL T(DERF)"},
+     rejected(4, "DERF")},
+    {{"X = DERF(1D0)", "CALL T(DERF)"}, rejected(2, "DERF")},
+    {{"CALL T(DERF)", "X = DERF(1D0)"}, rejected(2, "DERF")},
+    {{"INTRINSIC MAX", "CALL T(MAX)"}, rejected(2, "MAX")},
+    {{"P(X) = FLOAT(I)", "Y = T(FLOAT)"}, rejected(2, "FLOAT")},
+    {{"REAL MAX", "I = MAX(1, 2)", "CALL T(MAX)"}, rejected(3, "MAX")},
+    {{"CALL EXIT(1)", "CALL T(EXIT)"}, rejected(2, "EXIT")},
+    {{"CALL T(DERF, MAX, FLOAT, EXIT)"}, ""},
+    {{"INTEGER MAX", "MAX = 1", "CALL T(MAX)"}, ""},
+    {{"INTRINSIC SIN, NINT", "CALL T(SIN, NINT)"}, ""},
+    {{"IMPLICIT NONE", "REAL X", "X = SIN(1.0) + ZABS((1D0, 2D0))",
+      "CALL T(SIN, ZABS)"}, ""},
+    {{"EXTERNAL DERF", "X = DERF(1.0)", "CALL T(DERF)"}, ""},
+    {{"DIMENSION DERF(3)", "X = DERF(1)", "CALL T(DERF)"}, ""},
+  });
+}
+
+// A name used as a value, also as the bare argument of an intrinsic, is no
+// ENTRY (gfortran: "'x' argument of 'kind' intrinsic must be a data entity").
+TEST_F(ParserOrderTest, EntryNameUsedAsIntrinsicArgument) {
+  const char* used = "line 3: ENTRY name 'E' is already used as a variable";
+  expect_errors({
+    {{"SUBROUTINE S(X)", "P(Q) = KIND(E)", "ENTRY E(X)"}, used},
+    {{"FUNCTION S(X)", "P(Q) = SIN(E)", "ENTRY E(X)"}, used},
+    {{"SUBROUTINE S(X)", "PARAMETER (K = KIND(E))", "ENTRY E(X)"}, ""},
+    {{"SUBROUTINE S(X)", "P(Q) = LOC(E)", "ENTRY E(X)"}, ""},
+  });
+}
+
+// The ENTRY of a FUNCTION may have the name of an intrinsic the unit
+// referenced before it, and is the entry from there on.
+TEST_F(ParserOrderTest, EntryNamedAsReferencedIntrinsic) {
+  expect_errors({
+    {{"FUNCTION G(I)", "G = RAND(I)", "RETURN", "ENTRY RAND(I)",
+      "RAND = 1"}, ""},
+    {{"FUNCTION G(X)", "G = 1", "RETURN", "ENTRY SIN(X)", "G = SIN(X)"},
+     "line 5: 'SIN' cannot be called recursively from its own unit "
+     "(RECURSIVE is not supported)"},
+  });
+}
+
+// The type of a reference to a generic name whose functions differ in type
+// depends on the arguments: it is left unknown, also if the generic name is
+// that of one of the functions.
+TEST_F(ParserOrderTest, OverloadedGenericFunctions) {
+  auto interface = [](const std::string& generic) {
+    return source({
+      "IMPLICIT NONE", "INTERFACE " + generic, "CHARACTER*3 FUNCTION FC(X)",
+      "REAL X", "END FUNCTION", "INTEGER FUNCTION FI(I)", "INTEGER I",
+      "END FUNCTION", "END INTERFACE", "INTEGER K", "CHARACTER*4 C",
+    });
+  };
+  for (const char* g : {"G", "FC"}) {
+    const std::string ref = std::string(" = ") + g;
+    EXPECT_EQ(error_of(interface(g) + source({
+                  "K" + ref + "(1) + 1", "C" + ref + "(1.0) // 'A'",
+                  "C" + ref + "(1.0)", "END"})),
+              "") << g;
+  }
+  // functions that agree give the generic name their type
+  expect_errors({
+    {{"INTERFACE G", "REAL FUNCTION F(X)", "END FUNCTION", "END INTERFACE",
+      "PRINT *, G(1.0) // 'A'"},
+     "line 5: operands of operator '//' are REAL/CHARACTER*1"},
   });
 }
 

@@ -236,6 +236,7 @@ classDiagram
             +FunType return_type
             +CmpStmt body
             +SymbolTable symbols
+            +ASTNode* length
             +Function(name string_view, parameters vector, return_type FunType, body CmpStmt&&, label int)
             +~Function() override
         }
@@ -278,6 +279,7 @@ classDiagram
         }
         class Implicit {
             +vector~ImplicitSpec~ specs
+            +vector~ASTNode*~ lengths
             +bool none
             +Implicit(specs vector~ImplicitSpec~, none bool, label int)
             +~Implicit() override
@@ -435,6 +437,7 @@ classDiagram
             +ASTNode* value
             +optional~long long~ int_value
             +optional~double~ real_value
+            +optional~double~ imag_value
             +FunType type
             +Param(name string_view, value ASTNode*, type FunType, label int)
             +~Param() override
@@ -558,6 +561,8 @@ classDiagram
         class Symbol {
             +is_array() bool
             +is_param() bool
+            +is_variable() bool
+            +is_procedure() bool
             +const vector~ASTNode*~* dims
             +const Param* param
             +FunType type
@@ -569,11 +574,18 @@ classDiagram
             +bool in_common
             +bool saved
             +bool initialized
+            +bool equivalenced
             +bool used
             +bool exec_used
+            +bool value_arg
+            +bool inquired
             +bool called
             +bool func_ref
             +bool sub_ref
+            +bool overloaded
+            +bool passed
+            +bool header
+            +bool explicit_length
         }
         class SymbolTable {
             -unordered_map~string, Symbol, KeyHash, equal_to~ mSymbols
@@ -617,10 +629,26 @@ classDiagram
             +bool hollerith
             +bool boz
         }
+        class FoldTask {
+            +const ASTNode* node
+            +size_t operands
+            +bool ready
+            +bool reads
+        }
+        class Folded {
+            +optional~long long~ n
+            +optional~double~ x
+            +bool constant
+            +bool called
+            +optional~complex~double~~ z
+            +real() optional~double~
+            +complex() optional~complex~double~~
+        }
         class DK {
             <<enumeration>>
             BOUND_VAR ASSUMED_LENGTH SAVED_BLOCK ASSIGNED_GOTO ASSIGNED_FORMAT
             BLOCK_DATA_COMMON LENGTH_VAR AUTOMATIC ASSUMED_FUNCTION ENTRY_DUMMY
+            UNTYPED_ARG BOUND_ARG UNTYPED_NAME
         }
         class LR {
             <<enumeration>>
@@ -736,28 +764,41 @@ classDiagram
             +sized_type(type TY, len size_t) optional~FunType~
             +real_of_size(size size_t) FunType
             +find_intrinsic(name string_view) optional~reference_wrapper~const IntrinsicInfo~~
-            +is_gnu_intrinsic(name string_view) bool
-            +gnu_kind_index(name string_view) uint8_t
+            +find_gnu_intrinsic(name string_view) optional~reference_wrapper~const IntrinsicInfo~~
             +is_gnu_intrinsic_subroutine(name string_view) bool
-            +intrinsic_accepts(info IntrinsicInfo, type FunType) bool
-            +intrinsic_domain_text(info IntrinsicInfo) string
+            +intrinsic_accepts(info IntrinsicInfo, type FunType, i size_t, count size_t) bool
+            +accepts_any(info IntrinsicInfo, i size_t, count size_t) bool
+            +intrinsic_domain_text(info IntrinsicInfo, i size_t, count size_t) string
             +same_type_args(info IntrinsicInfo, args span~const FunType~) bool
             +intrinsic_result(info IntrinsicInfo, args span~const FunType~) FunType
         }
+        class BareArg {
+            <<enumeration>>
+            NONE VALUE EXTERNAL PROCEDURE
+        }
         class IR {
             <<enumeration>>
-            FIXED SAME ABS PART
+            FIXED SAME ABS PART FIRST LAST PROMOTE OTHER
         }
         class IntrinsicInfo {
             +FunType fixed
             +IR rule
             +uint8_t domain
+            +uint8_t domain2
+            +uint8_t domain3
             +uint8_t min_args
             +uint8_t max_args
             +uint8_t kind_index
             +uint8_t arg_size
             +uint8_t checked
-            +bool same_kind
+            +uint8_t same_kind
+            +BareArg bare_arg
+            +bool passable
+            +bool declarable
+            +bool array
+            +bool constant
+            +bool inquiry
+            +bool model
         }
         class parser_util_h {
             <<free functions>>
@@ -771,6 +812,9 @@ classDiagram
             +fits_integer_kind(v long long, size size_t) bool
             +truncated(d double, size size_t) optional~long long~
             +to_float(d double) double
+            +real_text(text string_view) double
+            +extent(lo long long, hi long long) optional~long long~
+            +operands(node ASTNode*) vector~const ASTNode*~
             +same_name(a string_view, b string_view) bool
             +quoted(name string_view) string
             +subscripts(item ASTNode*) vector~const ASTNode*~
@@ -783,6 +827,13 @@ classDiagram
             +boz_arguments(name string_view) size_t
             +node_type(node ASTNode*) FunType
             +fold_left_chain(node ASTNode*, follow Follow, leaf Leaf, step Step) auto
+            +same_type(a FunType, b FunType) bool
+        }
+        class Pending {
+            +Expr left
+            +const Token* at
+            +const Token* start
+            +int level
         }
         class NestingGuard {
             +Parser& parser
@@ -791,6 +842,8 @@ classDiagram
         }
         class Parser {
             +MAX_NESTING$ int
+            +MAX_BOUND_CHAIN$ int
+            +MAX_FOLDED_BUCKETS$ size_t
             -vector~Token~& mTokens
             -const SourceMap* mMap
             -SymbolTable* mSymbols
@@ -802,20 +855,29 @@ classDiagram
             -vector~GlobalRef~ mGlobalRefs
             -vector~GlobalName~ mGlobalNames
             -vector~size_t~ mMatch
+            -vector~Pending~ mPending
             -umap~const Param*, optional~string~~ mParamChars
+            -umap~const ASTNode*, long long~ mBoundValues
+            -uset~string~ mBoundScalars
+            -umap~const ASTNode*, Folded~ mFolded
+            -vector~Folded~ mFoldValues
+            -vector~FoldTask~ mFoldTasks
+            -const ASTNode* mBoundCut
             -string_view mStmtName
             -size_t mMatchBase
             -size_t mPos
             -size_t mEnd
             -Token mEof
             -size_t mExprDepth
+            -bool mParamValue
             -long long mDataBudget
             -size_t mLengthAt
             -int mLabel
+            -int mBoundChain
             -int mNesting
             -bool mInterface
             -bool mExecStmt
-            -bool mDirectArg
+            -BareArg mBareArg
             +Parser(tokens const vector~Token~&, map const SourceMap*)
             +Parser(tokens vector~Token~&&, map const SourceMap*) deleted
             +parse() unique_ptr~TransUnit~
@@ -864,12 +926,20 @@ classDiagram
             #storage_size(name string_view, at Token) optional~long long~
             #storage_offset(item ASTNode*, at Token) optional~long long~
             #at_unit_header() bool
-            #check_unit_name(name Token, what string_view) void
+            #check_unit_name(name Token, what string_view, result bool) void
             #check_order(start Token) void
             #note_use(name string_view) void
+            #note_value_arg(name string_view) void
+            #note_storage(sym Symbol) void
+            #note_untyped(at Token, name string_view) void
+            #note_specified(at Token, name string_view) void
             #note_arg_use(name string_view) void
+            #check_recursion(name Token) void
             #note_call(name Token) void
             #check_call(name Token) void
+            #check_function_ref(name Token) void
+            #note_passed(name Token, info NameInfo) void
+            #check_passed(name Token, intrinsic optional~reference_wrapper~const IntrinsicInfo~~) void
             #add_global_ref(name Token, type FunType, call bool) void
             #check_global_refs(root TransUnit) void
             #add_global_name(name string_view, at Token, kind const char*) void
@@ -892,6 +962,7 @@ classDiagram
             #resolve(name string_view) NameInfo
             #is_stmt_arg(name string_view) bool
             #intrinsic_of(name string_view, info NameInfo) optional~reference_wrapper~const IntrinsicInfo~~
+            #any_intrinsic_of(name string_view, info NameInfo) optional~reference_wrapper~const IntrinsicInfo~~
             #parse_statement() void
             #parse_keyword_statement() unique_ptr~ASTNode~
             #parse_consequent() unique_ptr~ASTNode~
@@ -904,6 +975,7 @@ classDiagram
             #reparse_length(first size_t) unique_ptr~ASTNode~
             #parse_bounds(name Token, common bool) vector~unique_ptr~ASTNode~~
             #check_bound(bound ASTNode*, name Token, common bool) void
+            #check_spec_expr(expr ASTNode*, at Token, own DK, argument DK) void
             #set_dims(name Token, dims vector~ASTNode*~) void
             #parse_dimension(body CmpStmt) void
             #parse_interface(body CmpStmt) void
@@ -927,14 +999,28 @@ classDiagram
             #const_int(node ASTNode*, at Token, env ConstEnv) optional~long long~
             #int_operation(op BinaryOp, l optional~long long~, r optional~long long~, at Token) optional~long long~
             #const_real(node ASTNode*, at Token) optional~double~
+            #fold_real_intrinsic(call Call, at Token) optional~double~
+            #real_intrinsic_value(call Call, x span~const double~, at Token) optional~double~
             #real_operation(op BinaryOp, l optional~double~, r optional~double~, at Token) optional~double~
+            #const_complex(node ASTNode*, at Token) optional~complex~double~~
+            #complex_operation(op BinaryOp, l optional~complex~double~~, r optional~complex~double~~) optional~complex~double~~
+            #constant_inquiry(call Call, intrinsic IntrinsicInfo) bool
+            #inquiry(call Call, intrinsic IntrinsicInfo) optional~long long~
+            #type_inquiry(call Call, intrinsic IntrinsicInfo) optional~long long~
+            #dimension_inquiry(call Call, k long long) optional~long long~
+            #fold_char_inquiry(call Call) optional~long long~
+            #int_intrinsic_value(call Call, values span~const long long~, at Token) optional~long long~
             #fold_intrinsic(call Call, at Token, env ConstEnv) optional~long long~
+            #bound_value(bound ASTNode*, at Token) optional~long long~
             #array_size(sym Symbol, at Token) optional~long long~
             #check_data_item(item ASTNode*, active ConstEnv, at Token) void
             #check_data_element(element Indexing, env ConstEnv, at Token) void
-            #check_const_division(node ASTNode*, at Token) void
-            #zero_complex(node ASTNode*, at Token) bool
-            #scan_division(node ASTNode*, at Token) bool
+            #check_constants(root ASTNode*, at Token, strict bool) void
+            #fold_node(node ASTNode*, parts span~const Folded~, at Token, strict bool) Folded
+            #fold_leaf(node ASTNode*, at Token) Folded
+            #set_value(out Folded, node ASTNode*, at Token) void
+            #folded(node ASTNode*) optional~reference_wrapper~const Folded~~
+            #check_operation(op BinaryOp, l Folded, r Folded, at Token, strict bool) Folded
             #check_const_range(value ASTNode*, target FunType, at Token, what string_view) void
             #check_data_bounds(item ASTNode*, env ConstEnv, at Token, corners bool) void
             #data_runs(item ASTNode*, env ConstEnv, at Token) optional~vector~DataRun~~
@@ -984,29 +1070,39 @@ classDiagram
             #check_not_do_var(name string_view, at Token, what string_view) void
             #param_chars(param Param) optional~string~
             #parse_expr() Expr
-            #parse_or() Expr
-            #parse_and() Expr
-            #parse_not() Expr
+            #push_operator(start Token, left Expr, level int) void
+            #apply_operator(right Expr) Expr
             #logical_operands(op_tok Token, op BOP, left Expr, right Expr) FunType
-            #parse_relational() Expr
             #check_comparison(op_tok Token, op BOP, left Expr, right Expr) void
-            #check_hollerith(op_tok Token, left Expr, right Expr) void
-            #check_hollerith(sign Token, operand Expr) void
-            #parse_concat() Expr
-            #parse_additive() Expr
-            #parse_signed_term() Expr
-            #parse_term() Expr
-            #parse_operand_after_op() Expr
-            #parse_factor() Expr
+            #check_operands(op_tok Token, left Expr, right Expr, concat bool) void
+            #check_sign(sign Token, operand Expr) void
             #parse_primary() Expr
-            #parse_literal() Expr
+            #no_operand() void
+            #parse_literal(negative bool) Expr
+            #literal_kind(at Token, text string_view) optional~size_t~
+            #integer_literal_kind(at Token, text string_view, negative bool) size_t
+            #check_integer_part(at Token, part string_view) void
+            #real_literal_type(at Token, text string_view) FunType
+            #skip_char_kind() bool
+            #known_scalar(node ASTNode*) bool
             #parse_name_ref() Expr
+            #bare_name(name Token) Expr
+            #check_name_ref(name Token) NameInfo
+            #check_not_subroutine(name Token, info NameInfo) void
+            #parse_function_ref(name Token, info NameInfo) Expr
+            #check_function(name Token, info NameInfo) optional~reference_wrapper~const IntrinsicInfo~~
+            #function_ref(name Token, info NameInfo, intrinsic optional~reference_wrapper~const IntrinsicInfo~~, args vector~Expr~) Expr
             #parse_array_element(name string_view, type FunType) Expr
-            #parse_substring(target Expr, equivalence bool) Expr
-            #check_substring(sub Substring, whole FunType, at Token, equivalence bool) void
-            #parse_arg_list(name Token, alt_returns bool, boz size_t, kind size_t) vector~Expr~
+            #parse_substring(target Expr, unchecked bool) Expr
+            #check_index(index Expr, open Token, which string) void
+            #make_substring(open Token, target Expr, first Expr, last Expr, unchecked bool) Expr
+            #check_substring(sub Substring, whole FunType, at Token, equivalence bool) SubstringBounds
+            #parse_arg_list(name Token, alt_returns bool, boz size_t, kind size_t, bare BareArg) vector~Expr~
+            #begin_kind_arg(name Token, args vector~Expr~, kind size_t, seen bool) void
+            #parse_alternate_return(allowed bool) Expr
             #check_stmt_func_args(name Token, args vector~Expr~) void
             #call_type(name Token, info NameInfo, intrinsic optional~reference_wrapper~const IntrinsicInfo~~, args vector~Expr~) FunType
+            #declared_differs(name Token, info NameInfo, in IntrinsicInfo, own FunType, args vector~Expr~) bool
             #check_intrinsic_args(name Token, in IntrinsicInfo, args vector~Expr~, typed size_t) void
             #kind_result(name Token, kind Expr, type TY, result FunType) FunType
         }
@@ -1079,6 +1175,8 @@ classDiagram
     Parser --> typing_h : types expressions and intrinsics
     Parser --> parser_util_h : uses
     Parser --> NestingGuard : one per nesting level (MAX_NESTING)
+    Parser --> Pending : operators waiting for their right operand
+    Pending --> Expr : left operand
     ASTPrinter --> Task : stack of tasks
     Task --> PK : kind
     UnitState --> Deferred : queues END checks
@@ -1094,6 +1192,8 @@ classDiagram
     Parser --> ConstEnv : implied-DO scope
     Parser --> DataRun : checks DATA lists
     Deferred --> DK : kind
+    Parser ..> Folded : check_constants
+    Parser --> FoldTask : nodes check_constants has to visit
     typing_h --> IntrinsicInfo : table
     IntrinsicInfo --> IR : rule
     IntrinsicInfo --> FunType : fixed

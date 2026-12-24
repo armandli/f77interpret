@@ -404,6 +404,20 @@ bool is_name_char(char c) {
   return s::isalnum(static_cast<unsigned char>(c)) or c == '_' or c == '$';
 }
 
+// text[j] follows a constant: returns the byte end of its kind suffix _8 or
+// _NAME (Fortran 90, which gfortran -std=legacy accepts), or j without one.
+s::size_t kind_suffix_end(s::string_view text, s::size_t j) {
+  if (j + 1 >= text.size() or text[j] != '_') return j;
+  s::size_t k = j + 1;
+  if (is_digit(text[k])) {
+    while (k < text.size() and is_digit(text[k])) k++;
+    return k;
+  }
+  if (not s::isalpha(static_cast<unsigned char>(text[k]))) return j;
+  while (k < text.size() and is_name_char(text[k])) k++;
+  return k;
+}
+
 // B, O, Z, or X (rejected), the letter of a BOZ constant
 bool is_boz_letter(char c) {
   char lc = lower(c);
@@ -515,7 +529,7 @@ s::size_t Lexer::tryParseSignedNumber(s::string_view code, s::size_t i) const {
     // optional decimal point
     if (j < n and code[j] == '.') {
       char next = (j + 1 < n) ? code[j + 1] : '\0';
-      if (not s::isalpha(static_cast<unsigned char>(next)) and next != '_') {
+      if (not s::isalpha(static_cast<unsigned char>(next))) {
         j++; // consume '.'
         while (j < n and s::isdigit(static_cast<unsigned char>(code[j])))
           j++;
@@ -534,7 +548,7 @@ s::size_t Lexer::tryParseSignedNumber(s::string_view code, s::size_t i) const {
     if (k != s::string_view::npos) j = k;
   }
 
-  return j;
+  return kind_suffix_end(code, j);
 }
 
 // At the '(' of squeezed text, which has no blanks.
@@ -998,11 +1012,14 @@ void Lexer::scan(
           if (lower(text[j]) == 'd') tt = TT::DBL_LITERAL;
           j = k;
         }
+        j = kind_suffix_end(text, j);
         tokens.push_back(Token{tt, lno, llno, text.substr(i, j - i)});
         i = j;
       } else {
         s::size_t out_end = i + 1;
         TT tt = parseDotToken(out_end, text, i);
+        if (tt == TT::TRUE or tt == TT::FALSE)
+          out_end = kind_suffix_end(text, out_end);
         tokens.push_back(Token{tt, lno, llno, text.substr(i, out_end - i)});
         i = out_end;
       }
@@ -1026,8 +1043,7 @@ void Lexer::scan(
           s::size_t op_end = j;
           bool is_dot_op = parseDotToken(op_end, text, j) != TT::UNKNOWN;
           if (not is_dot_op
-              and ((not s::isalpha(static_cast<unsigned char>(after_dot))
-                    and after_dot != '_')
+              and (not s::isalpha(static_cast<unsigned char>(after_dot))
                    or is_exp_letter)) {
             j++;
             while (j < n and is_digit(text[j])) j++;
@@ -1049,6 +1065,12 @@ void Lexer::scan(
           // else: integer followed by E/D is not an exponent (8DESC),
           // leave the letter for the next token
         }
+        // the kind prefix of a character constant, 1_'A', is a token 1_
+        if (tt == TT::INT_LITERAL and j + 1 < n and text[j] == '_' and
+            text[j + 1] == ' ')
+          j++;
+        else
+          j = kind_suffix_end(text, j);
       }
 
       tokens.push_back(Token{tt, lno, llno, text.substr(i, j - i)});
@@ -1280,7 +1302,9 @@ void Lexer::split_type(
   }
   if (at(i, TT::STAR)) {
     i++;
-    if (at(i, TT::RL_LITERAL) or at(i, TT::DBL_LITERAL))
+    if (at(i, TT::RL_LITERAL) or at(i, TT::DBL_LITERAL) or
+        (at(i, TT::INT_LITERAL) and
+         tokens[i].value.find('_') != s::string_view::npos))
       rescan(tokens, i, st, text);
     if (at(i, TT::LPAREN)) i = matching_paren(tokens, i);
     i++;

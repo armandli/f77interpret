@@ -1,7 +1,6 @@
 #include <cmath>
 #include <cstddef>
 
-#include <chrono>
 #include <initializer_list>
 #include <sstream>
 #include <string>
@@ -105,12 +104,6 @@ TEST_F(ParserSpecTest, CharacterLengthForms) {
   expect_errors({
     {{"CHARACTER*(M) C"},
      "line 1: CHARACTER length must be a constant INTEGER expression"},
-    // not yet: a FUNCTION result's or an IMPLICIT length (gfortran
-    // accepts both)
-    {{"CHARACTER*(N) FUNCTION F(N)", "F = 'A'"},
-     "line 1: CHARACTER length must be a constant INTEGER expression"},
-    {{"SUBROUTINE SB(N)", "IMPLICIT CHARACTER*(N) (C)"},
-     "line 2: CHARACTER length must be a constant INTEGER expression"},
   });
 }
 
@@ -1112,6 +1105,152 @@ TEST_F(ParserSpecTest, KindArgumentResults) {
   });
 }
 
+// The types of the GNU_INTRINSICS table (gfortran -std=legacy): fixed, the
+// first or last argument's, all arguments' or left UNKNOWN (array-valued or
+// polymorphic).
+TEST_F(ParserSpecTest, ExtensionFunctionTypes) {
+  struct Case { const char* expr; TY type; std::size_t size; };
+  const Case cases[] = {
+    {"ACHAR(65)", TY::CHARACTER, 1},
+    {"ADJUSTL(C)", TY::CHARACTER, 5},
+    {"IAND(I, 3)", TY::INTEGER, 4},
+    {"ISHFT(J, 2)", TY::INTEGER, 8},
+    {"SCAN(C, 'A')", TY::INTEGER, 4},
+    {"LEN_TRIM(C)", TY::INTEGER, 4},
+    {"BTEST(I, 2)", TY::LOGICAL, 4},
+    {"DERF(D)", TY::DOUBLE, 8},
+    {"ERF(Y)", TY::REAL, 4},
+    {"ERF(D)", TY::DOUBLE, 8},
+    {"ZABS((1D0, 2D0))", TY::DOUBLE, 8},
+    {"CDSQRT((1D0, 2D0))", TY::COMPLEX, 16},
+    {"HUGE(D)", TY::DOUBLE, 8},
+    {"KIND(1D0)", TY::INTEGER, 4},
+    {"MERGE(D, 1D0, .TRUE.)", TY::DOUBLE, 8},
+    {"CEILING(X)", TY::INTEGER, 4},
+    {"SECOND()", TY::REAL, 4},
+    {"TRANSFER(I, X)", TY::UNKNOWN, 0},
+  };
+  const std::initializer_list<std::string> decls = {
+    "CHARACTER*5 C", "INTEGER*8 J", "DOUBLE PRECISION D",
+  };
+  for (const Case& c : cases) {
+    FunType type = expr_type(parse_expr(
+        c.expr, decls, c.type == TY::CHARACTER ? "CHARACTER*9"
+                       : c.type == TY::LOGICAL ? "LOGICAL"
+                                               : "DOUBLE PRECISION"));
+    EXPECT_EQ(type.type, c.type) << c.expr;
+    if (c.type != TY::UNKNOWN) EXPECT_EQ(type.size, c.size) << c.expr;
+  }
+  EXPECT_TRUE(expr_type(parse_expr("TRIM(C)", decls, "CHARACTER*9")).varlen);
+  // a declared type leaves the name the intrinsic (see
+  // DeclaredTypeOfIntrinsic for its result), the user's own procedure or
+  // array of the name does not
+  expect_errors({
+    {{"INTEGER TRIM", "CHARACTER*4 C", "C = TRIM(C) // 'A'"}, ""},
+    {{"INTEGER IAND", "EXTERNAL IAND", "I = IAND(1, 2, 3) + 1"}, ""},
+    {{"DIMENSION ACHAR(3)", "X = ACHAR(1) + 1"}, ""},
+    {{"TRIM(X) = X + 1", "Y = TRIM(1.0) + 1"}, ""},
+    {{"SUBROUTINE S(TRIM)", "Y = TRIM(1.0) + 1"}, ""},
+    {{"PRINT *, IAND(1, 2)", "END", "SUBROUTINE IAND(I)"}, ""},
+  });
+}
+
+// REAL*8 RAND: gfortran gives the first reference of some intrinsics the
+// declared type, later ones their own. Such a reference is UNKNOWN here,
+// which fits every check in any order; an IMPLICIT type changes nothing.
+TEST_F(ParserSpecTest, DeclaredTypeOfIntrinsic) {
+  expect_errors({
+    // the first reference
+    {{"REAL*8 RAND, Y", "Y = DSQRT(RAND(0))"}, ""},
+    {{"IMPLICIT REAL*8 (A-H, O-Z)", "REAL*8 RAN",
+      "Z = DSQRT(-2.D0 * DLOG(RAN(ISEED)))"}, ""},
+    {{"REAL*8 X, RAN", "X = DLOG(RAN(3))", "END", "REAL*8 FUNCTION RAN(I)",
+      "RAN = I"}, ""},
+    {{"REAL*8 ETIME, D", "DIMENSION T(2)", "D = DSQRT(ETIME(T))"}, ""},
+    {{"INTEGER ISNAN", "IF (ISNAN(X) .NE. 0) STOP"}, ""},
+    // later ones, and all with an INTRINSIC statement
+    {{"REAL*8 AMAX1, D", "D = AMAX1(X, 1.0)", "Y = ALOG(AMAX1(X, 1.0))"}, ""},
+    {{"REAL MAX0", "X = MAX0(I, J)", "DO 1 K = 1, MOD(MAX0(I, J), 3)",
+      "    1 CONTINUE"}, ""},
+    {{"REAL*8 AMAX1", "INTRINSIC AMAX1", "Z = ALOG(AMAX1(X, 1.0))"}, ""},
+    {{"INTEGER AMAX1", "I = IABS(AMAX1(AMAX1(1.0, X), 3.0))"}, ""},
+    {{"REAL*8 SNGL, D", "Y = ALOG(SNGL(EPSILON(D)))"}, ""},
+    // every other place that checks a type
+    {{"INTEGER ISNAN", "I = ISNAN(X)", "IF (ISNAN(X)) STOP"}, ""},
+    {{"REAL MAX0", "CHARACTER*9 C", "DIMENSION A(9)", "X = MAX0(I, J)",
+      "A(MAX0(I, J)) = 1", "PRINT *, C(MAX0(I, J):)",
+      "OPEN (MAX0(I, J), RECL=MAX0(I, J))", "WRITE (MAX0(I, J), *) X"}, ""},
+    // INTEGER CHAR: gfortran accepts 1.0 + CHAR(I) as the first reference
+    // and CHAR(I) // 'A', UNKNOWN fits both
+    {{"INTEGER CHAR, TRIM", "CHARACTER C", "X = 1.0 + CHAR(I) + CHAR(65)",
+      "C = CHAR(I) // TRIM(C)", "X = 1.0 + TRIM(C)"}, ""},
+    // constant references have the intrinsic's type
+    {{"REAL MAX0", "PARAMETER (N = MAX0(1, 2), K = KIND(MAX0(1, 2)))",
+      "DIMENSION A(MAX0(N, K))", "I = MOD(MAX0(1, 2), 3)"}, ""},
+    // nothing changes without a type of its own
+    {{"IMPLICIT REAL*8 (A-H, O-Z)", "Y = DSQRT(RAND(1))"},
+     "line 2: argument of DSQRT must be DOUBLE PRECISION, not REAL"},
+    {{"REAL RAND", "Y = DSQRT(RAND(1))"},
+     "line 2: argument of DSQRT must be DOUBLE PRECISION, not REAL"},
+    {{"REAL*8 SECOND, D", "D = DSQRT(SECOND())"},
+     "line 2: argument of DSQRT must be DOUBLE PRECISION, not REAL"},
+    {{"CHARACTER*7 CHAR", "X = 1.0 + CHAR(I)"},
+     "line 2: operands of operator '+' are REAL/CHARACTER*1"},
+  });
+}
+
+// gfortran: "Missing actual argument 'set' in call to 'scan'", "Too many
+// arguments in call to 'iand'".
+TEST_F(ParserSpecTest, ExtensionFunctionArgumentCounts) {
+  expect_errors({
+    {{"I = SCAN('A', KIND=4)"},
+     "line 1: missing actual argument in call to 'SCAN'"},
+    {{"I = IAND(1)"}, "line 1: missing actual argument in call to 'IAND'"},
+    {{"I = COUNT()"}, "line 1: missing actual argument in call to 'COUNT'"},
+    {{"I = IAND(1, 2, 3)"},
+     "line 1: too many arguments in call to 'IAND'"},
+    {{"I = IARGC(1)"}, "line 1: too many arguments in call to 'IARGC'"},
+    {{"I = SCAN('A', 'B', KIND=4) + IARGC()"}, ""},
+  });
+}
+
+// KIND and LEN depend on their argument's type only: constants wherever one
+// is needed (gfortran).
+TEST_F(ParserSpecTest, KindAndLenOfTypedArguments) {
+  mTree = parse(source({
+    "DOUBLE PRECISION D", "CHARACTER*5 C", "INTEGER*2 I2", "COMPLEX*16 Z",
+    "PARAMETER (K1 = KIND(1D0), K2 = KIND(D), K3 = KIND(I2))",
+    "PARAMETER (K4 = KIND(Z), K5 = KIND('AB'), K6 = KIND(.TRUE.))",
+    "PARAMETER (K7 = KIND(1 + X), L1 = LEN(C))",
+    "PARAMETER (L2 = LEN(C, KIND=4), L3 = LEN(C, 4))",
+    "REAL A(KIND(1D0))", "CHARACTER*(KIND(1D0)) S", "DATA A(KIND(D)) /1./",
+    "X = REAL(1, KIND=KIND(1D0)) + REAL(1, KIND(D))", "END",
+  }));
+  const std::pair<const char*, long long> values[] = {
+    {"K1", 8}, {"K2", 8}, {"K3", 2}, {"K4", 8}, {"K5", 1}, {"K6", 4},
+    {"K7", 4}, {"L1", 5}, {"L2", 5}, {"L3", 5},
+  };
+  for (const auto& [name, value] : values)
+    EXPECT_EQ(symbols(*mTree).find(name)->get().param->int_value, value)
+        << name;
+  EXPECT_EQ(symbols(*mTree).type_of("S").size, 8u);
+  EXPECT_EQ(expr_type(parse_expr("REAL(1, KIND=KIND(1D0))")).type,
+            TY::DOUBLE);
+  expect_errors({
+    {{"EXTERNAL KIND", "PARAMETER (K = KIND(1D0))"},
+     "line 2: PARAMETER 'K': 'KIND' is not an intrinsic function"},
+    {{"PARAMETER (I = IAND(5, 3))", "PARAMETER (J = 1 / (I - 1))"},
+     "line 2: division by zero in a constant expression"},
+    {{"SUBROUTINE S(C)", "CHARACTER*(*) C", "PARAMETER (N = LEN(C, 4))"},
+     "line 3: PARAMETER 'N': 'C' is not a constant"},
+    {{"PARAMETER (K = 1 / (KIND(1.0) - 4))"},
+     "line 1: division by zero in a constant expression"},
+  });
+  // gfortran: "Result of LEN overflows its kind"
+  EXPECT_NE(error_of(source({"CHARACTER*300 C", "I = LEN(C, KIND=1)",
+                             "END"})), "");
+}
+
 // KIND= (Fortran 90) stands at the KIND argument's position; an optional
 // argument omitted before it has no node (gfortran -std=legacy).
 TEST_F(ParserSpecTest, KindKeywordArgument) {
@@ -1138,9 +1277,8 @@ TEST_F(ParserSpecTest, KindKeywordArgument) {
     {"CMPLX((1.0,2.0), KIND=4)", TY::COMPLEX, 8, "CMPLX((1.0,2.0),_,4)"},
     {"CMPLX(Z'3F800000', KIND=4)", TY::COMPLEX, 8,
      "CMPLX(Z'3F800000',_,4)"},
-    // functions beyond the F77 table keep the type of their name
-    {"FLOOR(2.5, KIND=8)", TY::REAL, 4, "FLOOR(2.5,8)"},
-    {"SCAN('A', 'B', KIND=8)", TY::REAL, 4, "SCAN('A','B',_,8)"},
+    {"FLOOR(2.5, KIND=8)", TY::INTEGER, 8, "FLOOR(2.5,8)"},
+    {"SCAN('A', 'B', KIND=8)", TY::INTEGER, 8, "SCAN('A','B',_,8)"},
   };
   for (const Case& c : cases) {
     const ASTNode* e = parse_expr(c.expr, {}, "COMPLEX*32");
@@ -1599,15 +1737,22 @@ TEST_F(ParserSpecTest, IntrinsicArgumentTypeErrorsThrow) {
 // const_int and const_real at every level took 2**depth steps (depth 25
 // took about a minute).
 TEST_F(ParserSpecTest, NestedConversionFoldingIsLinear) {
-  std::string e = "1";
-  for (int k = 0; k < 60; ++k) e = "INT(REAL(" + e + ")+0.5)";
   mConfig.SCMaxCol = 100000;
-  auto start = std::chrono::steady_clock::now();
-  mTree = parse("      INTEGER N\n      PARAMETER (N = " + e + ")\n"
-                "      X = 1.0/REAL(" + e + ")\n      END\n");
-  std::chrono::duration<double> elapsed =
-      std::chrono::steady_clock::now() - start;
-  EXPECT_LT(elapsed.count(), 5.0);
+  // 2 k + 2 levels, up to 482 of Parser::MAX_NESTING
+  auto nest = [](int k) {
+    std::string e = "1";
+    for (int i = 0; i < k; ++i) e = "INT(REAL(" + e + ")+0.5)";
+    return e;
+  };
+  // many statements: a nest of 60 alone is dwarfed by the fixed work
+  expect_linear_parse([&](int k) {
+    std::string text = "      INTEGER N\n      PARAMETER (N = " + nest(k) +
+                       ")\n";
+    for (int i = 0; i < 20; ++i)
+      text += "      X = 1.0/REAL(" + nest(k) + ")\n"
+              "      Z = 2.0**REAL(ICHAR(CHAR(" + nest(k) + ")))\n";
+    return text + "      END\n";
+  }, 60);
   EXPECT_EQ(symbols(*mTree).find("N")->get().param->int_value, 1);
 }
 
@@ -1799,28 +1944,27 @@ TEST_F(ParserSpecTest, ConstantRangeOfTargetKind) {
             "");
 }
 
-// + - * / wrap around in their kind as in gfortran -std=legacy (and at run
-// time); ** past the kind stays an error (gfortran: Result of
-// exponentiation exceeds the range of INTEGER(4)).
-TEST_F(ParserSpecTest, IntegerConstantArithmeticWraps) {
+// + - * / of constants are exact, past their kind's range too, as gfortran
+// -std=legacy folds them; ** past the kind stays an error (gfortran: Result
+// of exponentiation exceeds the range of INTEGER(4)).
+TEST_F(ParserSpecTest, IntegerConstantArithmeticIsExact) {
   mTree = parse(source({
     "PARAMETER (I = 2147483647 + 1, L = -2147483647 - 2)",
     "PARAMETER (K = 65536 * 65536 + 3, M = (-2147483647 - 1) / (-1))",
-    "INTEGER*2 J2, K2", "PARAMETER (J2 = 30000, K2 = J2 + J2)",
+    "INTEGER*2 J2", "PARAMETER (J2 = 30000, K2 = J2 + J2)",
     "PARAMETER (N = ISIGN(-2147483647 - 1, 1))",
     "CHARACTER*(2147483647+1) C",
-    "J = 2147483647 + 1", "END",
+    "J = 2147483647 + 1", "J = 1 / (2147483647 + 1 + 2147483647 + 1)",
+    "J = 2**40", "END",
   }));
   const SymbolTable& st = symbols(*mTree);
-  EXPECT_EQ(st.find("I")->get().param->int_value, -2147483648LL);
-  EXPECT_EQ(st.find("L")->get().param->int_value, 2147483647LL);
-  EXPECT_EQ(st.find("K")->get().param->int_value, 3);
-  EXPECT_EQ(st.find("M")->get().param->int_value, -2147483648LL);
-  EXPECT_EQ(st.find("K2")->get().param->int_value, -5536);
-  EXPECT_EQ(st.find("N")->get().param->int_value, -2147483648LL);
-  // a wrapped length is negative, so 0; gfortran keeps 2147483648 (its
-  // lengths are 64-bit) and rejects LEN(C)
-  EXPECT_EQ(st.type_of("C").size, 0u);
+  EXPECT_EQ(st.find("I")->get().param->int_value, 2147483648LL);
+  EXPECT_EQ(st.find("L")->get().param->int_value, -2147483649LL);
+  EXPECT_EQ(st.find("K")->get().param->int_value, 4294967299LL);
+  EXPECT_EQ(st.find("M")->get().param->int_value, 2147483648LL);
+  EXPECT_EQ(st.find("K2")->get().param->int_value, 60000);
+  EXPECT_EQ(st.find("N")->get().param->int_value, 2147483648LL);
+  EXPECT_EQ(st.type_of("C").size, 2147483648u);
   expect_errors({
     {{"INTEGER*2 I2", "PARAMETER (I2 = 32767 + 1)"},
      "line 2: PARAMETER 'I2' value 32768 exceeds the range of INTEGER*2"},
@@ -1866,6 +2010,10 @@ TEST_F(ParserSpecTest, RealIntrinsicsAndPowersFold) {
   EXPECT_EQ(st.find("U")->get().param->real_value,
             static_cast<double>(std::sqrt(2.0f)));
   expect_errors({
+    // gfortran: "Raising a negative REAL at (1) to a REAL power is
+    // prohibited", "Argument of SQRT at (1) has a negative value"
+    {{"PARAMETER (X = (-8.0)**(1.0/3.0))"},
+     "line 1: a negative number cannot be raised to a REAL power"},
     {{"PARAMETER (X = 1.0/SIN(0.0))"},
      "line 1: division by zero in a constant expression"},
     {{"PARAMETER (X = AMOD(1.0, 0.0))"},
@@ -1881,11 +2029,381 @@ TEST_F(ParserSpecTest, RealIntrinsicsAndPowersFold) {
     {{"X = REAL(1.0D300)"},
      "line 1: constant expression exceeds the range of REAL"},
   });
-  // a negative base with a REAL exponent and a NaN are not folded; gfortran
-  // rejects both (Raising a negative REAL to a REAL power is prohibited,
-  // Argument of SQRT has a negative value): left to the interpreter
-  EXPECT_EQ(error_of(source({"PARAMETER (X = (-8.0)**(1.0/3.0))",
-                             "PARAMETER (Y = SQRT(-1.0))", "END"})), "");
+}
+
+// The bit functions, string functions and kind inquiries fold in constant
+// expressions with gfortran's values.
+TEST_F(ParserSpecTest, ExtensionFunctionsFold) {
+  struct Case { const char* expr; long long value; };
+  const Case cases[] = {
+    {"IAND(12, 10)", 8}, {"IOR(12, 10)", 14}, {"IEOR(12, 10)", 6},
+    {"NOT(5)", -6}, {"ISHFT(1, 4)", 16}, {"ISHFT(-1, -28)", 15},
+    {"ISHFT(1, 32)", 0}, {"ISHFTC(9, 1, 4)", 3}, {"IBSET(0, 31)", INT32_MIN},
+    {"IBCLR(15, 0)", 14}, {"IBITS(255, 4, 3)", 7}, {"SHIFTA(-8, 1)", -4},
+    {"SHIFTR(-1, 31)", 1}, {"POPCNT(-1)", 32}, {"LEADZ(1)", 31},
+    {"TRAILZ(0)", 32}, {"MASKL(1)", INT32_MIN}, {"MODULO(-7, 3)", 2},
+    {"FLOOR(-1.5)", -2}, {"CEILING(-1.5)", -1},
+    {"LEN_TRIM('AB  ')", 2}, {"LEN(TRIM('AB  '))", 2},
+    {"LEN(TRIM('AB ') // 'C')", 3}, {"SCAN('XYZ', 'ZY')", 2},
+    {"VERIFY('AAB', 'A')", 3}, {"LEN(REPEAT('AB', 3))", 6},
+    {"IACHAR(ADJUSTL('A'))", 65}, {"SELECTED_INT_KIND(9)", 4},
+    {"SELECTED_REAL_KIND(10)", 8}, {"HUGE(1)", 2147483647},
+    {"BIT_SIZE(1_8)", 64}, {"SIZE(A)", 12}, {"UBOUND(A, 2)", 5},
+    {"DIGITS(1.0)", 24},
+  };
+  for (const Case& c : cases) {
+    mTree = parse(source({"DIMENSION A(3,2:5)",
+                          std::string("PARAMETER (K = ") + c.expr + ")",
+                          "END"}));
+    EXPECT_EQ(symbols(*mTree).find("K")->get().param->int_value, c.value)
+        << c.expr;
+  }
+  expect_errors({
+    {{"DIMENSION A(IAND(7, 3))", "CHARACTER*(LEN_TRIM('AB ')) C",
+      "DATA A /3*1.0/"}, ""},
+    // gfortran: "'pos' at (1) must be less than BIT_SIZE('i')"
+    {{"I = IBSET(0, 32)"},
+     "line 1: bit position or count of IBSET is out of range"},
+    {{"PARAMETER (I = SHIFTL(1, -1))"},
+     "line 1: bit position or count of SHIFTL is out of range"},
+    {{"I = IBSET(0, 31)", "I = ISHFT(1, 32)", "I = ISHFTC(1, 4, 4)",
+      "I = ISHFTC(1, -32)", "X = ISHFTC(1_8, 33)"}, ""},
+    // gfortran: "The absolute value of SHIFT at (1) must be less than or
+    // equal to SIZE at (2)", "... to BIT_SIZE('I')", "SIZE at (1) must be
+    // positive", "'SIZE' at (1) must be less than or equal to BIT_SIZE('I')"
+    {{"I = ISHFTC(1, 5, 4)"},
+     "line 1: bit position or count of ISHFTC is out of range"},
+    {{"I = ISHFTC(1, 33)"},
+     "line 1: bit position or count of ISHFTC is out of range"},
+    {{"I = ISHFTC(1, 1, 0)"},
+     "line 1: bit position or count of ISHFTC is out of range"},
+    {{"PARAMETER (I = ISHFTC(1, 1, 33))"},
+     "line 1: bit position or count of ISHFTC is out of range"},
+  });
+}
+
+// Bounds and lengths near 2**63 (UBSan: the differences overflowed); a size
+// past 64 bits is unknown, STORAGE_SIZE wraps as in gfortran.
+TEST_F(ParserSpecTest, ExtentsPastSixtyFourBits) {
+  const char* a = "DIMENSION A(-9223372036854775807_8:9223372036854775807_8)";
+  const char* c = "CHARACTER*(9223372036854775807_8) C";
+  expect_errors({
+    {{a, "DATA A(1) /1.0/"}, ""},
+    {{a, "EQUIVALENCE (A(1), B), (A(2), D)", "COMMON B"}, ""},
+    {{a, "K = SIZE(A)", "K = SIZE(A, 1)"}, ""},
+    {{a, "PARAMETER (K = SIZE(A))"},
+     "line 2: PARAMETER 'K': a reference to the intrinsic 'SIZE' is not a "
+     "constant"},
+    {{"DIMENSION A(4000000000_8, 4000000000_8)", "DATA A(1, 1) /1.0/"}, ""},
+    {{"INTEGER*8 I", "DIMENSION A(2)",
+      "DATA (A(1), I = 0, 9223372036854775807_8) /1.0/"}, ""},
+    {{"CHARACTER*4 C",
+      "PRINT *, C(9223372036854775807_8:-9223372036854775807_8)"}, ""},
+    {{c, "X = STORAGE_SIZE(C)", "X = SIZEOF(C)"}, ""},
+    // no trip: A(3) is not initialized
+    {{"DIMENSION A(2)", "DATA (A(I), I = 3, 1, 5), A /1.0, 2.0/"}, ""},
+  });
+  mTree = parse(source({c, "PARAMETER (K = STORAGE_SIZE(C))", "END"}));
+  EXPECT_EQ(symbols(*mTree).find("K")->get().param->int_value, -8);
+}
+
+// A DIMENSION after SIZEOF(X) or RANK(X) in a bound changes the bound.
+TEST_F(ParserSpecTest, BoundsOfArraysDimensionedLater) {
+  expect_errors({
+    {{"DIMENSION B(SIZEOF(X))", "DIMENSION X(8)", "DATA B(32) /1.0/"}, ""},
+    {{"DIMENSION B(SIZEOF(X)), D(SIZE(B))", "DIMENSION X(8)",
+      "DATA D(32) /1.0/"}, ""},
+    {{"DIMENSION B(RANK(X)+1)", "DIMENSION X(8, 2)", "DATA B(3) /1.0/"}, ""},
+    {{"DIMENSION B(SIZEOF(X))", "DATA B(5) /1.0/"},
+     "line 2: DATA element of 'B' above the array upper bound"},
+  });
+}
+
+// An INTEGER operand of a REAL*4 or COMPLEX*8 operation is rounded to REAL*4
+// first, an exponent is not (gfortran's values).
+TEST_F(ParserSpecTest, IntegerOperandsAreConvertedFirst) {
+  struct Case { const char* expr; long long value; };
+  const Case cases[] = {
+    {"16777217+0.5", 16777216}, {"0.5+16777217", 16777216},
+    {"16777217/1.0", 16777216}, {"16777217+0.5D0", 16777217},
+    {"MAX(16777217+0.25, 1.0)", 16777216}, {"16777217**1.0", 16777216},
+    {"16777217+(0.0,0.0)", 16777216}, {"2.0**25", 33554432},
+  };
+  for (const Case& c : cases) {
+    mTree = parse(source({std::string("PARAMETER (K = ") + c.expr + ")",
+                          "END"}));
+    EXPECT_EQ(symbols(*mTree).find("K")->get().param->int_value, c.value)
+        << c.expr;
+  }
+}
+
+// A minus sign makes room for the smallest value of the literal's kind in a
+// DATA value list, not in an expression (gfortran).
+TEST_F(ParserSpecTest, SmallestIntegersInData) {
+  expect_errors({
+    {{"DATA I /-2147483648/, J /- 2147483648_4/"}, ""},
+    {{"INTEGER*1 I(3)", "DATA I /3*-128_1/"}, ""},
+    {{"INTEGER*2 I /-32768_2/, J(2) /2*-32768/"}, ""},
+    {{"PARAMETER (K = 8)", "INTEGER*8 I, J",
+      "DATA I, J /-9223372036854775808_8, -9223372036854775808_K/"}, ""},
+    {{"DATA X /-2147483648/"}, ""},
+    {{"COMPLEX Z", "DATA Z /(-2147483648, 1)/"}, ""},
+    {{"DATA I /-2147483649/"},
+     "line 1: integer constant 2147483649 is too big for INTEGER*4"},
+    {{"DATA I /2147483648/"},
+     "line 1: integer constant 2147483648 is too big for INTEGER*4"},
+    {{"DATA I /+2147483648/"},
+     "line 1: integer constant 2147483648 is too big for INTEGER*4"},
+    {{"INTEGER*1 I", "DATA I /-129_1/"},
+     "line 2: integer constant 129_1 is too big for INTEGER*1"},
+    {{"INTEGER*2 I", "DATA I /-2147483648/"},
+     "line 2: DATA value -2147483648 exceeds the range of INTEGER*2"},
+    {{"DATA I /-9223372036854775808_8/"},
+     "line 1: DATA value -9223372036854775808 exceeds the range of INTEGER"},
+    {{"I = -2147483648"},
+     "line 1: integer constant 2147483648 is too big for INTEGER*4"},
+    {{"PARAMETER (I = -2147483648)"},
+     "line 1: integer constant 2147483648 is too big for INTEGER*4"},
+    // gfortran: "Syntax error in DATA statement"
+    {{"COMPLEX Z", "DATA Z /-(1.0, 1.0)/"},
+     "line 2: sign before a COMPLEX constant in a DATA value list"},
+  });
+}
+
+// A name whose length comes from IMPLICIT CHARACTER*(N) is an automatic
+// object like one of CHARACTER*(N) C, unless a type statement types it.
+TEST_F(ParserSpecTest, ImplicitLengthsMakeAutomaticObjects) {
+  const char* s = "SUBROUTINE S(N)";
+  const char* implicit = "IMPLICIT CHARACTER*(N) (C)";
+  expect_errors({
+    {{s, implicit, "DATA C /'A'/"},
+     "line 3: automatic object 'C' with a non-constant length cannot be in "
+     "DATA"},
+    {{s, implicit, "EQUIVALENCE (C, D)"},
+     "line 3: automatic object 'C' with a non-constant length cannot be in "
+     "EQUIVALENCE"},
+    {{s, implicit, "COMMON /B/ C"},
+     "line 3: automatic object 'C' with a non-constant length cannot be in "
+     "COMMON"},
+    {{s, implicit, "DIMENSION C(3)", "SAVE C"},
+     "line 4: automatic object 'C' with a non-constant length cannot have "
+     "the SAVE attribute"},
+    {{s, implicit, "CHARACTER*4 C", "DATA C /'A'/", "SAVE C"}, ""},
+    {{s, implicit, "SAVE C", "INTEGER C"}, ""},
+    {{s, implicit, "SAVE", "C = 'A'"}, ""},
+    {{s, implicit, "PARAMETER (C = 'AB')"}, ""},
+    {{"SUBROUTINE S(N, C)", implicit, "C = 'A'"}, ""},
+  });
+}
+
+// Kind suffixes of constants (1_8, 1.0_K, .TRUE._4) and kind prefixes of
+// character constants (1_'A') size the constant (gfortran -std=legacy).
+TEST_F(ParserSpecTest, KindSuffixedLiterals) {
+  struct Case { const char* expr; TY type; std::size_t size; };
+  const Case cases[] = {
+    {"2147483647_8", TY::INTEGER, 8}, {"4294967296_8", TY::INTEGER, 8},
+    {"1_2", TY::INTEGER, 2}, {"1_K8", TY::INTEGER, 8},
+    {"1.0_8", TY::DOUBLE, 8}, {"1._8", TY::DOUBLE, 8}, {".5E1_4", TY::REAL, 4},
+    {"1.0_K8", TY::DOUBLE, 8}, {"1.0_16", TY::REAL, 16},
+    {"1 . 0 _ 8", TY::DOUBLE, 8},
+    {"(1.0_8, 2.0)", TY::COMPLEX, 16}, {"(1_8, 2)", TY::COMPLEX, 8},
+  };
+  for (const Case& c : cases) {
+    FunType type =
+        expr_type(parse_expr(c.expr, {"PARAMETER (K8 = 8)"}));
+    EXPECT_EQ(type.type, c.type) << c.expr;
+    EXPECT_EQ(type.size, c.size) << c.expr;
+  }
+  EXPECT_EQ(expr_type(parse_expr(".TRUE._1", {}, "LOGICAL")).size, 1u);
+  EXPECT_EQ(expr_type(parse_expr("1_'AB'", {}, "CHARACTER*9")).size, 2u);
+  expect_errors({
+    {{"PARAMETER (K = 1)", "CHARACTER C*3", "DATA C /1_'ABC'/", "C = K_'A'",
+      "C = 4_'A' // 1_'B'"}, ""},
+    {{"DIMENSION A(5_8)", "DATA A /3_8*1.0_4, 2*-5_2/", "DO 10 I = 1_8, 5_2",
+      "   10 CONTINUE", "WRITE (6_4, *) A(1_8)"}, ""},
+    // _ in names, and after the length of a type statement, as before
+    {{"X_8 = 1", "K_ = X_8", "INTEGER_8 = K_"}, ""},
+    {{"INTEGER*4_8 C"}, ""},
+    {{"I = 1_3"}, "line 1: invalid kind 3 of the constant 1_3"},
+    {{"I = 1_0"}, "line 1: invalid kind 0 of the constant 1_0"},
+    {{"X = 1.0_0"}, "line 1: invalid kind 0 of the constant 1.0_0"},
+    {{"PARAMETER (K = 0)", "I = 1_K"},
+     "line 2: invalid kind 0 of the constant 1_K"},
+    {{"LOGICAL L", "L = .TRUE._0"},
+     "line 2: invalid kind 0 of the constant .TRUE._0"},
+    // the INTEGER parts of complex constants
+    {{"COMPLEX Z", "Z = (-128_1, 127_1)", "Z = (-2147483648, 1_16)",
+      "Z = (1, 9999999999_8)"}, ""},
+    {{"COMPLEX Z", "Z = (1_7, 2.0)"},
+     "line 2: invalid kind 7 of the constant 1_7"},
+    {{"COMPLEX Z", "Z = (300_1, 2.0)"},
+     "line 2: integer constant 300_1 is too big for INTEGER*1"},
+    {{"COMPLEX Z", "Z = (2.0, 99999 999999)"},
+     "line 2: integer constant 99999999999 is too big for INTEGER*4"},
+    {{"COMPLEX Z", "Z = (2147483648, 1)"},
+     "line 2: integer constant 2147483648 is too big for INTEGER*4"},
+    {{"I = 1_16"}, "line 1: unsupported kind 16 of the constant 1_16"},
+    {{"X = 1.0_2"}, "line 1: invalid kind 2 of the constant 1.0_2"},
+    {{"X = 1.0D0_8"},
+     "line 1: real constant 1.0D0_8 has a D exponent and a kind"},
+    {{"X = 1.0E39_4"}, "line 1: real constant 1.0E39_4 overflows REAL"},
+    {{"I = 32768_2"},
+     "line 1: integer constant 32768_2 is too big for INTEGER*2"},
+    {{"I = 1_K"},
+     "line 1: kind 'K' of the constant 1_K is not an INTEGER constant"},
+    {{"PARAMETER (R = 8.0)", "I = 1_R"},
+     "line 2: kind 'R' of the constant 1_R is not an INTEGER constant"},
+    {{"CHARACTER C", "C = 2_'A'"},
+     "line 2: invalid kind 2 of a character constant"},
+  });
+  EXPECT_NE(error_of(source({"I = 1_", "END"})), "");
+  EXPECT_NE(error_of(source({"I = 1_8_4", "END"})), "");
+  EXPECT_NE(error_of(source({"GOTO 10_8", "   10 CONTINUE", "END"})), "");
+}
+
+// A bound or length whose intrinsic takes a non-INTEGER argument.
+TEST_F(ParserSpecTest, NonIntegerArgumentsInBounds) {
+  expect_errors({
+    {{"SUBROUTINE S(C, D)", "CHARACTER*(*) C", "DOUBLE PRECISION D",
+      "DIMENSION B(LEN(C)), E(INT(D)), F(ICHAR(C(1:1)))", "REAL G(SIZE(E))",
+      "CHARACTER*(LEN_TRIM(C)) T"}, ""},
+    {{"PROGRAM P", "CHARACTER*7 C", "DIMENSION A(3), B(LEN(C)), D(SIZE(A))",
+      "DATA B /7*0.0/, D /3*0.0/"}, ""},
+    {{"SUBROUTINE S(X)", "DIMENSION B(X)"},
+     "line 2: bounds of array 'B' must be INTEGER"},
+    {{"SUBROUTINE S(X)", "DIMENSION B(SQRT(X))"},
+     "line 2: bounds of array 'B' must be INTEGER"},
+  });
+}
+
+// CHARACTER*(expr) of a FUNCTION header and of IMPLICIT.
+TEST_F(ParserSpecTest, NonConstantHeaderAndImplicitLengths) {
+  mTree = parse(source({"CHARACTER*(N+1) FUNCTION F(N)", "F = 'A'", "END"}));
+  auto* f = dynamic_cast<const Function*>(mTree->units.at(0));
+  ASSERT_NE(f, nullptr);
+  EXPECT_EQ(sexpr(f->length), "(+ N 1)");
+  EXPECT_TRUE(f->return_type.varlen);
+  EXPECT_NE(printed().find("length:"), std::string::npos);
+  expect_errors({
+    {{"CHARACTER*(INT(X)) FUNCTION F(X)", "F = 'A'"}, ""},
+    {{"CHARACTER*(M) FUNCTION F()", "COMMON M", "F = 'A'"}, ""},
+    // gfortran resolves the header first too: C has its implicit type
+    {{"CHARACTER*(LEN(C)) FUNCTION F(C)", "CHARACTER*(*) C", "F = C"},
+     "line 1: argument of LEN must be CHARACTER, not REAL"},
+    {{"CHARACTER*(N) FUNCTION F(N)", "INTEGER N", "F = 'A'"}, ""},
+    {{"SUBROUTINE S(N)", "IMPLICIT CHARACTER*(N) (C)", "C1 = 'A'"}, ""},
+    {{"CHARACTER*(N) FUNCTION F(X)", "F = 'A'"},
+     "line 1: 'N' in a CHARACTER length must be a constant, dummy argument "
+     "or COMMON variable"},
+    {{"CHARACTER*(X) FUNCTION F(X)", "F = 'A'"},
+     "line 1: CHARACTER length must be INTEGER, not REAL"},
+    // an INTERFACE gives the length, so F can be referenced
+    {{"INTERFACE", "CHARACTER*(N) FUNCTION F(N)", "INTEGER N", "END",
+      "END INTERFACE", "CHARACTER C*4", "C = F(3)"}, ""},
+  });
+}
+
+TEST_F(ParserSpecTest, IntrinsicStatementTakesExtensionFunctions) {
+  expect_errors({
+    {{"INTRINSIC IAND, BTEST, LEN_TRIM", "I = IAND(5, 3)"}, ""},
+    {{"INTRINSIC EXIT", "CALL EXIT(1)"}, ""},
+    {{"INTRINSIC FOO"}, "line 1: 'FOO' is not an intrinsic function"},
+  });
+}
+
+// gfortran: "Symbol 'y' at (1) has no IMPLICIT type", at the end of the
+// unit for a name only specification statements use.
+TEST_F(ParserSpecTest, ImplicitNoneNamesInSpecifications) {
+  expect_errors({
+    {{"IMPLICIT NONE", "DATA Y /1.0/"},
+     "line 2: symbol 'Y' has no IMPLICIT type"},
+    {{"IMPLICIT NONE", "DIMENSION A(3)"},
+     "line 2: symbol 'A' has no IMPLICIT type"},
+    {{"SUBROUTINE S(A)", "IMPLICIT NONE"},
+     "line 1: symbol 'A' has no IMPLICIT type"},
+    {{"SUBROUTINE S", "IMPLICIT NONE", "ENTRY E(B)"},
+     "line 3: symbol 'B' has no IMPLICIT type"},
+    {{"FUNCTION F()", "IMPLICIT NONE"},
+     "line 1: symbol 'F' has no IMPLICIT type"},
+    // typed after its use, or a procedure
+    {{"IMPLICIT NONE", "DIMENSION A(3)", "COMMON /B/ X", "SAVE Y",
+      "DATA Z /1.0/", "REAL A, X, Y, Z"}, ""},
+    {{"SUBROUTINE S(F, G)", "IMPLICIT NONE", "EXTERNAL F", "CALL G"}, ""},
+    {{"FUNCTION F()", "IMPLICIT NONE", "REAL F", "F = 1"}, ""},
+  });
+}
+
+// gfortran: "Argument of SQRT at (1) has a negative value", "Arithmetic
+// overflow converting COMPLEX(8) to COMPLEX(4)", "Arithmetic overflow".
+TEST_F(ParserSpecTest, ConstantArgumentAndRangeErrors) {
+  expect_errors({
+    {{"X = SQRT(-1.0)"}, "line 1: argument of SQRT has a negative value"},
+    {{"X = LOG(0.0)"},
+     "line 1: argument of LOG must be greater than zero"},
+    {{"X = ACOS(2.0)"},
+     "line 1: argument of ACOS must be between -1 and 1"},
+    {{"X = (-1.0)**0.5"},
+     "line 1: a negative number cannot be raised to a REAL power"},
+    {{"X = AMAX1(3.0E38, 1.0) * 10.0"},
+     "line 1: constant expression exceeds the range of REAL"},
+    {{"CHARACTER C*3", "X = 1.0 / LEN(C(1:0))"},
+     "line 2: division by zero in a constant expression"},
+    {{"COMPLEX C", "C = (1.0D300, 0.0D0)"},
+     "line 2: assigned value exceeds the range of COMPLEX"},
+    {{"COMPLEX C", "DATA C /(1.0D0, 1.0D300)/"},
+     "line 2: DATA value exceeds the range of COMPLEX"},
+    {{"COMPLEX C", "PARAMETER (C = (1.0D300, 0.0D0))"},
+     "line 2: PARAMETER 'C' value exceeds the range of COMPLEX"},
+    {{"DOUBLE COMPLEX Z", "COMPLEX C", "Z = (1.0D300, 0.0D0)",
+      "C = (1.0D30, 0)", "X = SQRT(0.0)", "Y = LOG(X)", "X = 3.0E38 * 10.0",
+      "X = (-1.0)**2"}, ""},
+  });
+}
+
+// Argument types and type-dependent counts of the extension functions; an
+// UNKNOWN argument passes, and so does the user's own function.
+TEST_F(ParserSpecTest, ExtensionFunctionArgumentTypes) {
+  for (const char* expr : {"COUNT(1)", "SIZE(1)", "TRIM(X)", "IAND(X, 1)",
+                           "LEN_TRIM(I)", "SIND(I)", "BESSEL_JN(X, X)",
+                           "BESSEL_YN(1, I)", "ATAND((1.0,2.0), 1.0)"})
+    EXPECT_NE(error_of(source({std::string("PRINT *, ") + expr, "END"})), "")
+        << expr;
+  expect_errors({
+    {{"LOGICAL L(3)", "DIMENSION A(3)", "CHARACTER C*3",
+      "PRINT *, COUNT(L), SIZE(A), TRIM(C), IAND(I, 1), SIND(X)",
+      "PRINT *, ATAND(X), ATAND(X, X), BESSEL_JN(1, X)",
+      "PRINT *, TRIM(TRANSFER(X, C))"}, ""},
+    {{"EXTERNAL SIZE, COUNT", "PRINT *, SIZE(1), COUNT(1)"}, ""},
+  });
+}
+
+// KIND(F) in a PARAMETER leaves F open to a function reference but not to a
+// CALL; a statement function's KIND(E) makes E a variable for good.
+TEST_F(ParserSpecTest, InquiredNamesInParameters) {
+  expect_errors({
+    {{"PARAMETER (K = KIND(E))", "X = E(1.0)"}, ""},
+    {{"P(Q) = KIND(E)", "PARAMETER (K = KIND(E))", "X = E(1.0)"},
+     "line 3: 'E' is a variable, not a function or array"},
+    {{"PARAMETER (K = KIND(F))", "CALL F(1.0)"},
+     "line 2: 'F' is a function, not a subroutine"},
+    {{"PARAMETER (K = KIND(F))", "F = 1"}, ""},
+    // gfortran checks the length of a variable or constant only
+    {{"CHARACTER*4 F", "X = ICHAR(F(1))"}, ""},
+    {{"CHARACTER*4 C", "X = ICHAR(C)"},
+     "line 2: argument of ICHAR must be of length one"},
+    // INTEGER CHAR leaves a constant reference its length
+    {{"INTEGER CHAR", "CHARACTER*(LEN(CHAR(65))) C",
+      "PARAMETER (K = LEN(CHAR(I)))"}, ""},
+  });
+}
+
+TEST_F(ParserSpecTest, ArrayConstructorsAreNotSupported) {
+  const std::string message = "Fortran 90 array constructors (/ ... /) are "
+                              "not supported";
+  EXPECT_EQ(error_of(source({"DIMENSION A(2)", "A = (/1, 2/)", "END"})),
+            "line 2: " + message);
+  EXPECT_EQ(error_of(source({"DIMENSION A(2)", "PARAMETER (A = (/1, 2/))",
+                             "END"})), "line 2: " + message);
 }
 
 // gfortran: "Division by zero" in executable statements, for quotients of

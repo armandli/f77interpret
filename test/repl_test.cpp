@@ -1,5 +1,6 @@
+#include <algorithm>
 #include <cstddef>
-
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -11,6 +12,7 @@
 #include <exception.h>
 #include <interactive_source_file.h>
 #include <parser.h>
+#include <parser_fixture.h>
 #include <repl.h>
 
 // Interactive mode with --debug-parser (ADR-037): blocks of one session.
@@ -214,14 +216,14 @@ TEST(ReplTest, EquivalenceCheckedAgainstLaterCommon) {
                    "ordering of COMMON /B/\n");
 }
 
-// A failed type statement does not leave a non-constant length allowed for
-// a later IMPLICIT.
+// A failed type statement does not leave a non-constant length for a later
+// one.
 TEST(ReplTest, FailedLengthDoesNotLeakIntoLaterBlocks) {
   ReplRun r = run("SUBROUTINE S(N)\nCHARACTER*(N+) T\nEND\n\n"
-                  "SUBROUTINE S2(N)\nIMPLICIT CHARACTER*(N) (C)\nEND\n");
+                  "SUBROUTINE S2(N)\nCHARACTER*(M) T*(N)\nEND\n");
   EXPECT_EQ(r.err, "error: line 2: unexpected ')'\n"
-                   "error: line 6: CHARACTER length must be a constant "
-                   "INTEGER expression\n");
+                   "error: line 6: 'M' in a CHARACTER length must be a "
+                   "constant, dummy argument or COMMON variable\n");
 }
 
 // A later type or DIMENSION statement changes the sizes the storage check
@@ -235,6 +237,36 @@ TEST(ReplTest, StorageRecheckedAfterLaterTypeOrDimension) {
   EXPECT_EQ(run(groups + "DIMENSION A(2)\n").err,
             "error: line 3: EQUIVALENCE of 'B' does not match the ordering "
             "of COMMON /B/\n");
+}
+
+// Statements that leave the names in COMMON and EQUIVALENCE alone do not
+// rerun the check: with many groups such a block costs no more than one of
+// an assignment (a rerun makes it 3 times as slow).
+TEST(ReplTest, StorageNotRecheckedAfterUnrelatedStatements) {
+  std::string groups = "DIMENSION A(9)\n";
+  for (int i = 0; i < 500; ++i)
+    groups += "EQUIVALENCE (A(1), X), (A(2), Y), (A(3), Z), (A(4), W)\n";
+  auto session = [&](const std::string& before, const std::string& after) {
+    std::string text = groups + "\n";
+    for (int i = 0; i < 200; ++i)
+      text += before + std::to_string(i) + after + "\n\n";
+    return text;
+  };
+  std::string other = session("K", " = 1");
+  std::string type = session("INTEGER K", "");
+  std::string dimension = session("DIMENSION K", "(3)");
+  EXPECT_EQ(run(type).err + run(dimension).err, "");
+  double assignment = std::numeric_limits<double>::infinity();
+  double slowest = assignment;
+  for (int i = 0; i < 10; ++i) {
+    assignment = std::min(
+        assignment, parser_test::cpu_seconds([&] { run(other); }, 1));
+    slowest = std::min(slowest, std::max(
+        parser_test::cpu_seconds([&] { run(type); }, 1),
+        parser_test::cpu_seconds([&] { run(dimension); }, 1)));
+    if (slowest < 2 * assignment) break;
+  }
+  EXPECT_LT(slowest, 2 * assignment);
 }
 
 // The session is one program unit: a name is a function or a subroutine in
@@ -339,6 +371,22 @@ TEST(ReplTest, LabelsAcrossBlocks) {
   EXPECT_TRUE(has(r.out, "Continue { label=78 }")) << r.out;
 }
 
+// Names keep their meaning across the blocks of a session, the end of a block
+// is the end of the unit to a name passed without a type, and there is no
+// check of undefined global names (ADR-035).
+TEST(ReplTest, ProceduresAcrossBlocks) {
+  EXPECT_EQ(run("F = 1\n\nX = F(1.0)\n").err,
+            "error: line 3: 'F' is a variable, not a function or array\n");
+  EXPECT_EQ(run("X = DERF(1D0)\n\nCALL T(DERF)\n").err,
+            "error: line 3: intrinsic 'DERF' is not allowed as an actual "
+            "argument\n");
+  EXPECT_EQ(run("IMPLICIT NONE\nCALL T(F)\nCALL F(1)\n\nCALL T(F)\n").err,
+            "");
+  EXPECT_EQ(run("IMPLICIT NONE\nCALL T(F)\n\nCALL F(1)\n").err,
+            "error: line 2: symbol 'F' has no IMPLICIT type\n");
+  EXPECT_EQ(run("X = F(1.0)\n\nSUBROUTINE Q\nCALL F(1.0)\nEND\n").err, "");
+}
+
 // The Fortran 90 END forms end units in blocks too and are rejected among
 // the session's statements like END.
 TEST(ReplTest, EndStatementForms) {
@@ -368,7 +416,7 @@ TEST(ReplTest, DeepNesting) {
   for (int i = 0; i < 5000; ++i)
     loops += "END DO\n";
   ReplRun r = run(ok + "\n\n" + deep + "\n\n" + loops + "\nW = 2\n");
-  EXPECT_EQ(r.err, "error: line 3: expression nested too deeply (limit 256)\n");
+  EXPECT_EQ(r.err, "error: line 3: expression nested too deeply (limit 512)\n");
   EXPECT_TRUE(has(r.out, "Var { name=\"X\", type=REAL }")) << r.out;
   EXPECT_FALSE(has(r.out, "Var { name=\"Y\", type=REAL }"));
   // the block's DoWhile at depth 0, loop k's body at 3 k + 2

@@ -23,12 +23,57 @@ constexpr s::uint8_t NUMERIC = INT_REAL | bit(TY::COMPLEX);
 constexpr s::uint8_t CPLX = bit(TY::COMPLEX);
 constexpr s::uint8_t INT = bit(TY::INTEGER);
 constexpr s::uint8_t CHR = bit(TY::CHARACTER);
+constexpr s::uint8_t LOG = bit(TY::LOGICAL);
+// any known type
+constexpr s::uint8_t ANY = NUMERIC | CHR | LOG;
+
+constexpr FunType I1(TY::INTEGER, 1);
+constexpr FunType I2(TY::INTEGER, 2);
+constexpr FunType I4(TY::INTEGER);
+constexpr FunType I8(TY::INTEGER, 8);
+constexpr FunType R4(TY::REAL);
+constexpr FunType R8(TY::DOUBLE);
+constexpr FunType C8(TY::COMPLEX);
+constexpr FunType C16(TY::COMPLEX, 16);
+constexpr FunType L4(TY::LOGICAL);
+constexpr FunType CH(TY::CHARACTER);
+constexpr FunType STR(TY::CHARACTER, VT::VARLEN);
 
 bool is_real(TY type) { return type == TY::REAL or type == TY::DOUBLE; }
 
 // INTEGER, REAL and DOUBLE (one gfortran type, two kinds), COMPLEX
 int type_class(TY type) {
   return is_real(type) ? static_cast<int>(TY::REAL) : static_cast<int>(type);
+}
+
+constexpr IntrinsicInfo intrinsic(
+    IR rule,
+    FunType fixed,
+    s::uint8_t domain,
+    s::uint8_t min_args,
+    s::uint8_t max_args,
+    s::uint8_t kind_index)
+{
+  return IntrinsicInfo{
+    .fixed = fixed,
+    .rule = rule,
+    .domain = domain,
+    .domain2 = 0,
+    .domain3 = 0,
+    .min_args = min_args,
+    .max_args = max_args,
+    .kind_index = kind_index,
+    .arg_size = 0,
+    .checked = MANY_ARGS,
+    .same_kind = 0,
+    .bare_arg = BareArg::VALUE,
+    .passable = true,
+    .declarable = false,
+    .array = false,
+    .constant = true,
+    .inquiry = false,
+    .model = false,
+  };
 }
 
 // A fixed result type; the arguments may have any kind of domain's types.
@@ -39,10 +84,7 @@ IntrinsicInfo fixed(
     s::uint8_t max_args = 1,
     s::uint8_t kind_index = 0)
 {
-  return IntrinsicInfo{
-    type, IR::FIXED, domain, min_args, max_args, kind_index, 0, MANY_ARGS,
-    false,
-  };
+  return intrinsic(IR::FIXED, type, domain, min_args, max_args, kind_index);
 }
 
 IntrinsicInfo fixed(
@@ -85,11 +127,20 @@ IntrinsicInfo generic(
     s::uint8_t kind_index = 0,
     bool same_kind = false)
 {
-  return IntrinsicInfo{
-    FunType(TY::UNKNOWN), rule, domain, min_args, max_args, kind_index, 0,
-    MANY_ARGS, same_kind,
-  };
+  IntrinsicInfo info = intrinsic(rule, FunType(TY::UNKNOWN), domain, min_args,
+                                 max_args, kind_index);
+  info.same_kind = same_kind ? 2 : 0;
+  return info;
 }
+
+// F77 intrinsics gfortran -std=legacy does not allow as actual arguments:
+// INTRINSIC NAME then CALL S(NAME) was probed for every name of the table.
+constexpr s::array<const char*, 30> NOT_PASSABLE = {
+  "AMAX0", "AMAX1", "AMIN0", "AMIN1", "CHAR", "CMPLX", "DBLE", "DCMPLX",
+  "DMAX1", "DMIN1", "DREAL", "FLOAT", "ICHAR", "IDINT", "IFIX", "INT", "LGE",
+  "LGT", "LLE", "LLT", "LOG", "LOG10", "MAX", "MAX0", "MAX1", "MIN", "MIN0",
+  "MIN1", "REAL", "SNGL",
+};
 
 // Argument counts as gfortran -std=legacy checks them: the F77 ones plus
 // the KIND argument of INT, NINT, ICHAR, LEN, INDEX, REAL, AINT, ANINT,
@@ -97,19 +148,14 @@ IntrinsicInfo generic(
 // 2008); the specific names take none (IFIX(2.0, 8): Too many arguments).
 // Argument types as gfortran checks them: MAX0, AMAX1, DMAX1 and the other
 // MAX and MIN specifics take any kind of their type (MAX1(D, R)).
-const umap<s::string, IntrinsicInfo>& intrinsic_table() {
+umap<s::string, IntrinsicInfo> f77_intrinsics() {
   constexpr s::uint8_t N = MANY_ARGS;
-  const FunType I4(TY::INTEGER);
-  const FunType R4(TY::REAL);
-  const FunType R8(TY::DOUBLE);
-  const FunType C8(TY::COMPLEX);
-  const FunType C16(TY::COMPLEX, 16);
   auto index = [] {
     IntrinsicInfo info = fixed(TY::INTEGER, CHR, 2, 4, 3);
     info.checked = 2;  // BACK is LOGICAL
     return info;
   };
-  static const umap<s::string, IntrinsicInfo> table = {
+  return {
     {"INT", fixed(TY::INTEGER, NUMERIC, 1, 2, 1)},
     {"IFIX", specific(TY::INTEGER, R4)}, {"IDINT", specific(TY::INTEGER, R8)},
     {"NINT", fixed(TY::INTEGER, REAL_ONLY, 1, 2, 1)},
@@ -180,65 +226,341 @@ const umap<s::string, IntrinsicInfo>& intrinsic_table() {
     {"REAL", generic(IR::PART, NUMERIC, 1, 2, 1)},
     {"AIMAG", generic(IR::PART, CPLX)},
   };
+}
+
+const umap<s::string, IntrinsicInfo>& intrinsic_table() {
+  static const umap<s::string, IntrinsicInfo> table = [] {
+    umap<s::string, IntrinsicInfo> entries = f77_intrinsics();
+    for (const char* name : NOT_PASSABLE)
+      entries.at(name).passable = false;
+    // gfortran accepts INT(F) and ABS(F) of an EXTERNAL F without a type
+    for (const char* name : {"ABS", "INT"})
+      entries.at(name).bare_arg = BareArg::EXTERNAL;
+    for (const char* name : {"AMAX0", "AMAX1", "AMIN0", "AMIN1", "DMAX1",
+                             "DMIN1", "FLOAT", "LGE", "LGT", "LLE", "LLT",
+                             "MAX0", "MAX1", "MIN0", "MIN1", "SNGL"})
+      entries.at(name).declarable = true;
+    entries.at("LEN").inquiry = true;
+    return entries;
+  }();
   return table;
 }
+
+// How an extension intrinsic goes with procedure names: PASSABLE as an
+// actual argument, or its own argument (BareArg).
+enum class PA : int { NONE, PASSABLE, EXTERNAL, PROCEDURE };
+
+constexpr IntrinsicInfo extension(
+    IR rule,
+    FunType fixed,
+    s::uint8_t min_args,
+    s::uint8_t max_args,
+    s::uint8_t kind_index,
+    PA procedure)
+{
+  IntrinsicInfo info =
+      intrinsic(rule, fixed, ANY, min_args, max_args, kind_index);
+  info.passable = procedure == PA::PASSABLE;
+  if (procedure == PA::EXTERNAL) info.bare_arg = BareArg::EXTERNAL;
+  if (procedure == PA::PROCEDURE) info.bare_arg = BareArg::PROCEDURE;
+  return info;
+}
+
+constexpr IntrinsicInfo gnu(
+    FunType type,
+    s::uint8_t min_args,
+    s::uint8_t max_args,
+    s::uint8_t kind_index = 0,
+    PA procedure = PA::NONE)
+{
+  return extension(
+      IR::FIXED, type, min_args, max_args, kind_index, procedure);
+}
+
+constexpr IntrinsicInfo gnu(
+    IR rule,
+    s::uint8_t min_args,
+    s::uint8_t max_args,
+    s::uint8_t kind_index = 0,
+    PA procedure = PA::NONE)
+{
+  return extension(rule, FunType(TY::UNKNOWN), min_args, max_args, kind_index,
+                   procedure);
+}
+
+constexpr IntrinsicInfo declarable(
+    FunType type,
+    s::uint8_t min_args,
+    s::uint8_t max_args)
+{
+  IntrinsicInfo info = gnu(type, min_args, max_args);
+  info.declarable = true;
+  return info;
+}
+
+constexpr IntrinsicInfo promote(
+    FunType least,
+    s::uint8_t min_args,
+    s::uint8_t max_args)
+{
+  return extension(IR::PROMOTE, least, min_args, max_args, 0, PA::NONE);
+}
+
+struct NamedIntrinsic {
+  s::string_view name;
+  IntrinsicInfo info;
+};
 
 // Functions gfortran -std=legacy knows beyond the F77 table, sorted: each
 // was probed with a valid call under IMPLICIT NONE (the candidates are the
 // lowercase names in gfortran 16's f951; subroutines, coarray inquiries
 // and functions needing pointers, allocatables or optional dummies are
-// left out).
-constexpr s::array<s::string_view, 233> GNU_INTRINSICS = {
-  "ACCESS", "ACHAR", "ACOSD", "ACOSH", "ACOSPI", "ADJUSTL", "ADJUSTR", "ALGAMA",
-  "ALL", "AND", "ANY", "ASIND", "ASINH", "ASINPI", "ATAN2D", "ATAN2PI", "ATAND",
-  "ATANH", "ATANPI", "BESJ0", "BESJ1", "BESJN", "BESSEL_J0", "BESSEL_J1",
-  "BESSEL_JN", "BESSEL_Y0", "BESSEL_Y1", "BESSEL_YN", "BESY0", "BESY1", "BESYN",
-  "BGE", "BGT", "BIT_SIZE", "BLE", "BLT", "BTEST", "CCOTAN", "CDABS", "CDCOS",
-  "CDEXP", "CDLOG", "CDSIN", "CDSQRT", "CEILING", "CHDIR", "CHMOD",
-  "COMMAND_ARGUMENT_COUNT", "COMPLEX", "COSD", "COSPI", "COTAN", "COTAND",
-  "COUNT", "CSHIFT", "CTIME", "DACOSD", "DACOSH", "DASIND", "DASINH", "DATAN2D",
-  "DATAND", "DATANH", "DBESJ0", "DBESJ1", "DBESJN", "DBESY0", "DBESY1",
-  "DBESYN", "DCOSD", "DCOTAN", "DCOTAND", "DERF", "DERFC", "DFLOAT", "DGAMMA",
-  "DIGITS", "DLGAMA", "DOT_PRODUCT", "DSHIFTL", "DSHIFTR", "DSIND", "DTAND",
-  "DTIME", "EOSHIFT", "EPSILON", "ERF", "ERFC", "ERFC_SCALED", "ETIME",
-  "EXPONENT", "FDATE", "FGET", "FGETC", "FINDLOC", "FLOOR", "FNUM", "FPUT",
-  "FPUTC", "FRACTION", "FSTAT", "FTELL", "GAMMA", "GETCWD", "GETGID", "GETPID",
-  "GETUID", "HOSTNM", "HUGE", "HYPOT", "IACHAR", "IALL", "IAND", "IANY",
-  "IARGC", "IBCLR", "IBITS", "IBSET", "IEOR", "IERRNO", "IMAG", "IMAGPART",
-  "INT2", "INT8", "IOR", "IPARITY", "IRAND", "ISATTY", "ISHFT", "ISHFTC",
-  "ISNAN", "IS_CONTIGUOUS", "IS_IOSTAT_END", "IS_IOSTAT_EOR", "KILL", "KIND",
-  "LBOUND", "LEADZ", "LEN_TRIM", "LGAMMA", "LINK", "LNBLNK", "LOC", "LOGICAL",
-  "LOG_GAMMA", "LSHIFT", "LSTAT", "MALLOC", "MASKL", "MASKR", "MATMUL",
-  "MAXEXPONENT", "MAXLOC", "MAXVAL", "MCLOCK", "MCLOCK8", "MERGE", "MERGE_BITS",
-  "MINEXPONENT", "MINLOC", "MINVAL", "MODULO", "NEAREST", "NEW_LINE", "NORM2",
-  "NOT", "OR", "OUT_OF_RANGE", "PACK", "PARITY", "POPCNT", "POPPAR",
-  "PRECISION", "PRODUCT", "RADIX", "RAN", "RAND", "RANGE", "RANK", "REALPART",
-  "RENAME", "REPEAT", "RESHAPE", "RRSPACING", "RSHIFT", "SCALE", "SCAN",
-  "SECNDS", "SECOND", "SELECTED_CHAR_KIND", "SELECTED_INT_KIND",
-  "SELECTED_LOGICAL_KIND", "SELECTED_REAL_KIND", "SET_EXPONENT", "SHAPE",
-  "SHIFTA", "SHIFTL", "SHIFTR", "SIGNAL", "SIND", "SINPI", "SIZE", "SIZEOF",
-  "SPACING", "SPREAD", "STAT", "STORAGE_SIZE", "SUM", "SYMLNK", "SYSTEM",
-  "TAND", "TANPI", "TIME", "TIME8", "TINY", "TRAILZ", "TRANSFER", "TRANSPOSE",
-  "TRIM", "TTYNAM", "UBOUND", "UMASK", "UNLINK", "UNPACK", "VERIFY", "XOR",
-  "ZABS", "ZCOS", "ZCOTAN", "ZEXP", "ZLOG", "ZSIN", "ZSQRT",
-};
-static_assert(s::is_sorted(GNU_INTRINSICS.begin(), GNU_INTRINSICS.end()));
-
-struct KindIndex {
-  s::string_view name;
-  s::uint8_t index;
-};
-
-// The GNU_INTRINSICS that take a KIND argument, sorted by name (every name
-// was probed with KIND=8).
-constexpr s::array<KindIndex, 20> GNU_KIND_INDEXES = {{
-  {"ACHAR", 1}, {"CEILING", 1}, {"COUNT", 2}, {"FINDLOC", 4}, {"FLOOR", 1},
-  {"IACHAR", 1}, {"LBOUND", 2}, {"LEN_TRIM", 1}, {"LNBLNK", 1},
-  {"LOGICAL", 1}, {"MASKL", 1}, {"MASKR", 1}, {"MAXLOC", 3}, {"MINLOC", 3},
-  {"SCAN", 3}, {"SHAPE", 1}, {"SIZE", 2}, {"STORAGE_SIZE", 1},
-  {"UBOUND", 2}, {"VERIFY", 3},
+// left out). Result types, argument counts, KIND positions and procedure
+// arguments were probed too, with every combination of argument types that
+// gfortran accepts. The type of an array result is its element type.
+constexpr s::array<NamedIntrinsic, 233> GNU_RESULTS = {{
+  {"ACCESS", gnu(I4, 2, 2)}, {"ACHAR", gnu(CH, 1, 2, 1)},
+  {"ACOSD", gnu(IR::FIRST, 1, 1)},
+  {"ACOSH", gnu(IR::FIRST, 1, 1, 0, PA::PASSABLE)},
+  {"ACOSPI", gnu(IR::FIRST, 1, 1)}, {"ADJUSTL", gnu(IR::FIRST, 1, 1)},
+  {"ADJUSTR", gnu(IR::FIRST, 1, 1)}, {"ALGAMA", gnu(IR::FIRST, 1, 1)},
+  {"ALL", gnu(L4, 1, 2)}, {"AND", gnu(IR::FIRST, 2, 2)}, {"ANY", gnu(L4, 1, 2)},
+  {"ASIND", gnu(IR::FIRST, 1, 1)},
+  {"ASINH", gnu(IR::FIRST, 1, 1, 0, PA::PASSABLE)},
+  {"ASINPI", gnu(IR::FIRST, 1, 1)}, {"ATAN2D", gnu(IR::FIRST, 2, 2)},
+  {"ATAN2PI", gnu(IR::FIRST, 2, 2)}, {"ATAND", gnu(IR::FIRST, 1, 2)},
+  {"ATANH", gnu(IR::FIRST, 1, 1, 0, PA::PASSABLE)},
+  {"ATANPI", gnu(IR::FIRST, 1, 2)}, {"BESJ0", gnu(IR::FIRST, 1, 1)},
+  {"BESJ1", gnu(IR::FIRST, 1, 1)}, {"BESJN", gnu(IR::LAST, 2, 2)},
+  {"BESSEL_J0", gnu(IR::FIRST, 1, 1)}, {"BESSEL_J1", gnu(IR::FIRST, 1, 1)},
+  {"BESSEL_JN", gnu(IR::LAST, 2, 3)}, {"BESSEL_Y0", gnu(IR::FIRST, 1, 1)},
+  {"BESSEL_Y1", gnu(IR::FIRST, 1, 1)}, {"BESSEL_YN", gnu(IR::LAST, 2, 3)},
+  {"BESY0", gnu(IR::FIRST, 1, 1)}, {"BESY1", gnu(IR::FIRST, 1, 1)},
+  {"BESYN", gnu(IR::LAST, 2, 2)}, {"BGE", declarable(L4, 2, 2)},
+  {"BGT", declarable(L4, 2, 2)}, {"BIT_SIZE", gnu(IR::FIRST, 1, 1)},
+  {"BLE", declarable(L4, 2, 2)}, {"BLT", declarable(L4, 2, 2)},
+  {"BTEST", gnu(L4, 2, 2)}, {"CCOTAN", gnu(C8, 1, 1)},
+  {"CDABS", gnu(R8, 1, 1, 0, PA::PASSABLE)},
+  {"CDCOS", gnu(C16, 1, 1, 0, PA::PASSABLE)},
+  {"CDEXP", gnu(C16, 1, 1, 0, PA::PASSABLE)},
+  {"CDLOG", gnu(C16, 1, 1, 0, PA::PASSABLE)},
+  {"CDSIN", gnu(C16, 1, 1, 0, PA::PASSABLE)},
+  {"CDSQRT", gnu(C16, 1, 1, 0, PA::PASSABLE)}, {"CEILING", gnu(I4, 1, 2, 1)},
+  {"CHDIR", gnu(I4, 1, 1)}, {"CHMOD", gnu(I4, 2, 2)},
+  {"COMMAND_ARGUMENT_COUNT", gnu(I4, 0, 0)}, {"COMPLEX", promote(C8, 2, 2)},
+  {"COSD", gnu(IR::FIRST, 1, 1)}, {"COSPI", gnu(IR::FIRST, 1, 1)},
+  {"COTAN", gnu(IR::FIRST, 1, 1)}, {"COTAND", gnu(IR::FIRST, 1, 1)},
+  {"COUNT", gnu(I4, 1, 3, 2)}, {"CSHIFT", gnu(IR::OTHER, 2, 3)},
+  {"CTIME", gnu(STR, 1, 1)}, {"DACOSD", gnu(R8, 1, 1)},
+  {"DACOSH", gnu(R8, 1, 1, 0, PA::PASSABLE)}, {"DASIND", gnu(R8, 1, 1)},
+  {"DASINH", gnu(R8, 1, 1, 0, PA::PASSABLE)}, {"DATAN2D", gnu(R8, 2, 2)},
+  {"DATAND", gnu(R8, 1, 1)}, {"DATANH", gnu(R8, 1, 1, 0, PA::PASSABLE)},
+  {"DBESJ0", gnu(R8, 1, 1)}, {"DBESJ1", gnu(R8, 1, 1)},
+  {"DBESJN", gnu(IR::LAST, 2, 2)}, {"DBESY0", gnu(R8, 1, 1)},
+  {"DBESY1", gnu(R8, 1, 1)}, {"DBESYN", gnu(IR::LAST, 2, 2)},
+  {"DCOSD", gnu(R8, 1, 1)}, {"DCOTAN", gnu(R8, 1, 1)},
+  {"DCOTAND", gnu(R8, 1, 1)}, {"DERF", gnu(R8, 1, 1)}, {"DERFC", gnu(R8, 1, 1)},
+  {"DFLOAT", gnu(R8, 1, 1)}, {"DGAMMA", gnu(R8, 1, 1)},
+  {"DIGITS", gnu(I4, 1, 1)}, {"DLGAMA", gnu(R8, 1, 1)},
+  {"DOT_PRODUCT", promote(I1, 2, 2)}, {"DSHIFTL", gnu(IR::FIRST, 3, 3)},
+  {"DSHIFTR", gnu(IR::FIRST, 3, 3)}, {"DSIND", gnu(R8, 1, 1)},
+  {"DTAND", gnu(R8, 1, 1)}, {"DTIME", declarable(R4, 1, 1)},
+  {"EOSHIFT", gnu(IR::OTHER, 2, 4)}, {"EPSILON", gnu(IR::FIRST, 1, 1)},
+  {"ERF", gnu(IR::FIRST, 1, 1)}, {"ERFC", gnu(IR::FIRST, 1, 1)},
+  {"ERFC_SCALED", gnu(IR::FIRST, 1, 1)}, {"ETIME", declarable(R4, 1, 1)},
+  {"EXPONENT", gnu(I4, 1, 1)}, {"FDATE", gnu(STR, 0, 0)},
+  {"FGET", gnu(I4, 1, 1)}, {"FGETC", gnu(I4, 2, 2)},
+  {"FINDLOC", gnu(I4, 2, 6, 4)}, {"FLOOR", gnu(I4, 1, 2, 1)},
+  {"FNUM", gnu(I4, 1, 1)}, {"FPUT", gnu(I4, 1, 1)}, {"FPUTC", gnu(I4, 2, 2)},
+  {"FRACTION", gnu(IR::FIRST, 1, 1)}, {"FSTAT", gnu(I4, 2, 2)},
+  {"FTELL", gnu(I8, 1, 1)}, {"GAMMA", gnu(IR::FIRST, 1, 1)},
+  {"GETCWD", gnu(I4, 1, 1)}, {"GETGID", gnu(I4, 0, 0)},
+  {"GETPID", gnu(I4, 0, 0)}, {"GETUID", gnu(I4, 0, 0)},
+  {"HOSTNM", gnu(I4, 1, 1)}, {"HUGE", gnu(IR::FIRST, 1, 1)},
+  {"HYPOT", gnu(IR::FIRST, 2, 2)}, {"IACHAR", gnu(I4, 1, 2, 1)},
+  {"IALL", gnu(IR::FIRST, 1, 3)}, {"IAND", gnu(IR::FIRST, 2, 2)},
+  {"IANY", gnu(IR::FIRST, 1, 3)}, {"IARGC", gnu(I4, 0, 0)},
+  {"IBCLR", gnu(IR::FIRST, 2, 2)}, {"IBITS", gnu(IR::FIRST, 3, 3)},
+  {"IBSET", gnu(IR::FIRST, 2, 2)}, {"IEOR", gnu(IR::FIRST, 2, 2)},
+  {"IERRNO", gnu(I4, 0, 0)}, {"IMAG", gnu(IR::PART, 1, 1, 0, PA::PASSABLE)},
+  {"IMAGPART", gnu(IR::PART, 1, 1, 0, PA::PASSABLE)},
+  {"INT2", gnu(I2, 1, 1, 0, PA::EXTERNAL)},
+  {"INT8", gnu(I8, 1, 1, 0, PA::EXTERNAL)}, {"IOR", gnu(IR::FIRST, 2, 2)},
+  {"IPARITY", gnu(IR::FIRST, 1, 3)}, {"IRAND", declarable(I4, 0, 1)},
+  {"ISATTY", gnu(L4, 1, 1)}, {"ISHFT", gnu(IR::FIRST, 2, 2)},
+  {"ISHFTC", gnu(IR::FIRST, 2, 3, 0, PA::PROCEDURE)},
+  {"ISNAN", declarable(L4, 1, 1)}, {"IS_CONTIGUOUS", gnu(L4, 1, 1)},
+  {"IS_IOSTAT_END", declarable(L4, 1, 1)},
+  {"IS_IOSTAT_EOR", declarable(L4, 1, 1)}, {"KILL", declarable(I4, 2, 2)},
+  {"KIND", gnu(I4, 1, 1)}, {"LBOUND", gnu(I4, 1, 3, 2)},
+  {"LEADZ", declarable(I4, 1, 1)}, {"LEN_TRIM", gnu(I4, 1, 2, 1)},
+  {"LGAMMA", gnu(IR::FIRST, 1, 1)}, {"LINK", gnu(I4, 2, 2)},
+  {"LNBLNK", gnu(I4, 1, 2, 1)}, {"LOC", gnu(I8, 1, 1, 0, PA::PROCEDURE)},
+  {"LOGICAL", gnu(L4, 1, 2, 1)}, {"LOG_GAMMA", gnu(IR::FIRST, 1, 1)},
+  {"LSHIFT", gnu(IR::FIRST, 2, 2)}, {"LSTAT", gnu(I4, 2, 2)},
+  {"MALLOC", declarable(I8, 1, 1)}, {"MASKL", gnu(I4, 1, 2, 1)},
+  {"MASKR", gnu(I4, 1, 2, 1)}, {"MATMUL", gnu(IR::OTHER, 2, 2)},
+  {"MAXEXPONENT", gnu(I4, 1, 1)}, {"MAXLOC", gnu(I4, 1, 5, 3)},
+  {"MAXVAL", gnu(IR::FIRST, 1, 3)}, {"MCLOCK", gnu(I4, 0, 0)},
+  {"MCLOCK8", gnu(I8, 0, 0)}, {"MERGE", gnu(IR::FIRST, 3, 3)},
+  {"MERGE_BITS", gnu(IR::FIRST, 3, 3)}, {"MINEXPONENT", gnu(I4, 1, 1)},
+  {"MINLOC", gnu(I4, 1, 5, 3)}, {"MINVAL", gnu(IR::FIRST, 1, 3)},
+  {"MODULO", gnu(IR::SAME, 2, 2)}, {"NEAREST", gnu(IR::FIRST, 2, 2)},
+  {"NEW_LINE", gnu(CH, 1, 1)}, {"NORM2", gnu(IR::FIRST, 1, 2)},
+  {"NOT", gnu(IR::FIRST, 1, 1)}, {"OR", gnu(IR::FIRST, 2, 2)},
+  {"OUT_OF_RANGE", gnu(IR::OTHER, 2, 3)}, {"PACK", gnu(IR::OTHER, 2, 3)},
+  {"PARITY", gnu(L4, 1, 2)}, {"POPCNT", declarable(I4, 1, 1)},
+  {"POPPAR", declarable(I4, 1, 1)}, {"PRECISION", gnu(I4, 1, 1)},
+  {"PRODUCT", gnu(IR::FIRST, 1, 3)}, {"RADIX", gnu(I4, 1, 1)},
+  {"RAN", declarable(R4, 0, 1)}, {"RAND", declarable(R4, 0, 1)},
+  {"RANGE", gnu(I4, 1, 1, 0, PA::EXTERNAL)}, {"RANK", gnu(I4, 1, 1)},
+  {"REALPART", gnu(IR::PART, 1, 1)}, {"RENAME", gnu(I4, 2, 2)},
+  {"REPEAT", gnu(STR, 2, 2)}, {"RESHAPE", gnu(IR::OTHER, 2, 4)},
+  {"RRSPACING", gnu(IR::FIRST, 1, 1)}, {"RSHIFT", gnu(IR::FIRST, 2, 2)},
+  {"SCALE", gnu(IR::FIRST, 2, 2)}, {"SCAN", gnu(I4, 2, 4, 3)},
+  {"SECNDS", gnu(R4, 1, 1)}, {"SECOND", gnu(R4, 0, 0)},
+  {"SELECTED_CHAR_KIND", declarable(I4, 1, 1)},
+  {"SELECTED_INT_KIND", declarable(I4, 1, 1)},
+  {"SELECTED_LOGICAL_KIND", declarable(I4, 1, 1)},
+  {"SELECTED_REAL_KIND", declarable(I4, 0, 3)},
+  {"SET_EXPONENT", gnu(IR::FIRST, 2, 2)},
+  {"SHAPE", gnu(I4, 1, 2, 1, PA::PROCEDURE)}, {"SHIFTA", gnu(IR::FIRST, 2, 2)},
+  {"SHIFTL", gnu(IR::FIRST, 2, 2)}, {"SHIFTR", gnu(IR::FIRST, 2, 2)},
+  {"SIGNAL", gnu(I4, 2, 2, 0, PA::PROCEDURE)}, {"SIND", gnu(IR::FIRST, 1, 1)},
+  {"SINPI", gnu(IR::FIRST, 1, 1)}, {"SIZE", gnu(I4, 1, 3, 2)},
+  {"SIZEOF", gnu(I8, 1, 1)}, {"SPACING", gnu(IR::FIRST, 1, 1)},
+  {"SPREAD", gnu(IR::OTHER, 3, 3)}, {"STAT", gnu(I4, 2, 2)},
+  {"STORAGE_SIZE", gnu(I4, 1, 2, 1)}, {"SUM", gnu(IR::FIRST, 1, 3)},
+  {"SYMLNK", gnu(I4, 2, 2)}, {"SYSTEM", gnu(I4, 1, 1)},
+  {"TAND", gnu(IR::FIRST, 1, 1)}, {"TANPI", gnu(IR::FIRST, 1, 1)},
+  {"TIME", gnu(I4, 0, 0)}, {"TIME8", gnu(I8, 0, 0)},
+  {"TINY", gnu(IR::FIRST, 1, 1)}, {"TRAILZ", declarable(I4, 1, 1)},
+  {"TRANSFER", gnu(IR::OTHER, 2, 3, 0, PA::PROCEDURE)},
+  {"TRANSPOSE", gnu(IR::OTHER, 1, 1)}, {"TRIM", gnu(STR, 1, 1)},
+  {"TTYNAM", gnu(STR, 1, 1)}, {"UBOUND", gnu(I4, 1, 3, 2)},
+  {"UMASK", gnu(IR::FIRST, 1, 1)}, {"UNLINK", gnu(I4, 1, 1)},
+  {"UNPACK", gnu(IR::OTHER, 3, 3)}, {"VERIFY", gnu(I4, 2, 4, 3)},
+  {"XOR", gnu(IR::FIRST, 2, 2)}, {"ZABS", gnu(R8, 1, 1, 0, PA::PASSABLE)},
+  {"ZCOS", gnu(C16, 1, 1, 0, PA::PASSABLE)}, {"ZCOTAN", gnu(C16, 1, 1)},
+  {"ZEXP", gnu(C16, 1, 1, 0, PA::PASSABLE)},
+  {"ZLOG", gnu(C16, 1, 1, 0, PA::PASSABLE)},
+  {"ZSIN", gnu(C16, 1, 1, 0, PA::PASSABLE)},
+  {"ZSQRT", gnu(C16, 1, 1, 0, PA::PASSABLE)},
 }};
-static_assert(s::ranges::is_sorted(GNU_KIND_INDEXES, {}, &KindIndex::name));
+static_assert(s::ranges::is_sorted(GNU_RESULTS, {}, &NamedIntrinsic::name));
+
+// The argument types of some extension functions, blank separated, as
+// gfortran accepted them when every combination of up to three types was
+// probed. What the three domains cannot express is not checked: MERGE of
+// two lengths, EOSHIFT's BOUNDARY, DOT_PRODUCT of LOGICAL and INTEGER.
+struct ArgTypes {
+  s::string_view names;
+  s::uint8_t first;
+  s::uint8_t second = 0;
+  s::uint8_t third = 0;
+  s::uint8_t size = 0;       // kind of the arguments (IntrinsicInfo::arg_size)
+  s::uint8_t same_kind = 0;
+};
+
+constexpr s::array<ArgTypes, 35> GNU_ARG_TYPES = {{
+  {"ACCESS ADJUSTL ADJUSTR CHDIR CHMOD FGET FPUT GETCWD HOSTNM IACHAR "
+   "LEN_TRIM LINK LNBLNK NEW_LINE RENAME SELECTED_CHAR_KIND SYMLNK SYSTEM "
+   "TRIM UNLINK", CHR},
+  {"REPEAT LSTAT STAT", CHR, INT}, {"SCAN VERIFY", CHR, CHR, LOG},
+  {"ACHAR BGE BGT BIT_SIZE BLE BLT BTEST CTIME DFLOAT DSHIFTL DSHIFTR FNUM "
+   "FSTAT FTELL IBCLR IBITS IBSET ISATTY ISHFT IS_IOSTAT_END IS_IOSTAT_EOR "
+   "KILL LEADZ LSHIFT MALLOC MASKL MASKR NOT POPCNT POPPAR RSHIFT "
+   "SELECTED_INT_KIND SELECTED_LOGICAL_KIND SELECTED_REAL_KIND SHIFTA "
+   "SHIFTL SHIFTR TRAILZ TTYNAM UMASK", INT},
+  {"IAND IEOR IOR", INT, INT, INT, 0, 2}, {"MERGE_BITS", INT, INT, INT, 0, 3},
+  {"AND OR XOR", INT | LOG, INT | LOG, 0, 0, 2},
+  {"FGETC FPUTC", INT, CHR}, {"SIGNAL", INT, ANY}, {"ISHFTC", INT, ANY, INT},
+  {"IRAND RAN RAND", INT, 0, 0, 4},
+  {"BESJN BESSEL_JN BESSEL_YN BESYN DBESJN DBESYN", INT, REAL_ONLY, REAL_ONLY},
+  {"ACOSD ACOSPI ALGAMA ASIND ASINPI BESJ0 BESJ1 BESSEL_J0 BESSEL_J1 "
+   "BESSEL_Y0 BESSEL_Y1 BESY0 BESY1 CEILING COSD COSPI COTAND EPSILON ERF "
+   "ERFC ERFC_SCALED EXPONENT FLOOR FRACTION GAMMA ISNAN LGAMMA LOG_GAMMA "
+   "MAXEXPONENT MINEXPONENT NEAREST RRSPACING SIND SINPI SPACING TAND "
+   "TANPI TINY", REAL_ONLY},
+  {"NORM2 SCALE SET_EXPONENT", REAL_ONLY, INT},
+  {"ATAN2D ATAN2PI ATAND ATANPI HYPOT", REAL_ONLY, REAL_ONLY, 0, 0, 2},
+  {"DTIME ETIME SECNDS", REAL_ONLY, 0, 0, 4},
+  {"DACOSD DACOSH DASIND DASINH DATAN2D DATAND DATANH DBESJ0 DBESJ1 DBESY0 "
+   "DBESY1 DCOSD DCOTAN DCOTAND DERF DERFC DGAMMA DLGAMA DSIND DTAND",
+   REAL_ONLY, 0, 0, 8},
+  {"ACOSH ASINH ATANH COTAN PRECISION", FLOAT},
+  {"IMAG IMAGPART REALPART", CPLX}, {"CCOTAN", CPLX, 0, 0, 8},
+  {"CDABS CDCOS CDEXP CDLOG CDSIN CDSQRT ZABS ZCOS ZCOTAN ZEXP ZLOG ZSIN "
+   "ZSQRT", CPLX, 0, 0, 16},
+  {"COMPLEX DIGITS HUGE MODULO RADIX", INT_REAL},
+  {"OUT_OF_RANGE", INT_REAL, INT_REAL, LOG},
+  {"INT2 INT8 RANGE", NUMERIC}, {"LOGICAL", LOG},
+  {"MERGE", ANY, ANY, LOG, 0, 2},
+  {"ALL ANY COUNT PARITY", LOG, INT}, {"DOT_PRODUCT MATMUL", NUMERIC | LOG},
+  {"IALL IANY IPARITY", INT, INT | LOG, LOG},
+  {"MAXLOC MAXVAL MINLOC MINVAL", INT_REAL | CHR, INT | LOG, LOG},
+  {"PRODUCT SUM", NUMERIC, INT | LOG, LOG},
+  {"CSHIFT SPREAD", ANY, INT, INT}, {"PACK UNPACK", ANY, LOG, ANY},
+  {"EOSHIFT LBOUND RESHAPE SIZE UBOUND", ANY, INT, ANY},
+  {"TRANSFER", ANY, ANY, INT},
+}};
+
+// The first argument is an array.
+constexpr s::string_view ARRAY_ARGUMENT =
+    "ALL ANY COUNT CSHIFT DOT_PRODUCT DTIME EOSHIFT ETIME FINDLOC IALL IANY "
+    "IPARITY IS_CONTIGUOUS LBOUND MATMUL MAXLOC MAXVAL MINLOC MINVAL NORM2 "
+    "PACK PARITY PRODUCT RESHAPE SIZE SUM TRANSPOSE UBOUND UNPACK";
+
+// A reference is not constant although its arguments are: gfortran rejected
+// each in a PARAMETER value (LBOUND, SIZE and UBOUND of constant bounds are
+// constant, Parser::inquiry).
+constexpr s::string_view NOT_CONSTANT =
+    "ACCESS ALL ANY CHDIR CHMOD COMMAND_ARGUMENT_COUNT COUNT CSHIFT CTIME "
+    "DOT_PRODUCT DTIME EOSHIFT ETIME FDATE FGET FGETC FINDLOC FNUM FPUT "
+    "FPUTC FSTAT FTELL GETCWD GETGID GETPID GETUID HOSTNM IALL IANY IARGC "
+    "IERRNO IPARITY IRAND ISATTY IS_CONTIGUOUS KILL LBOUND LINK LOC LSTAT "
+    "MALLOC MATMUL MAXLOC MAXVAL MCLOCK MCLOCK8 MINLOC MINVAL NORM2 PACK "
+    "PARITY PRODUCT RAN RAND RENAME RESHAPE SECNDS SECOND SHAPE SIGNAL SIZE "
+    "SPREAD STAT SUM SYMLNK SYSTEM TIME TIME8 TRANSPOSE TTYNAM UBOUND UMASK "
+    "UNLINK UNPACK";
+
+// IntrinsicInfo::inquiry, with LEN, and those that are IntrinsicInfo::model
+constexpr s::string_view INQUIRY =
+    "KIND LBOUND RANK SHAPE SIZE SIZEOF STORAGE_SIZE UBOUND";
+constexpr s::string_view MODEL_INQUIRY =
+    "BIT_SIZE DIGITS EPSILON HUGE MAXEXPONENT MINEXPONENT PRECISION RADIX "
+    "RANGE TINY";
+
+constexpr s::array<NamedIntrinsic, 233> GNU_INTRINSICS = [] {
+  s::array<NamedIntrinsic, 233> entries = GNU_RESULTS;
+  // applies set to the entries names lists; an unknown name does not compile
+  auto each = [&](s::string_view names, auto set) {
+    while (not names.empty()) {
+      s::size_t end = s::min(names.find(' '), names.size());
+      auto it = s::ranges::lower_bound(entries, names.substr(0, end), {},
+                                       &NamedIntrinsic::name);
+      if (it->name != names.substr(0, end)) throw "unknown intrinsic";
+      set(it->info);
+      names.remove_prefix(s::min(end + 1, names.size()));
+    }
+  };
+  for (const ArgTypes& types : GNU_ARG_TYPES)
+    each(types.names, [&](IntrinsicInfo& info) {
+      info.domain = types.first;
+      info.domain2 = types.second;
+      info.domain3 = types.third;
+      info.arg_size = types.size;
+      info.same_kind = types.same_kind;
+    });
+  each(ARRAY_ARGUMENT, [](IntrinsicInfo& info) { info.array = true; });
+  each(NOT_CONSTANT, [](IntrinsicInfo& info) { info.constant = false; });
+  each(INQUIRY, [](IntrinsicInfo& info) { info.inquiry = true; });
+  each(MODEL_INQUIRY, [](IntrinsicInfo& info) {
+    info.inquiry = true;
+    info.model = true;
+  });
+  return entries;
+}();
 
 // Subroutines gfortran -std=legacy knows, sorted: each name was probed as
 // INTRINSIC NAME then CALL NAME (the candidates are the lowercase names in
@@ -357,17 +679,14 @@ FunType real_of_size(s::size_t size) {
       ? FunType(TY::DOUBLE) : FunType(TY::REAL, size);
 }
 
-bool is_gnu_intrinsic(s::string_view name) {
+s::optional<s::reference_wrapper<const IntrinsicInfo>> find_gnu_intrinsic(
+    s::string_view name)
+{
   s::string key = SymbolTable::key(name);
-  return s::binary_search(GNU_INTRINSICS.begin(), GNU_INTRINSICS.end(),
-                          s::string_view(key));
-}
-
-s::uint8_t gnu_kind_index(s::string_view name) {
-  s::string key = SymbolTable::key(name);
-  auto it = s::ranges::lower_bound(GNU_KIND_INDEXES, s::string_view(key), {},
-                                   &KindIndex::name);
-  return it != GNU_KIND_INDEXES.end() and it->name == key ? it->index : 0;
+  auto it = s::ranges::lower_bound(GNU_INTRINSICS, s::string_view(key), {},
+                                   &NamedIntrinsic::name);
+  if (it == GNU_INTRINSICS.end() or it->name != key) return s::nullopt;
+  return s::cref(it->info);
 }
 
 bool is_gnu_intrinsic_subroutine(s::string_view name) {
@@ -386,18 +705,51 @@ s::optional<s::reference_wrapper<const IntrinsicInfo>> find_intrinsic(
   return s::cref(it->second);
 }
 
-bool intrinsic_accepts(const IntrinsicInfo& info, FunType type) {
-  if ((info.domain & bit(type.type)) == 0) return false;
+namespace {
+
+// The bits of the types argument i of count may have. A reference with rule
+// LAST and three arguments is BESSEL_JN(N1, N2, X), an array of orders.
+s::uint8_t argument_domain(
+    const IntrinsicInfo& info,
+    s::size_t i,
+    s::size_t count)
+{
+  if (info.rule == IR::LAST and i == 1 and count == 3) return INT;
+  if (i == 1 and info.domain2 != 0) return info.domain2;
+  if (i == 2 and info.domain3 != 0) return info.domain3;
+  return info.domain;
+}
+
+} // namespace
+
+bool intrinsic_accepts(
+    const IntrinsicInfo& info,
+    FunType type,
+    s::size_t i,
+    s::size_t count)
+{
+  if ((argument_domain(info, i, count) & bit(type.type)) == 0) return false;
   return info.arg_size == 0 or type.size == info.arg_size;
 }
 
-s::string intrinsic_domain_text(const IntrinsicInfo& info) {
+bool accepts_any(const IntrinsicInfo& info, s::size_t i, s::size_t count) {
+  return argument_domain(info, i, count) == ANY;
+}
+
+s::string intrinsic_domain_text(
+    const IntrinsicInfo& info,
+    s::size_t i,
+    s::size_t count)
+{
+  s::uint8_t domain = argument_domain(info, i, count);
   if (info.arg_size != 0) {
+    // REAL and DOUBLE PRECISION are one type of two kinds
+    if (domain == REAL_ONLY) return type_text(real_of_size(info.arg_size));
     for (TY type : {TY::INTEGER, TY::REAL, TY::DOUBLE, TY::COMPLEX})
-      if (info.domain == bit(type))
+      if (domain == bit(type))
         return type_text(FunType(type, info.arg_size));
   }
-  switch (info.domain) {
+  switch (domain) {
   case NUMERIC:   return "numeric";
   case INT_REAL:  return "INTEGER or REAL";
   case FLOAT:     return "REAL or COMPLEX";
@@ -405,6 +757,10 @@ s::string intrinsic_domain_text(const IntrinsicInfo& info) {
   case INT:       return "INTEGER";
   case CPLX:      return "COMPLEX";
   case CHR:       return "CHARACTER";
+  case LOG:       return "LOGICAL";
+  case INT | LOG: return "INTEGER or LOGICAL";
+  case NUMERIC | LOG: return "numeric or LOGICAL";
+  case INT_REAL | CHR: return "INTEGER, REAL or CHARACTER";
   default:        return "of a supported type";
   }
 }
@@ -425,13 +781,21 @@ FunType intrinsic_result(
     s::span<const FunType> args)
 {
   if (info.rule == IR::FIXED) return info.fixed;
-  if (args.empty()) return FunType(TY::UNKNOWN);
+  if (info.rule == IR::OTHER or args.empty()) return FunType(TY::UNKNOWN);
+  if (info.rule == IR::FIRST) return args.front();
+  if (info.rule == IR::LAST) return args.back();
   for (FunType arg : args)
     if ((info.domain & bit(arg.type)) == 0) return FunType(TY::UNKNOWN);
   if (info.rule == IR::PART) {
     if (args.front().type == TY::COMPLEX)
       return real_of_size(args.front().size / 2);
     return FunType(TY::REAL);
+  }
+  if (info.rule == IR::PROMOTE) {
+    FunType least = info.fixed;
+    for (FunType arg : args)
+      least = arith_type(least, arg);
+    return least;
   }
   FunType result = args.front();
   for (FunType arg : args.subspan(1))
