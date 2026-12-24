@@ -55,7 +55,21 @@ parsed as more statements of one session main program (or, when it starts
 with `SUBROUTINE`, `FUNCTION` or `BLOCK DATA`, as whole units) and its AST
 is printed; a block with an error is reported and discarded, and the
 session goes on. A line starting with 1 to 5 digits and a blank is a
-labelled statement (`10 CONTINUE`).
+labelled statement (`10 CONTINUE`). Column 6 works as in a fixed-form
+file, counting the columns of the input line, not of the prompt: a line
+with five blanks and then a character other than a blank or `0` continues
+the line before it, as does a TAB followed by a digit 1-9:
+
+```
+Y = 1 +
+     $ 2
+```
+
+So do not indent a statement by exactly five blanks (`     X = 1` is a
+continuation line); any other indentation is fine. Lines have no length
+limit. A `GO TO` may branch back to a label of an
+earlier block, but a label it references must be defined by the end of its
+own block.
 
 ## Running Tests
 

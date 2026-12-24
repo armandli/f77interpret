@@ -13,7 +13,10 @@ namespace f77i {
 
 // One interactive input line as a fixed-form source line: a leading
 // statement label (1 to 5 digits and a blank) goes to columns 1-5, the rest
-// starts in column 7.
+// starts in column 7. A line with blank columns 1-5 and a character other
+// than a blank in column 6 (a continuation line, or with a zero an initial
+// line; columns of the input line, not after the prompt) and a tab-format
+// continuation line (TAB and a digit 1-9) are kept as typed.
 s::string repl_line(s::string_view line);
 
 // Interactive mode: reads lines from in until end of input; a blank line

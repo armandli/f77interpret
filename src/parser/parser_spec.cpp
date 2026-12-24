@@ -553,7 +553,22 @@ void Parser::parse_common(CmpStmt& body) {
   while (mPos < mEnd) {
     s::string_view block;
     if (accept(TT::SLASH)) {
-      if (not at(TT::SLASH)) block = expect_name("COMMON block name");
+      if (not at(TT::SLASH)) {
+        const Token& block_tok = peek();
+        block = expect_name("COMMON block name");
+        add_global_name(block, block_tok, nullptr);
+        // gfortran: "COMMON block 'q' at (1) cannot have the EXTERNAL
+        // attribute" (a SUBROUTINE's ENTRY name is a global name conflict),
+        // "COMMON block 'sin' at (1) is also an intrinsic procedure"
+        auto sym = mSymbols->find(block);
+        if (sym and sym->get().external and
+            not mUnit.entry_names.contains(SymbolTable::key(block)))
+          error(block_tok, "COMMON block /" + SymbolTable::key(block) +
+                "/ cannot have the EXTERNAL attribute");
+        if (sym and sym->get().intrinsic)
+          error(block_tok, "COMMON block /" + SymbolTable::key(block) +
+                "/ is also an intrinsic procedure");
+      }
       expect(TT::SLASH, "'/'");
     } else if (not accept(TT::DSLASH) and not first) {
       unexpected(peek());
@@ -810,6 +825,9 @@ s::unique_ptr<ASTNode> Parser::parse_external() {
       error(name_tok, quoted(name) + " is already declared INTRINSIC");
     if (sym.is_param() or sym.is_array() or sym.in_common)
       error(name_tok, quoted(name) + " cannot be EXTERNAL");
+    if (mUnit.common_blocks.contains(SymbolTable::key(name)))
+      error(name_tok, "COMMON block /" + SymbolTable::key(name) +
+            "/ cannot have the EXTERNAL attribute");
     sym.external = true;
     names.push_back(name);
   } while (accept(TT::COMMA));
@@ -831,6 +849,9 @@ s::unique_ptr<ASTNode> Parser::parse_intrinsic() {
       error(name_tok, quoted(name) + " is already declared EXTERNAL");
     if (sym.is_param() or sym.is_array() or sym.in_common)
       error(name_tok, quoted(name) + " cannot be INTRINSIC");
+    if (mUnit.common_blocks.contains(SymbolTable::key(name)))
+      error(name_tok, "COMMON block /" + SymbolTable::key(name) +
+            "/ is also an intrinsic procedure");
     sym.intrinsic = true;
     names.push_back(name);
   } while (accept(TT::COMMA));

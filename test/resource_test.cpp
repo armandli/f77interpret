@@ -51,15 +51,18 @@ const std::map<std::string, Expected>& expectations() {
     // through test/include_host.f (ADR-038; gfortran accepts the host)
     {"interface_1.f", {nullptr, "include fragment", "include_host.f"}},
     // lexer errors (gfortran: unterminated constant, bad label and
-    // continuation fields); the misplaced END is a continuation line whose
-    // code joins the name (ADR-043)
+    // continuation fields); a misplaced first statement is a continuation
+    // line with no statement before it, a label field holding more than a
+    // label makes a continuation line with a label (gfortran: Bad
+    // continuation line, Non-numeric character in statement label)
     {"invalid_1.f", {"line 2: exceeds maximum column 72", "lexer"}},
-    {"invalid_2.f", {"unrecognized statement starting with 'BROUTINEsubD'",
+    {"invalid_2.f", {"line 2: continuation line with a label",
                      "label field"}},
-    {"invalid_3.f", {"unrecognized statement starting with 'UBROUTINEsubND'",
+    {"invalid_3.f", {"line 2: continuation line without a statement to "
+                     "continue", "continuation"}},
+    {"invalid_4.f", {"line 2: continuation line with a label",
                      "continuation"}},
-    {"invalid_4.f", {"line 3: missing END statement", "continuation"}},
-    {"invalid_5.f", {"unrecognized statement starting with 'NTEGER'",
+    {"invalid_5.f", {"line 1: continuation line with a label",
                      "continuation"}},
     // unbalanced parentheses (gfortran: "Unclassifiable statement",
     // "Expected a right parenthesis")

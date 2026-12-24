@@ -732,8 +732,9 @@ TEST_F(ParserControlTest, EntryStatements) {
     "REAL FUNCTION F(X)", "INTEGER G", "DOUBLE PRECISION H", "F = X",
     "ENTRY G(X)", "G = 1", "ENTRY H(Y)", "H = Y", "ENTRY IK", "IK = 2",
     "END",
-    "CHARACTER*4 FUNCTION C(X)", "CHARACTER*5 D", "CHARACTER*(*) E",
-    "C = 'A'", "ENTRY D(X)", "ENTRY E(X)", "END",
+    // E4, not E: two ENTRY E of one file share a global name (gfortran)
+    "CHARACTER*4 FUNCTION C(X)", "CHARACTER*5 D", "CHARACTER*(*) E4",
+    "C = 'A'", "ENTRY D(X)", "ENTRY E4(X)", "END",
   }));
   const auto* sub = as<Sub>(mTree->units.at(0));
   const Entry* e = as<Entry>(sub->body.stmts.at(0));
@@ -758,6 +759,51 @@ TEST_F(ParserControlTest, EntryStatements) {
   const auto* chr = as<Function>(mTree->units.at(2));
   EXPECT_EQ(as<Entry>(chr->body.stmts.at(3))->rtype.size, 5u);
   EXPECT_TRUE(as<Entry>(chr->body.stmts.at(4))->rtype.varlen);
+}
+
+// gfortran -std=legacy: "Variable 'b' is used at (1) before the ENTRY
+// statement in which it is a parameter"; statement function bodies,
+// procedures and dummies of the header or an earlier ENTRY are not.
+TEST_F(ParserControlTest, EntryDummyUsedBeforeItsEntry) {
+  expect_errors({
+    {{"SUBROUTINE S(A)", "X = B", "RETURN", "ENTRY E(B)"},
+     "line 4: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"SUBROUTINE S(A)", "B = 1.0", "RETURN", "ENTRY E(B)"},
+     "line 4: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"SUBROUTINE S(A)", "DIMENSION B(3)", "X = B(1)", "RETURN",
+      "ENTRY E(B)"}, "line 5: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"SUBROUTINE S(A)", "CHARACTER*(*) B", "PRINT *, LEN(B)", "RETURN",
+      "ENTRY E(B)"}, "line 5: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"SUBROUTINE S(A)", "READ *, B", "RETURN", "ENTRY E(B)"},
+     "line 4: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"SUBROUTINE S(A)", "IF (B .GT. 0) X = 1", "RETURN", "ENTRY E(B)"},
+     "line 4: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"SUBROUTINE S(A)", "DO 10 B = 1, 2", "   10 CONTINUE", "RETURN",
+      "ENTRY E(B)"}, "line 5: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"SUBROUTINE S(A)", "CALL T(B)", "RETURN", "ENTRY E(B)"},
+     "line 4: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"FUNCTION F(A)", "F = ABS(B)", "RETURN", "ENTRY E(B)"},
+     "line 4: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"SUBROUTINE S(A)", "REAL B", "X = A", "RETURN", "ENTRY E(B)",
+      "X = B"}, ""},
+    {{"SUBROUTINE S(A)", "X = A", "RETURN", "ENTRY E(A, B)", "X = B"}, ""},
+    {{"SUBROUTINE S(A)", "X(Y) = Y + B", "RETURN", "ENTRY E(B)"}, ""},
+    {{"SUBROUTINE S(A)", "CALL B", "RETURN", "ENTRY E(B)"}, ""},
+    {{"FUNCTION F(A)", "F = G(1.0)", "RETURN", "ENTRY E(G)"}, ""},
+    {{"SUBROUTINE S(A)", "X = 1", "ENTRY E(B)", "X = B", "ENTRY E2(C)",
+      "Y = C + B"}, ""},
+    // an adjustable bound in the specification part is no use
+    {{"SUBROUTINE S(A)", "DIMENSION Z(N)", "RETURN", "ENTRY E(Z, N)"}, ""},
+  });
 }
 
 TEST_F(ParserControlTest, EntryErrors) {

@@ -94,9 +94,11 @@ protected:
   [[noreturn]] void fail(s::string msg) const {
     throw FormatError{s::move(msg)};
   }
-  // next character that is not a blank, '\0' at the end
+  // next character that is not a blank (a form feed is one too, as in
+  // the code field), '\0' at the end
   char next() {
-    while (mPos < mText.size() and (mText[mPos] == ' ' or mText[mPos] == '\t'))
+    while (mPos < mText.size() and
+           (mText[mPos] == ' ' or mText[mPos] == '\t' or mText[mPos] == '\f'))
       ++mPos;
     return mPos < mText.size() ? mText[mPos] : '\0';
   }

@@ -224,6 +224,28 @@ constexpr s::array<s::string_view, 233> GNU_INTRINSICS = {
 };
 static_assert(s::is_sorted(GNU_INTRINSICS.begin(), GNU_INTRINSICS.end()));
 
+// Subroutines gfortran -std=legacy knows, sorted: each name was probed as
+// INTRINSIC NAME then CALL NAME (the candidates are the lowercase names in
+// gfortran 16's f951, as for GNU_INTRINSICS); a CALL of one that is not
+// EXTERNAL is no reference to a global name.
+constexpr s::array<s::string_view, 74> GNU_INTRINSIC_SUBROUTINES = {
+  "ABORT", "ALARM", "ATOMIC_ADD", "ATOMIC_AND", "ATOMIC_CAS", "ATOMIC_DEFINE",
+  "ATOMIC_FETCH_ADD", "ATOMIC_FETCH_AND", "ATOMIC_FETCH_OR", "ATOMIC_FETCH_XOR",
+  "ATOMIC_OR", "ATOMIC_REF", "ATOMIC_XOR", "BACKTRACE", "CHDIR", "CHMOD",
+  "CO_BROADCAST", "CO_MAX", "CO_MIN", "CO_REDUCE", "CO_SUM", "CPU_TIME",
+  "CTIME", "DATE_AND_TIME", "DTIME", "ETIME", "EVENT_QUERY",
+  "EXECUTE_COMMAND_LINE", "EXIT", "FDATE", "FGET", "FGETC", "FLUSH", "FPUT",
+  "FPUTC", "FREE", "FSEEK", "FSTAT", "FTELL", "GERROR", "GETARG", "GETCWD",
+  "GETENV", "GETLOG", "GET_COMMAND", "GET_COMMAND_ARGUMENT",
+  "GET_ENVIRONMENT_VARIABLE", "GMTIME", "HOSTNM", "IDATE", "ITIME", "KILL",
+  "LINK", "LSTAT", "LTIME", "MOVE_ALLOC", "MVBITS", "PERROR", "RANDOM_INIT",
+  "RANDOM_NUMBER", "RANDOM_SEED", "RENAME", "SECOND", "SIGNAL", "SLEEP",
+  "SPLIT", "SRAND", "STAT", "SYMLNK", "SYSTEM", "SYSTEM_CLOCK", "TTYNAM",
+  "UMASK", "UNLINK",
+};
+static_assert(s::is_sorted(GNU_INTRINSIC_SUBROUTINES.begin(),
+                           GNU_INTRINSIC_SUBROUTINES.end()));
+
 } // namespace
 
 const char* type_keyword(TY type) {
@@ -322,6 +344,13 @@ FunType real_of_size(s::size_t size) {
 bool is_gnu_intrinsic(s::string_view name) {
   s::string key = SymbolTable::key(name);
   return s::binary_search(GNU_INTRINSICS.begin(), GNU_INTRINSICS.end(),
+                          s::string_view(key));
+}
+
+bool is_gnu_intrinsic_subroutine(s::string_view name) {
+  s::string key = SymbolTable::key(name);
+  return s::binary_search(GNU_INTRINSIC_SUBROUTINES.begin(),
+                          GNU_INTRINSIC_SUBROUTINES.end(),
                           s::string_view(key));
 }
 

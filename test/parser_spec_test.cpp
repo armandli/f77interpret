@@ -325,6 +325,35 @@ TEST_F(ParserSpecTest, AssumedLengthNeedsDummyParameterOrResult) {
   });
 }
 
+// An external function may be declared CHARACTER*(*) in a caller and
+// passed on, but only a dummy one may be referenced (gfortran -std=legacy:
+// "Function 'f' is declared CHARACTER(*) and cannot be used at (1) since it
+// is not a dummy argument").
+TEST_F(ParserSpecTest, AssumedLengthExternalFunction) {
+  EXPECT_EQ(error_of(source({"CHARACTER*(*) F", "EXTERNAL F", "CALL G(F)",
+                             "END", "SUBROUTINE S(H)", "CHARACTER*(*) H",
+                             "EXTERNAL H", "PRINT *, H(1)", "END"})),
+            "");
+  expect_errors({
+    {{"CHARACTER*(*) F", "EXTERNAL F", "PRINT *, F(1)"},
+     "line 3: function 'F' is declared CHARACTER*(*) and "
+     "cannot be referenced since it is not a dummy argument"},
+    {{"SUBROUTINE S(N)", "CHARACTER*(*) F", "PRINT *, F(N)"},
+     "line 3: function 'F' is declared CHARACTER*(*) and "
+     "cannot be referenced since it is not a dummy argument"},
+    {{"CHARACTER*(*) F", "EXTERNAL F", "CHARACTER*4 C", "C = F(1) // 'X'"},
+     "line 4: function 'F' is declared CHARACTER*(*) and "
+     "cannot be referenced since it is not a dummy argument"},
+    {{"IMPLICIT CHARACTER*(*) (F)", "PRINT *, F(1)"},
+     "line 2: function 'F' is declared CHARACTER*(*) and "
+     "cannot be referenced since it is not a dummy argument"},
+    // not referenced, not EXTERNAL: no function
+    {{"CHARACTER*(*) F", "X = 1"},
+     "line 1: 'F' of length (*) must be a dummy argument, PARAMETER or a "
+     "function result"},
+  });
+}
+
 // ============================================================
 // Array declarators
 // ============================================================

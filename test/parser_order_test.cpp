@@ -422,6 +422,167 @@ TEST_F(ParserOrderTest, InterfaceNameConflicts) {
 // References between the units of a file
 // ============================================================
 
+// gfortran -std=legacy: one global namespace for units, ENTRY names,
+// COMMON blocks and the procedures the file references ("Global name 's'
+// at (1) is already being used as a SUBROUTINE at (2)", "COMMON block 's'
+// at (1) uses the same global identifier as entity at (2)", "Global name
+// 'q' at (1) is already being used as a COMMON at (2)").
+TEST_F(ParserOrderTest, GlobalNames) {
+  expect_errors({
+    {{"SUBROUTINE S", "END", "SUBROUTINE S"},
+     "line 3: global name 'S' is already being used as a SUBROUTINE at "
+     "line 1"},
+    {{"SUBROUTINE S", "END", "FUNCTION S(X)", "S = X"},
+     "line 3: global name 'S' is already being used as a SUBROUTINE at "
+     "line 1"},
+    {{"FUNCTION F(X)", "F = X", "END", "FUNCTION F(X)", "F = X"},
+     "line 4: global name 'F' is already being used as a FUNCTION at line 1"},
+    {{"PROGRAM P", "END", "SUBROUTINE P"},
+     "line 3: global name 'P' is already being used as a PROGRAM at line 1"},
+    {{"PROGRAM P", "END", "BLOCK DATA P"},
+     "line 3: global name 'P' is already being used as a PROGRAM at line 1"},
+    {{"BLOCK DATA B", "END", "BLOCK DATA B"},
+     "line 3: global name 'B' is already being used as a BLOCK DATA at "
+     "line 1"},
+    {{"BLOCK DATA", "END", "BLOCK DATA"},
+     "line 3: blank BLOCK DATA conflicts with the blank BLOCK DATA at line "
+     "1"},
+    {{"SUBROUTINE S", "ENTRY E", "END", "SUBROUTINE E"},
+     "line 4: global name 'E' is already being used as a SUBROUTINE at "
+     "line 2"},
+    {{"SUBROUTINE S", "ENTRY E", "END", "SUBROUTINE T", "ENTRY E"},
+     "line 5: global name 'E' is already being used as a SUBROUTINE at "
+     "line 2"},
+    // COMMON blocks: a unit conflict at the COMMON, a reference conflict
+    // at the later of the two
+    {{"SUBROUTINE S", "COMMON /S/ X"},
+     "line 2: COMMON block /S/ uses the same global name as the SUBROUTINE "
+     "'S' at line 1"},
+    {{"PROGRAM P", "COMMON /P/ X"},
+     "line 2: COMMON block /P/ uses the same global name as the PROGRAM 'P' "
+     "at line 1"},
+    {{"BLOCK DATA B", "COMMON /B/ X", "DATA X /1.0/"},
+     "line 2: COMMON block /B/ uses the same global name as the BLOCK DATA "
+     "'B' at line 1"},
+    // a unit or ENTRY after the COMMON: still reported at the COMMON
+    {{"SUBROUTINE S", "COMMON /F/ X", "END", "FUNCTION F(Y)", "F = Y"},
+     "line 2: COMMON block /F/ uses the same global name as the FUNCTION "
+     "'F' at line 4"},
+    {{"SUBROUTINE S", "COMMON /E/ X", "RETURN", "ENTRY E"},
+     "line 2: COMMON block /E/ uses the same global name as the SUBROUTINE "
+     "'E' at line 4"},
+    {{"SUBROUTINE S", "ENTRY Q", "COMMON /Q/ X"},
+     "line 3: COMMON block /Q/ uses the same global name as the SUBROUTINE "
+     "'Q' at line 2"},
+    {{"PROGRAM P", "COMMON /Q/ X", "CALL Q"},
+     "line 3: global name 'Q' is already being used as a COMMON block at "
+     "line 2"},
+    {{"PROGRAM P", "COMMON /Q/ X", "Y = Q(1)"},
+     "line 3: global name 'Q' is already being used as a COMMON block at "
+     "line 2"},
+    {{"PROGRAM P", "CALL Q", "END", "SUBROUTINE S", "COMMON /Q/ X"},
+     "line 5: COMMON block /Q/ uses the same global name as the subroutine "
+     "'Q' referenced at line 2"},
+    {{"PROGRAM P", "COMMON /Q/ X", "END", "SUBROUTINE S", "CALL Q"},
+     "line 5: global name 'Q' is already being used as a COMMON block at "
+     "line 2"},
+    // of several conflicts the first in the file
+    {{"SUBROUTINE S", "COMMON /T/ X", "END", "SUBROUTINE U", "COMMON /S/ Y",
+      "END", "SUBROUTINE T"},
+     "line 2: COMMON block /T/ uses the same global name as the SUBROUTINE "
+     "'T' at line 7"},
+    // gfortran: "COMMON block 'q' at (1) cannot have the EXTERNAL
+    // attribute"
+    {{"PROGRAM P", "COMMON /Q/ X", "EXTERNAL Q"},
+     "line 3: COMMON block /Q/ cannot have the EXTERNAL attribute"},
+    {{"SUBROUTINE S(Q)", "EXTERNAL Q", "COMMON /Q/ X"},
+     "line 3: COMMON block /Q/ cannot have the EXTERNAL attribute"},
+    // no conflict: a name of the main program without PROGRAM statement,
+    // variables, intrinsics, statement functions, dummy procedures,
+    // EXTERNAL names only passed on, interface bodies, COMMON in two units
+    {{"COMMON /MAIN/ X"}, ""},
+    {{"PROGRAM P", "COMMON /Q/ X", "Y = Q", "Z = SIN(1.0)", "END",
+      "SUBROUTINE T", "COMMON /SIN/ A, Q", "R(B) = B + 1", "C = R(1.0)",
+      "END", "SUBROUTINE S(R)", "COMMON /R/ D", "CALL R", "END",
+      "SUBROUTINE U", "EXTERNAL Q", "CALL V(Q)"}, ""},
+    {{"PROGRAM P", "INTERFACE", "SUBROUTINE Q(A)", "END SUBROUTINE",
+      "END INTERFACE", "END", "SUBROUTINE S", "COMMON /Q/ Y"}, ""},
+    // gfortran extension intrinsics are no global names unless EXTERNAL
+    {{"PROGRAM P", "COMMON /IARGC/ A", "N = IARGC()"}, ""},
+    {{"PROGRAM P", "COMMON /EXIT/ A", "CALL EXIT(0)"}, ""},
+    {{"PROGRAM P", "CALL EXIT(0)", "END", "SUBROUTINE S", "COMMON /EXIT/ A"},
+     ""},
+    {{"PROGRAM P", "EXTERNAL EXIT", "CALL EXIT(0)", "END", "SUBROUTINE S",
+      "COMMON /EXIT/ A"},
+     "line 6: COMMON block /EXIT/ uses the same global name as the "
+     "subroutine 'EXIT' referenced at line 3"},
+    // gfortran: "COMMON block 'sin' at (1) is also an intrinsic procedure"
+    {{"PROGRAM P", "INTRINSIC SIN", "COMMON /SIN/ A"},
+     "line 3: COMMON block /SIN/ is also an intrinsic procedure"},
+    {{"PROGRAM P", "COMMON /SIN/ A", "INTRINSIC SIN"},
+     "line 3: COMMON block /SIN/ is also an intrinsic procedure"},
+    // an interface body's name is EXTERNAL in its unit
+    {{"PROGRAM P", "INTERFACE", "SUBROUTINE Q(A)", "END SUBROUTINE",
+      "END INTERFACE", "COMMON /Q/ X"},
+     "line 6: COMMON block /Q/ cannot have the EXTERNAL attribute"},
+  });
+}
+
+// END PROGRAM, END SUBROUTINE, END FUNCTION and END BLOCK DATA [name]
+// (Fortran 90; gfortran -std=legacy accepts them in every unit: "Expecting
+// END SUBROUTINE statement", "Expected label 's' for END SUBROUTINE
+// statement", "Syntax error in END PROGRAM statement").
+TEST_F(ParserOrderTest, EndStatementForms) {
+  mTree = parse(source({
+    "PROGRAM P", "X = 1", "END PROGRAM P", "SUBROUTINE S", "END SUBROUTINE",
+    "FUNCTION F(X)", "F = X", "ENDFUNCTIONF", "BLOCK DATA B",
+    "END BLOCK DATA B", "BLOCK DATA", "END BLOCKDATA",
+    "SUBROUTINE T", "   10 END SUBROUTINE", "INTEGER FUNCTION G(X)",
+    "G = 1", "END FUNCTION G",
+  }));
+  ASSERT_EQ(mTree->units.size(), 7u);
+  EXPECT_EQ(as<Sub>(mTree->units.at(5))->name, "T");
+  EXPECT_EQ(as<Function>(mTree->units.at(6))->return_type.type,
+            TY::INTEGER);
+  EXPECT_EQ(error_of(source({"X = 1", "END PROGRAM"})), "");
+  struct Case {
+    std::vector<std::string> lines;
+    const char* error;
+  };
+  const Case cases[] = {
+    {{"PROGRAM P", "END PROGRAM Q"}, "line 2: END PROGRAM 'Q' does not match "
+                                     "'P'"},
+    {{"SUBROUTINE S", "END SUBROUTINE T"},
+     "line 2: END SUBROUTINE 'T' does not match 'S'"},
+    {{"SUBROUTINE S", "ENTRY E", "END SUBROUTINE E"},
+     "line 3: END SUBROUTINE 'E' does not match 'S'"},
+    {{"SUBROUTINE S", "END FUNCTION S"},
+     "line 2: END FUNCTION cannot end a SUBROUTINE (expecting END "
+     "SUBROUTINE)"},
+    {{"SUBROUTINE S", "END BLOCKDATA"},
+     "line 2: END BLOCK DATA cannot end a SUBROUTINE (expecting END "
+     "SUBROUTINE)"},
+    {{"FUNCTION F(X)", "F = X", "END PROGRAM"},
+     "line 3: END PROGRAM cannot end a FUNCTION (expecting END FUNCTION)"},
+    {{"X = 1", "END PROGRAM P"},
+     "line 2: END PROGRAM 'P' ends a unit without a name"},
+    {{"BLOCK DATA", "END BLOCK DATA B"},
+     "line 2: END BLOCK DATA 'B' ends a unit without a name"},
+    {{"SUBROUTINE S(L)", "LOGICAL L", "IF (L) THEN", "END SUBROUTINE S"},
+     "line 4: the IF block at line 3 is not closed before END (missing END "
+     "IF)"},
+    {{"PROGRAM P", "INTERFACE", "FUNCTION F(X)", "END SUBROUTINE",
+      "END INTERFACE", "END"},
+     "line 4: END SUBROUTINE cannot end a FUNCTION (expecting END "
+     "FUNCTION)"},
+  };
+  for (const Case& c : cases) {
+    std::string text;
+    for (const std::string& line : c.lines) text += source({line});
+    EXPECT_EQ(error_of(text), c.error) << text;
+  }
+}
+
 TEST_F(ParserOrderTest, ProcedureReferencesMatchTheirUnits) {
   expect_errors({
     // gfortran: "Return type mismatch of function 'f' at (1)

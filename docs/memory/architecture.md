@@ -13,6 +13,7 @@ classDiagram
             +Codepoint codepoint
             +int SCSrcCol
             +int SCMaxCol
+            +bool line_limit
             +bool debug_tokenizer
             +bool debug_parser
         }
@@ -83,6 +84,8 @@ classDiagram
             +append_eof(tokens vector~Token~) void
             +take_texts() list~string~
             #isCommentLine(line string) bool
+            #is_blank_line(line string_view) bool
+            #stray_comment(line string_view) bool
             #isContinuationLine(line string) bool
             #label_tab_pos(line string) size_t
             #squeeze(st Squeezed, code string_view, lno int, open OpenLiteral) size_t
@@ -561,6 +564,7 @@ classDiagram
             +bool saved
             +bool initialized
             +bool used
+            +bool exec_used
             +bool called
         }
         class SymbolTable {
@@ -639,6 +643,12 @@ classDiagram
             +const Token* at
             +FunType type
             +bool call
+            +bool gnu_intrinsic
+        }
+        class GlobalName {
+            +string_view name
+            +const Token* at
+            +const char* kind
         }
         class UK {
             <<enumeration>>
@@ -716,6 +726,7 @@ classDiagram
             +real_of_size(size size_t) FunType
             +find_intrinsic(name string_view) optional~reference_wrapper~const IntrinsicInfo~~
             +is_gnu_intrinsic(name string_view) bool
+            +is_gnu_intrinsic_subroutine(name string_view) bool
             +intrinsic_accepts(info IntrinsicInfo, type FunType) bool
             +intrinsic_domain_text(info IntrinsicInfo) string
             +same_type_args(info IntrinsicInfo, args span~const FunType~) bool
@@ -770,6 +781,7 @@ classDiagram
             -UnitState mSessionState
             -vector~string_view~ mStmtArgs
             -vector~GlobalRef~ mGlobalRefs
+            -vector~GlobalName~ mGlobalNames
             -vector~size_t~ mMatch
             -umap~const Param*, optional~string~~ mParamChars
             -string_view mStmtName
@@ -835,9 +847,12 @@ classDiagram
             #check_unit_name(name Token, what string_view) void
             #check_order(start Token) void
             #note_use(name string_view) void
+            #note_arg_use(name string_view) void
             #note_call(name Token) void
             #add_global_ref(name Token, type FunType, call bool) void
             #check_global_refs(root TransUnit) void
+            #add_global_name(name string_view, at Token, kind const char*) void
+            #check_global_names() void
             #check_typed(name Token, type FunType, function bool) void
             #parse_unit() unique_ptr~ASTNode~
             #parse_program() unique_ptr~ASTNode~
@@ -848,7 +863,8 @@ classDiagram
             #parse_session_units() vector~const ASTNode*~
             #parse_session_statements() vector~const ASTNode*~
             #parse_body(body CmpStmt, header bool) void
-            #interface_end() bool
+            #at_end_statement() bool
+            #check_end_statement() void
             #parse_dummy_args(alt_returns bool) vector~string_view~
             #is_function_header() bool
             #type_keyword_end(i size_t) size_t
@@ -1008,6 +1024,7 @@ classDiagram
     LabelDef --> LK : kind
     LabelRef --> LR : kind
     Parser --> GlobalRef : checked after parse
+    Parser --> GlobalName : checked after parse
     Interface --> ASTNode : owns bodies
     Parser --> Token : consumes
     Parser --> TransUnit : produces

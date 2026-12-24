@@ -86,6 +86,18 @@ s::size_t char_literal_length(s::string_view text) {
   return len;
 }
 
+// a map keyed by normalized names, looked up by string_view
+template <typename T>
+using KeyMap = s::unordered_map<s::string, T, SymbolTable::KeyHash,
+                                s::equal_to<>>;
+
+// The normalized name of text, built only when text is not one already.
+template <typename T>
+auto find_key(const KeyMap<T>& map, s::string_view text) {
+  return SymbolTable::is_key(text) ? map.find(text)
+                                   : map.find(SymbolTable::key(text));
+}
+
 Expr make_binary(BOP op, Expr left, Expr right, FunType type) {
   auto node = s::make_unique<BinaryOp>(
       op, left.node.get(), right.node.get(), type);
@@ -174,6 +186,7 @@ s::unique_ptr<TransUnit> Parser::parse() {
   mDirectArg = false;
   mInterface = false;
   mGlobalRefs.clear();
+  mGlobalNames.clear();
   auto root = s::make_unique<TransUnit>();
   bool main_seen = false;
   while (next_statement()) {
@@ -185,6 +198,7 @@ s::unique_ptr<TransUnit> Parser::parse() {
     }
     append(root->units, s::move(unit));
   }
+  check_global_names();
   check_global_refs(*root);
   return root;
 }
@@ -199,14 +213,7 @@ void Parser::check_global_refs(const TransUnit& root) const {
     FunType type;
     const char* kind;
   };
-  // string_view lookup of normalized names without building a key
-  struct KeyHash {
-    using is_transparent = void;
-    s::size_t operator()(s::string_view k) const {
-      return s::hash<s::string_view>{}(k);
-    }
-  };
-  s::unordered_map<s::string, GlobalDef, KeyHash, s::equal_to<>> defs;
+  KeyMap<GlobalDef> defs;
   auto define = [&](s::string_view name, FunType type, const char* kind) {
     if (not name.empty())
       defs.try_emplace(SymbolTable::key(name), GlobalDef{type, kind});
@@ -232,8 +239,7 @@ void Parser::check_global_refs(const TransUnit& root) const {
   }
   for (const GlobalRef& ref : mGlobalRefs) {
     s::string_view text = ref.at->value;
-    auto it = SymbolTable::is_key(text) ? defs.find(text)
-                                        : defs.find(SymbolTable::key(text));
+    auto it = find_key(defs, text);
     if (it == defs.end()) continue;
     FunType def = it->second.type;
     s::string name = quoted(text);
@@ -251,6 +257,77 @@ void Parser::check_global_refs(const TransUnit& root) const {
             ": referenced as " + type_text(ref.type) + ", defined as " +
             type_text(def));
   }
+}
+
+// gfortran's global namespace: two units or ENTRY names of the file share
+// no name ("Global name 's' at (1) is already being used as a SUBROUTINE at
+// (2)", two blank BLOCK DATA units neither), nor does a COMMON block and a
+// unit, ENTRY or procedure the file references ("COMMON block 's' at (1)
+// uses the same global identifier as entity at (2)", "Global name 'q' at
+// (1) is already being used as a COMMON at (2)"). A conflict with a unit
+// or ENTRY is reported at the COMMON, one with a reference at the later of
+// the two, of several conflicts the first in the file.
+void Parser::check_global_names() const {
+  KeyMap<const GlobalName*> units;
+  KeyMap<const Token*> commons;
+  const GlobalName* blank = nullptr;
+  for (const GlobalName& g : mGlobalNames) {
+    if (g.kind == nullptr) {
+      commons.try_emplace(SymbolTable::key(g.name), g.at);
+      continue;
+    }
+    if (g.name.empty()) {
+      if (blank != nullptr)
+        error(*g.at, "blank BLOCK DATA conflicts with the blank BLOCK DATA "
+              "at " + where(blank->at->lno + 1));
+      blank = &g;
+      continue;
+    }
+    auto [it, fresh] = units.try_emplace(SymbolTable::key(g.name), &g);
+    if (not fresh)
+      error(*g.at, "global name " + quoted(g.name) + " is already being "
+            "used as a " + it->second->kind + " at " +
+            where(it->second->at->lno + 1));
+  }
+  if (commons.empty()) return;
+  // the first reference of each COMMON block name
+  KeyMap<const GlobalRef*> refs;
+  for (const GlobalRef& ref : mGlobalRefs) {
+    if (ref.gnu_intrinsic) continue;
+    auto common = find_key(commons, ref.at->value);
+    if (common != commons.end()) refs.try_emplace(common->first, &ref);
+  }
+  const Token* first = nullptr;
+  s::string message;
+  for (const auto& [key, common] : commons) {
+    auto unit = units.find(key);
+    auto ref = refs.find(key);
+    // a unit or ENTRY: reported at the COMMON (gfortran); a reference: at
+    // the later of the two
+    const Token* entity = nullptr;
+    s::string what;
+    if (unit != units.end()) {
+      entity = unit->second->at;
+      what = s::string("the ") + unit->second->kind + " " +
+             quoted(unit->second->name);
+    } else if (ref != refs.end()) {
+      entity = ref->second->at;
+      what = (ref->second->call ? "the subroutine " : "the function ") +
+             quoted(entity->value) + " referenced";
+    } else {
+      continue;
+    }
+    bool at_common = unit != units.end() or s::less<>{}(entity, common);
+    const Token* at = at_common ? common : entity;
+    if (first != nullptr and not s::less<>{}(at, first)) continue;
+    first = at;
+    message = at_common
+        ? "COMMON block /" + key + "/ uses the same global name as " + what +
+          " at " + where(entity->lno + 1)
+        : "global name " + quoted(entity->value) + " is already being used "
+          "as a COMMON block at " + where(common->lno + 1);
+  }
+  if (first != nullptr) error(*first, message);
 }
 
 s::vector<const ASTNode*> Parser::parse_block(s::size_t first) {
@@ -271,8 +348,10 @@ s::vector<const ASTNode*> Parser::parse_block(s::size_t first) {
   mInterface = false;
   // a failed earlier block may have freed the Param nodes it keys
   mParamChars.clear();
-  // a session has no file-wide checks (Parser::check_global_refs)
+  // a session has no file-wide checks (Parser::check_global_refs,
+  // check_global_names)
   mGlobalRefs.clear();
+  mGlobalNames.clear();
   if (not next_statement()) return {};
   if (at_unit_header()) return parse_session_units();
   return parse_session_statements();
@@ -308,7 +387,7 @@ s::vector<const ASTNode*> Parser::parse_session_statements() {
   mUnit = mSessionState;
   try {
     do {
-      if (at(TT::END) and mPos + 1 == mEnd)
+      if (at_end_statement())
         error(peek(), "END statement in an interactive session (the "
               "session ends with the input)");
       if (at_unit_header())
@@ -524,8 +603,11 @@ void Parser::check_unit() {
               "non-constant length cannot " + what);
     }
 
+    // an external function may be declared CHARACTER*(*) (passed on as an
+    // argument; referencing it is an error, parse_name_ref)
     break; case DK::ASSUMED_LENGTH:
       if (not dummy and not param and
+          not (sym and sym->get().external) and
           SymbolTable::key(d.name) != SymbolTable::key(mUnit.function) and
           not (mUnit.kind == UK::FUNCTION and
                mUnit.entry_names.contains(SymbolTable::key(d.name))))
@@ -666,7 +748,9 @@ s::unique_ptr<ASTNode> Parser::parse_program() {
   int label = mLabel;
   int line = peek().lno + 1;
   ++mPos;
+  const Token& name_tok = peek();
   s::string_view name = expect_name("program name");
+  add_global_name(name, name_tok, "PROGRAM");
   end_statement();
   SymbolTable table;
   begin_unit(table, {}, {}, UK::MAIN);
@@ -695,7 +779,9 @@ s::unique_ptr<ASTNode> Parser::parse_subroutine() {
   int label = mLabel;
   int line = peek().lno + 1;
   ++mPos;
+  const Token& name_tok = peek();
   s::string_view name = expect_name("subroutine name");
+  add_global_name(name, name_tok, "SUBROUTINE");
   s::vector<s::string_view> params;
   if (at(TT::LPAREN)) params = parse_dummy_args(true);
   end_statement();
@@ -721,7 +807,9 @@ s::unique_ptr<ASTNode> Parser::parse_function() {
   s::optional<FunType> prefix;
   if (type_keyword_end(mPos) != mPos) prefix = parse_type_spec();
   expect(TT::FUNCTION, "FUNCTION");
+  const Token& name_tok = peek();
   s::string_view name = expect_name("function name");
+  add_global_name(name, name_tok, "FUNCTION");
   if (not at(TT::LPAREN))
     error(peek(), "FUNCTION '" + s::string(name) +
           "' requires an argument list");
@@ -749,9 +837,12 @@ s::unique_ptr<ASTNode> Parser::parse_function() {
 s::unique_ptr<ASTNode> Parser::parse_block_data() {
   int label = mLabel;
   int line = peek().lno + 1;
+  const Token& start = peek();
   ++mPos;
   s::string_view name;
+  const Token& name_tok = mPos < mEnd ? peek() : start;
   if (mPos < mEnd) name = expect_name("block data name");
+  add_global_name(name, name_tok, "BLOCK DATA");
   end_statement();
   SymbolTable table;
   begin_unit(table, {}, {}, UK::BLOCK_DATA);
@@ -771,9 +862,10 @@ void Parser::parse_body(CmpStmt& body, bool header) {
   mUnit.body = &body;
   if (header and not next_statement()) error(peek(), "missing END statement");
   while (true) {
-    if (at(TT::END) and (mPos + 1 == mEnd or interface_end())) {
+    if (at_end_statement()) {
       check_terminal(peek(), "END");
       check_unclosed(peek());
+      check_end_statement();
       // a labelled END may be a branch target
       if (mLabel != kInvalidLabel) {
         define_label(mLabel, peek().lno + 1, 0, 0, LK::TARGET);
@@ -789,18 +881,50 @@ void Parser::parse_body(CmpStmt& body, bool header) {
   }
 }
 
-// END FUNCTION [name] or END SUBROUTINE [name] ending an INTERFACE body,
-// at the END token.
-bool Parser::interface_end() const {
-  TT kind = mUnit.kind == UK::FUNCTION ? TT::FUNCTION : TT::SUBROUTINE;
-  if (not mUnit.interface or tok(mPos + 1).type != kind) return false;
-  if (mPos + 2 == mEnd) return true;
+// END, or END PROGRAM, END SUBROUTINE, END FUNCTION or END BLOCK DATA
+// with an optional name (Fortran 90 forms gfortran -std=legacy accepts in
+// every unit, also ending an INTERFACE body), at the END token.
+bool Parser::at_end_statement() const {
+  if (not at(TT::END)) return false;
+  if (mPos + 1 == mEnd) return true;
+  TT kind = tok(mPos + 1).type;
+  if (kind != TT::PROGRAM and kind != TT::SUBROUTINE and
+      kind != TT::FUNCTION and kind != TT::BLOCKDATA)
+    return false;
+  return mPos + 2 == mEnd or
+         (mPos + 3 == mEnd and is_name(tok(mPos + 2).type));
+}
+
+// The keyword of an END statement's long form is the unit's and its name
+// the unit's name (gfortran: "Expecting END SUBROUTINE statement",
+// "Expected label 's' for END SUBROUTINE statement"); a main program
+// without PROGRAM statement and an unnamed BLOCK DATA take no name.
+void Parser::check_end_statement() const {
+  if (mPos + 1 == mEnd) return;
+  auto keyword = [](TT type) {
+    switch (type) {
+    case TT::PROGRAM:    return "PROGRAM";
+    case TT::SUBROUTINE: return "SUBROUTINE";
+    case TT::FUNCTION:   return "FUNCTION";
+    default:             return "BLOCK DATA";
+    }
+  };
+  TT expected = mUnit.kind == UK::MAIN ? TT::PROGRAM
+              : mUnit.kind == UK::SUBROUTINE ? TT::SUBROUTINE
+              : mUnit.kind == UK::FUNCTION ? TT::FUNCTION : TT::BLOCKDATA;
+  const Token& kind = tok(mPos + 1);
+  s::string end = s::string("END ") + keyword(kind.type);
+  if (kind.type != expected)
+    error(kind, end + " cannot end a " + keyword(expected) + " (expecting "
+          "END " + keyword(expected) + ")");
+  if (mPos + 2 == mEnd) return;
   const Token& name = tok(mPos + 2);
-  if (mPos + 3 != mEnd or not is_name(name.type)) return false;
+  if (mUnit.name.empty())
+    error(name, end + " " + quoted(name.value) + " ends a unit without a "
+          "name");
   if (not same_name(name.value, mUnit.name))
-    error(name, "END " + SymbolTable::key(tok(mPos + 1).value) + " " +
-          quoted(name.value) + " does not match " + quoted(mUnit.name));
-  return true;
+    error(name, end + " " + quoted(name.value) + " does not match " +
+          quoted(mUnit.name));
 }
 
 // ( [dummy {, dummy}] ) with dummy a name, or * (an alternate return
@@ -1765,6 +1889,7 @@ Expr Parser::parse_name_ref() {
       error(name_tok, "procedure '" + s::string(name) +
             "' requires an argument list");
     if (not direct_arg) note_use(name);
+    else if (not info.procedure) note_arg_use(name);
     // a procedure passed by name needs no type (EXTERNAL F, CALL S(F))
     if (not (direct_arg and info.procedure)) check_typed(name_tok, type);
     return make_var(name, type);
@@ -1791,13 +1916,23 @@ Expr Parser::parse_name_ref() {
   if (not intrinsic and
       not (info.may_be_intrinsic and is_gnu_intrinsic(name)))
     check_typed(name_tok, type, true);
-  if (not intrinsic and not info.stmt_func) note_call(name_tok);
+  if (not intrinsic and not info.stmt_func) {
+    note_call(name_tok);
+    // gfortran: "Function 'f' is declared CHARACTER(*) and cannot be used
+    // at (1) since it is not a dummy argument"
+    auto sym = mSymbols->find(name);
+    if (type.varlen and not (sym and sym->get().dummy))
+      error(name_tok, "function " + quoted(name) + " is declared "
+            "CHARACTER*(*) and cannot be referenced since it is not a dummy "
+            "argument");
+  }
   s::vector<Expr> args =
       parse_arg_list(false, intrinsic ? boz_arguments(name) : 0);
   if (info.stmt_func) check_stmt_func_args(name_tok, args);
   type = call_type(name_tok, info, intrinsic, args);
   if (not intrinsic and not info.stmt_func)
-    add_global_ref(name_tok, type, false);
+    add_global_ref(name_tok, type, false,
+                   info.may_be_intrinsic and is_gnu_intrinsic(name));
   return Expr{
     s::make_unique<Call>(name, release_all(s::move(args)), type),
     type,

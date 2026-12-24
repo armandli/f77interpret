@@ -170,8 +170,20 @@ protected:
     const Token* at;
     FunType type;           // the reference's result type, VOID for CALL
     bool call;
+    // the name may be a gfortran extension intrinsic (not EXTERNAL): no
+    // global name to a COMMON block (check_global_names)
+    bool gnu_intrinsic;
   };
   static_assert(sizeof(GlobalRef) <= 32);
+
+  // A name of the file's global namespace: a unit or ENTRY name (kind
+  // PROGRAM, SUBROUTINE, FUNCTION or BLOCK DATA; name empty for a blank
+  // BLOCK DATA) or, kind nullptr, a COMMON block name.
+  struct GlobalName {
+    s::string_view name;
+    const Token* at;
+    const char* kind;
+  };
 
   // Parse state of the program unit being parsed.
   struct UnitState {
@@ -366,16 +378,36 @@ protected:
   // subprograms (a later ENTRY must not name a variable) need the mark.
   void note_use(s::string_view name) {
     if (mUnit.executable and not subprogram()) return;
-    mSymbols->declare(name).used = true;
+    Symbol& sym = mSymbols->declare(name);
+    sym.used = true;
+    if (mExecStmt and mStmtName.empty()) sym.exec_used = true;
+  }
+  // a bare name passed as an actual argument that is no procedure: still a
+  // variable a later ENTRY must not make a dummy
+  void note_arg_use(s::string_view name) {
+    if (mExecStmt and mStmtName.empty() and subprogram())
+      mSymbols->declare(name).exec_used = true;
   }
   void note_call(const Token& name);
   // a dummy procedure is not a global name
-  void add_global_ref(const Token& name, FunType type, bool call) {
+  void add_global_ref(
+      const Token& name,
+      FunType type,
+      bool call,
+      bool gnu_intrinsic)
+  {
     auto sym = mSymbols->find(name.value);
     if (not (sym and sym->get().dummy))
-      mGlobalRefs.push_back(GlobalRef{&name, type, call});
+      mGlobalRefs.push_back(GlobalRef{&name, type, call, gnu_intrinsic});
   }
   void check_global_refs(const TransUnit& root) const;
+  // interface bodies declare procedures, they define no global names
+  void add_global_name(s::string_view name, const Token& at,
+                       const char* kind)
+  {
+    if (not mInterface) mGlobalNames.push_back(GlobalName{name, &at, kind});
+  }
+  void check_global_names() const;
   // IMPLICIT NONE: a name in an executable statement needs a type
   // (gfortran: "Symbol 'x' has no IMPLICIT type", "Function 'f' has no
   // IMPLICIT type")
@@ -397,7 +429,8 @@ protected:
   s::vector<const ASTNode*> parse_session_units();
   s::vector<const ASTNode*> parse_session_statements();
   void parse_body(CmpStmt& body, bool header);
-  bool interface_end() const;
+  bool at_end_statement() const;
+  void check_end_statement() const;
   s::vector<s::string_view> parse_dummy_args(bool alt_returns);
   bool is_function_header() const;
   s::size_t type_keyword_end(s::size_t i) const;
@@ -660,6 +693,7 @@ private:
   // parsed, by token index minus mMatchBase (implied DO detection)
   s::vector<s::size_t> mMatch;
   s::vector<GlobalRef> mGlobalRefs;  // checked when the file is parsed
+  s::vector<GlobalName> mGlobalNames;  // in source order, as mGlobalRefs
   // folded values of CHARACTER PARAMETERs (const_chars)
   mutable umap<const Param*, s::optional<s::string>> mParamChars;
   s::string_view mStmtName;

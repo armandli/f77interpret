@@ -448,8 +448,15 @@ s::unique_ptr<ASTNode> Parser::parse_entry() {
         dummy.stmt_func or dummy.saved or dummy.initialized)
       error(name_tok, quoted(p) + " cannot be a dummy argument of ENTRY " +
             quoted(name));
+    // gfortran: "Variable 'b' is used at (1) before the ENTRY statement in
+    // which it is a parameter"
+    if (dummy.exec_used and not dummy.dummy)
+      error(name_tok, "variable " + quoted(p) + " is used before the ENTRY "
+            "statement in which it is a dummy argument");
     dummy.dummy = true;
   }
+  add_global_name(name, name_tok,
+                  mUnit.kind == UK::SUBROUTINE ? "SUBROUTINE" : "FUNCTION");
   auto node = s::make_unique<Entry>(name, s::move(params), mLabel);
   mUnit.entries.push_back(PendingEntry{&name_tok, node.get()});
   return node;
@@ -498,7 +505,9 @@ s::unique_ptr<ASTNode> Parser::parse_call() {
   if (sym and sym->get().external and sym->get().typed)
     error(name_tok, quoted(name) + " has a type, so it is a function, not "
           "a subroutine");
-  add_global_ref(name_tok, FunType(TY::VOID), true);
+  add_global_ref(name_tok, FunType(TY::VOID), true,
+                 not (sym and sym->get().external) and
+                 is_gnu_intrinsic_subroutine(name));
   s::vector<Expr> args;
   if (at(TT::LPAREN)) args = parse_arg_list(true);
   return s::make_unique<Call>(

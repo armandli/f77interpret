@@ -39,6 +39,9 @@ struct Symbol {
   bool initialized : 1 = false;  // in a DATA list or type statement /values/
   // referenced as a variable or array: a node holds the type the name had
   bool used : 1 = false;
+  // so referenced in an executable statement (not a statement function
+  // body): a later ENTRY must not make it a dummy
+  bool exec_used : 1 = false;
   // referenced as a function or by CALL (not an intrinsic)
   bool called : 1 = false;
 };
@@ -46,6 +49,15 @@ struct Symbol {
 // Names declared in one program unit plus its IMPLICIT typing rules. Lookup
 // is case-insensitive and ignores blanks, since F77 names are both.
 struct SymbolTable {
+  // string_view lookup without building a key (C++20 heterogeneous find),
+  // also for other maps keyed by normalized names
+  struct KeyHash {
+    using is_transparent = void;
+    s::size_t operator()(s::string_view k) const {
+      return s::hash<s::string_view>{}(k);
+    }
+  };
+
   SymbolTable();
 
   s::optional<s::reference_wrapper<const Symbol>> find(
@@ -86,14 +98,6 @@ struct SymbolTable {
   static bool is_key(s::string_view name);
 
 private:
-  // string_view lookup without building a key (C++20 heterogeneous find)
-  struct KeyHash {
-    using is_transparent = void;
-    s::size_t operator()(s::string_view k) const {
-      return s::hash<s::string_view>{}(k);
-    }
-  };
-
   s::unordered_map<s::string, Symbol, KeyHash, s::equal_to<>> mSymbols;
   // indexed by letter A..Z; nullopt means no implicit type (IMPLICIT NONE)
   s::array<s::optional<FunType>, 26> mImplicit;

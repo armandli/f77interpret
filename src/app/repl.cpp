@@ -14,6 +14,25 @@
 namespace f77i {
 
 s::string repl_line(s::string_view line) {
+  // fixed-form column 6 as in a file: blank columns 1-5 and any character
+  // but a blank there (a zero marks an initial line), or tab format, a TAB
+  // in columns 1-6 after blanks and a nonzero digit (ADR-007, as
+  // Lexer::label_tab_pos): the line is kept as typed
+  if (line.size() > 5 and line.substr(0, 5) == "     " and line[5] != ' ' and
+      line[5] != '\t')
+    return s::string(line);
+  // a label in columns 1-5 and the zero of an initial line in column 6 (no
+  // statement starts with a digit), and a '*' comment line; a 'C' in
+  // column 1 starts a statement here (C = 1), not a comment
+  if (line.size() > 5 and line[5] == '0' and
+      line.substr(0, 5).find_first_not_of(" 0123456789") ==
+          s::string_view::npos)
+    return s::string(line);
+  if (not line.empty() and line[0] == '*') return s::string(line);
+  s::size_t tab = line.find_first_not_of(' ');
+  if (tab != s::string_view::npos and tab < 6 and line[tab] == '\t' and
+      tab + 1 < line.size() and line[tab + 1] >= '1' and line[tab + 1] <= '9')
+    return s::string(line);
   s::size_t start = line.find_first_not_of(" \t");
   if (start == s::string_view::npos) return "      ";
   s::size_t end = start;

@@ -118,7 +118,7 @@ int codepointCount(s::string_view sv, Codepoint cp) {
 }
 
 bool isUnknownStart(char c) {
-  if (c == ' ' or c == '\t' or c == '!' or
+  if (c == ' ' or c == '\t' or c == '\f' or c == '!' or
       c == '\'' or c == '"' or c == '(' or c == ')' or
       c == ',' or c == ':' or c == ';' or c == '=' or
       c == '+' or c == '-' or c == '*' or c == '/')
@@ -784,7 +784,8 @@ s::size_t Lexer::squeeze(
   while (i < n) {
     char c = code[i];
 
-    if (c == ' ' or c == '\t') {
+    // a form feed is a blank in the code field (gfortran)
+    if (c == ' ' or c == '\t' or c == '\f') {
       i++;
       continue;
     }
@@ -1346,7 +1347,9 @@ FormatScan Lexer::tokenize_format_spec(
 
   while (true) {
     if (start == s::string_view::npos) {
-      while (i < n and (code[i] == ' ' or code[i] == '\t')) i++;
+      while (i < n and (code[i] == ' ' or code[i] == '\t' or
+                        code[i] == '\f'))
+        i++;
       if (i >= n or code[i] == '!') return fs;
       if (fs.depth < 0)
         throw syntax_error(line_msg(lno,
@@ -1355,7 +1358,7 @@ FormatScan Lexer::tokenize_format_spec(
     }
     while (i < n and fs.depth >= 0 and code[i] != '!') {
       char ch = code[i];
-      if (ch == ' ' or ch == '\t') {
+      if (ch == ' ' or ch == '\t' or ch == '\f') {
         i++;
         continue;
       }
@@ -1414,6 +1417,28 @@ bool Lexer::isCommentLine(s::string_view line) const {
   return c == 'C' or c == 'c' or c == '*';
 }
 
+// A line of blanks, or blanks and a '!' comment not in column 6, is a
+// comment line (F77 3.2.1, gfortran): it neither continues nor ends the
+// statement before it. A '!' after a label-field TAB is in the code field
+// of a tab-format line, so always a comment. A form feed (a page break) is
+// a blank here, a vertical tab is not (gfortran).
+bool Lexer::is_blank_line(s::string_view line) const {
+  s::size_t i = line.find_first_not_of(" \t\f");
+  return i == s::string_view::npos or
+         (line[i] == '!' and
+          (i != static_cast<s::size_t>(mConf.SCSrcCol - 1) or
+           label_tab_pos(line) != s::string_view::npos));
+}
+
+// A non-tab line with '!' in column 6: after a statement a continuation
+// line; before any statement an initial line with no code, which later
+// continuation lines continue (gfortran).
+bool Lexer::stray_comment(s::string_view line) const {
+  if (label_tab_pos(line) != s::string_view::npos) return false;
+  s::size_t b = byteOffsetOfCol(line, mConf.SCSrcCol - 1, mConf.codepoint);
+  return b < line.size() and line[b] == '!';
+}
+
 // Byte offset of a TAB inside the label field (a tab-format line), or npos.
 s::size_t Lexer::label_tab_pos(s::string_view line) const {
   s::size_t b = 0;
@@ -1447,7 +1472,7 @@ bool Lexer::isContinuationLine(s::string_view line) const {
 s::optional<s::string> Lexer::include_name(s::string_view line) const {
   if (not line.empty() and line.back() == '\r') line.remove_suffix(1);
   if (isCommentLine(line)) return s::nullopt;
-  if (label_tab_pos(line) == s::string_view::npos)
+  if (label_tab_pos(line) == s::string_view::npos and mConf.line_limit)
     line = line.substr(0, s::min(line.size(),
         byteOffsetOfCol(line, mConf.SCMaxCol + 1, mConf.codepoint)));
   s::size_t i = 0;
@@ -1497,13 +1522,13 @@ int Lexer::count_logical_lines(s::string_view source_code) const {
   for (int idx = 0; idx < n; idx++) {
     s::string_view line = lines[idx];
     if (line.empty()) continue;
-    if (isCommentLine(line)) continue;
+    if (isCommentLine(line) or is_blank_line(line)) continue;
 
     bool next_is_cont = false;
     for (int j = idx + 1; j < n; j++) {
       s::string_view next_line = lines[j];
       if (next_line.empty()) continue;
-      if (isCommentLine(next_line)) continue;
+      if (isCommentLine(next_line) or is_blank_line(next_line)) continue;
       next_is_cont = isContinuationLine(next_line);
       break;
     }
@@ -1533,6 +1558,9 @@ s::vector<Token> Lexer::tokenize(
   OpenLiteral open;  // a constant going on on the next line
   Squeezed st;       // the statement being read
   st.unit_start = unit_start;
+  bool started = false;  // a code line came before this one
+  // the line before is an initial line with no code (stray_comment)
+  bool after_stray = false;
 
   for (int idx = 0; idx < n; idx++) {
     s::string_view line = lines[idx];
@@ -1540,16 +1568,51 @@ s::vector<Token> Lexer::tokenize(
 
     if (line.empty()) continue;
 
-    // Comment line: skip entirely
-    if (isCommentLine(line)) continue;
+    // Comment line, also blanks or a '!' comment only: skip entirely
+    if (isCommentLine(line) or is_blank_line(line)) continue;
 
     // Tab format (DEC/Sun): a TAB in the label field ends it; the code
     // field starts after the TAB (or after a continuation digit) and is not
     // limited by SCMaxCol.
     s::size_t tab = label_tab_pos(line);
 
-    // OOB check: count codepoints in this line; error if > max_col+1
-    if (tab == s::string_view::npos) {
+    bool cont = isContinuationLine(line);
+    // gfortran: "Bad continuation line", "Statement label without
+    // statement"; the label field ends at a tab-format TAB
+    if (cont and
+        line.substr(0, tab != s::string_view::npos
+                           ? tab : byteOffsetOfCol(line, label_end, cp))
+                .find_first_not_of(' ') != s::string_view::npos)
+      throw syntax_error(line_msg(lno, "continuation line with a label"));
+    // A '!' in column 6 before any statement starts an initial line with
+    // no code (stray_comment); otherwise a continuation line needs one
+    // before it, also in an interactive block, which is tokenized alone
+    // (gfortran: "Bad continuation line").
+    bool empty_initial = cont and not started and stray_comment(line);
+    if (empty_initial) cont = false;
+    // gfortran also rejects code in column 7 of the first continuation
+    // line after it whose column 7 is not a '!'
+    s::size_t code_start = tab != s::string_view::npos
+        ? tab + (cont ? 2 : 1) : byteOffsetOfCol(line, src_col, cp);
+    bool col7 = code_start < line.size() and line[code_start] != ' ' and
+                line[code_start] != '\t' and line[code_start] != '!';
+    if (cont and (not started or (after_stray and col7)))
+      throw syntax_error(line_msg(lno, "continuation line without a "
+                                       "statement to continue"));
+    started = true;
+    after_stray = empty_initial or
+                  (after_stray and cont and code_start < line.size() and
+                   line[code_start] == '!');
+
+    // OOB check: count codepoints in this line; error if > max_col+1.  A
+    // '!' comment filling the code field of an initial line may run past
+    // it.
+    s::size_t first_code = line.find_first_not_of(" \t\f", code_start);
+    bool comment_only = empty_initial or
+        (not cont and first_code != s::string_view::npos and
+         line[first_code] == '!');
+    if (tab == s::string_view::npos and mConf.line_limit and
+        not comment_only) {
       int cp_count = codepointCount(line, cp);
       if (cp_count > max_col + 1) {
         // Check if content beyond max_col is non-space
@@ -1567,8 +1630,6 @@ s::vector<Token> Lexer::tokenize(
         }
       }
     }
-
-    bool cont = isContinuationLine(line);
 
     // Label field: only for non-continuation lines
     if (not cont) {
@@ -1595,13 +1656,15 @@ s::vector<Token> Lexer::tokenize(
     if (tab != s::string_view::npos) {
       byte_src = tab + (cont ? 2 : 1);
       byte_max = line.size();
+    } else if (not mConf.line_limit) {
+      byte_max = line.size();
     }
     byte_max = s::min(byte_max, line.size());
 
     // Inline '!' comments end tokenization inside squeeze and
     // tokenize_format_spec, which skip over quoted and Hollerith text.  A
     // constant open on the previous line goes on even in an empty field.
-    s::string_view code = byte_src < byte_max
+    s::string_view code = byte_src < byte_max and not empty_initial
         ? line.substr(byte_src, byte_max - byte_src) : s::string_view();
     st.llno = llno;
     if (not code.empty() or open.type != TT::UNKNOWN) {
@@ -1619,7 +1682,7 @@ s::vector<Token> Lexer::tokenize(
     for (int j = idx + 1; j < n; j++) {
       s::string_view next_line = lines[j];
       if (next_line.empty()) continue;
-      if (isCommentLine(next_line)) continue;
+      if (isCommentLine(next_line) or is_blank_line(next_line)) continue;
       next_is_cont = isContinuationLine(next_line);
       break;
     }

@@ -56,6 +56,15 @@ TEST(FormatTest, BlanksAndCaseAreInsignificant) {
   // digits join across blanks, as fixed-form gfortran reads them
   EXPECT_EQ(canonical("(2 2(I5))"), "22(I5)");
   EXPECT_EQ(canonical("(1 0I5)"), "10I5");
+  // a form feed is a blank too (gfortran), except in Hollerith text
+  EXPECT_EQ(canonical("(1X,\fI3)"), "1X,I3");
+  EXPECT_EQ(canonical("(\f1X)"), "1X");
+  EXPECT_EQ(canonical("(1X\f)"), "1X");
+  std::string holl = "(3Ha\fb)";
+  auto items = parse_format(holl, false);
+  ASSERT_TRUE(items.has_value()) << items.error();
+  ASSERT_EQ(items->size(), 1u);
+  EXPECT_EQ(holl.substr((*items)[0].offset, (*items)[0].length), "a\fb");
 }
 
 TEST(FormatTest, CommasAreOptionalBetweenItems) {

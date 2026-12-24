@@ -79,6 +79,9 @@ s::optional<s::reference_wrapper<const IntrinsicInfo>> find_intrinsic(
 // names, binary search): not typed here, but it needs no type under
 // IMPLICIT NONE.
 bool is_gnu_intrinsic(s::string_view name);
+// A subroutine gfortran knows (EXIT, FLUSH, GETARG, ETIME, SLEEP, ...; 74
+// names probed with CALL, binary search).
+bool is_gnu_intrinsic_subroutine(s::string_view name);
 // an argument of type type fits the intrinsic's domain and kind
 bool intrinsic_accepts(const IntrinsicInfo& info, FunType type);
 // the types an argument may have: "REAL or COMPLEX", "INTEGER*4", ...

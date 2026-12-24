@@ -79,6 +79,8 @@ struct Lexer {
 
 protected:
   bool isCommentLine(s::string_view line) const;
+  bool is_blank_line(s::string_view line) const;
+  bool stray_comment(s::string_view line) const;
   bool isContinuationLine(s::string_view line) const;
   s::size_t label_tab_pos(s::string_view line) const;
   s::size_t squeeze(

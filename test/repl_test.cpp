@@ -237,4 +237,102 @@ TEST(ReplTest, StorageRecheckedAfterLaterTypeOrDimension) {
             "of COMMON /B/\n");
 }
 
+// A continuation line is typed as in a file: columns 1-5 blank, column 6
+// neither blank nor zero (ADR-037); it may not start a block.
+TEST(ReplTest, ContinuationLines) {
+  EXPECT_EQ(repl_line("     +(1:1) = 'X'"), "     +(1:1) = 'X'");
+  // a zero in column 6 marks an initial line, as in a file
+  EXPECT_EQ(repl_line("     0X = 1"), "     0X = 1");
+  EXPECT_EQ(repl_line("\t1 2"), "\t1 2");
+  // a TAB after blanks in columns 1-6 too, as in a file; a label before
+  // the TAB is a labelled statement
+  EXPECT_EQ(repl_line("  \t10 CONTINUE"), "  \t10 CONTINUE");
+  EXPECT_EQ(repl_line("\t10 CONTINUE"), "\t10 CONTINUE");
+  EXPECT_EQ(repl_line("10\tCONTINUE"), "   10 CONTINUE");
+  // a label and the zero of an initial line in column 6, a '*' comment
+  // line: as typed; 'C' in column 1 starts a statement (C = 1)
+  EXPECT_EQ(repl_line("1    0X = 2"), "1    0X = 2");
+  EXPECT_EQ(repl_line("* note"), "* note");
+  EXPECT_EQ(repl_line("C = 1"), "      C = 1");
+  // a '!' in column 6 starting a block is a comment line, as in a file
+  ReplRun c = run("     ! note\nX = 1\n* note\n1    0Y = 2\n\n"
+                  "     ! c\n     + W = 1\n");
+  EXPECT_EQ(c.err, "");
+  EXPECT_TRUE(has(c.out, "Var { name=\"Y\", type=REAL }")) << c.out;
+  // and continuation lines continue that line with no code
+  EXPECT_TRUE(has(c.out, "Var { name=\"W\", type=REAL }")) << c.out;
+  ReplRun r = run("CHARACTER*2 XA\nXA\n     +(1:1) = 'X'\n\n"
+                  "Y = 1 +\n     $ 2\n\n"
+                  "     +Z = 3\n\nW = 4\n\n"
+                  "     0V = 5\n\nU = 6 +\n\t1 7\n\n"
+                  // a '!' comment line between a line and its continuation
+                  "S = 9 +\n! c\n     + 10\n\n"
+                  // five blanks and a statement: a continuation line
+                  "     T = 8\n");
+  EXPECT_EQ(r.err, "error: line 8: continuation line without a statement "
+                   "to continue\n"
+                   "error: line 21: continuation line without a statement "
+                   "to continue\n");
+  EXPECT_TRUE(has(r.out, "Var { name=\"V\", type=REAL }")) << r.out;
+  EXPECT_TRUE(has(r.out, "Lit { type=INTEGER, value=\"7\" }")) << r.out;
+  EXPECT_TRUE(has(r.out, "Lit { type=INTEGER, value=\"10\" }")) << r.out;
+  EXPECT_TRUE(has(r.out, "Var { name=\"XA\", type=CHARACTER*2 }")) << r.out;
+  EXPECT_TRUE(has(r.out, "Lit { type=INTEGER, value=\"2\" }")) << r.out;
+  EXPECT_FALSE(has(r.out, "name=\"Z\"")) << r.out;
+  EXPECT_TRUE(has(r.out, "Var { name=\"W\", type=REAL }")) << r.out;
+}
+
+// Interactive lines have no length limit (README: the relaxed interpreter
+// mode); a file's lines end at column 72 (ADR-037).
+TEST(ReplTest, NoLineLengthLimit) {
+  std::string sum = "1";
+  for (int k = 0; k < 40; ++k) sum += " + 1";
+  ReplRun r = run("X = " + sum + " + 2000\n\n"
+                  "INCLUDE                                                  "
+                  "                  'k.inc'\n");
+  EXPECT_TRUE(has(r.out, "Lit { type=INTEGER, value=\"2000\" }")) << r.out;
+  EXPECT_EQ(r.err, "error: line 3: INCLUDE is not supported in interactive "
+                   "mode\n");
+  // character, Hollerith and FORMAT text past column 72
+  const std::string a80(80, 'A');
+  r = run("CHARACTER*100 C\nC = '" + a80 + "'\nI = 80H" + a80 + "\n"
+          "WRITE (6, 10)\n10 FORMAT (1X, '" + a80 + "', 3HXYZ)\n");
+  EXPECT_EQ(r.err, "");
+  EXPECT_TRUE(has(r.out, "Lit { type=CHARACTER*80, value=\"'" + a80 +
+                         "'\" }")) << r.out;
+  EXPECT_TRUE(has(r.out, "Lit { type=CHARACTER*80, value=\"80H" + a80 +
+                         "\" }")) << r.out;
+  EXPECT_TRUE(has(r.out, "Format { text=\"(1X, '" + a80 + "', 3HXYZ)\""))
+      << r.out;
+  // a constant continued on the next line still pads to column 72: B is
+  // in column 13, 59 blanks follow it, then CD (CHARACTER*63)
+  r = run("CHARACTER*80 C\nC = 'AB\n     +CD'\n");
+  EXPECT_EQ(r.err, "");
+  EXPECT_TRUE(has(r.out, "Lit { type=CHARACTER*63, value=\"'AB" +
+                         std::string(59, ' ') + "CD'\" }")) << r.out;
+}
+
+// A label reference resolves within its block: a later block may branch
+// back to an earlier block's label, not forward to a label it has yet to
+// see (the interpreter runs each block as it arrives, ADR-037).
+TEST(ReplTest, LabelsAcrossBlocks) {
+  ReplRun r = run("77 CONTINUE\n\nGO TO 77\n\nGO TO 78\n\n78 CONTINUE\n");
+  EXPECT_EQ(r.err, "error: line 5: label 78 is never defined\n");
+  EXPECT_TRUE(has(r.out, "Goto { labels=[77] }")) << r.out;
+  EXPECT_TRUE(has(r.out, "Continue { label=78 }")) << r.out;
+}
+
+// The Fortran 90 END forms end units in blocks too and are rejected among
+// the session's statements like END.
+TEST(ReplTest, EndStatementForms) {
+  ReplRun r = run("SUBROUTINE S\nEND SUBROUTINE S\n\n"
+                  "INTEGER FUNCTION F(X)\nF = 1\nEND FUNCTION\n\n"
+                  "X = 1\nEND PROGRAM\n");
+  EXPECT_TRUE(has(r.out, "Sub { name=\"S\" }")) << r.out;
+  EXPECT_TRUE(has(r.out, "Function { name=\"F\", params=[X], "
+                         "return_type=INTEGER }")) << r.out;
+  EXPECT_EQ(r.err, "error: line 9: END statement in an interactive session "
+                   "(the session ends with the input)\n");
+}
+
 } // namespace f77i

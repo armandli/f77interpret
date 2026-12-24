@@ -15,6 +15,9 @@ struct Config {
   Codepoint codepoint = Codepoint::ASCII;
   int SCSrcCol = 6;   // 0-indexed start of code field (column 7 in 1-indexed)
   int SCMaxCol = 71;  // 0-indexed last valid code column inclusive (column 72 in 1-indexed)
+  // false: a line's code field runs to its end, as in tab format
+  // (interactive mode, ADR-037); continued constants still pad to SCMaxCol
+  bool line_limit = true;
   bool debug_tokenizer = false;
   bool debug_parser = false;
 };
