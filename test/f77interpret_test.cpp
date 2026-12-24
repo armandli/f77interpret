@@ -1603,6 +1603,33 @@ TEST_F(LexerTest, ValidExponentsStillLex) {
   EXPECT_EQ(c[4].value, "1.0");
 }
 
+// A kind suffix (1_8, 1.0_K, .TRUE._4) is part of the constant; blanks do
+// not count, and _ in a name or after a type's length is no suffix.
+TEST_F(LexerTest, KindSuffixesOfConstants) {
+  Lexer lex(cfg);
+  struct Case { const char* stmt; std::size_t at; TT type; const char* value; };
+  const Case cases[] = {
+    {"X = 1_8", 2, TT::INT_LITERAL, "1_8"},
+    {"X = 1_K8 + 2", 2, TT::INT_LITERAL, "1_K8"},
+    {"X = 1. 0 _ 8", 2, TT::RL_LITERAL, "1.0_8"},
+    {"X = 1._8", 2, TT::RL_LITERAL, "1._8"},
+    {"X = .5E1_4", 2, TT::RL_LITERAL, ".5E1_4"},
+    {"L = .TRUE._4", 2, TT::TRUE, ".TRUE._4"},
+    {"Z = (1.0_8,2)", 2, TT::CMPX_LITERAL, "(1.0_8,2)"},
+    {"C = 1_'A'", 2, TT::INT_LITERAL, "1_"},
+    {"C = 1_'A'", 3, TT::CHR_LITERAL, "'A'"},
+    {"X_8 = 1", 0, TT::IDENTIFIER, "X_8"},
+    {"INTEGER*4_8 C", 2, TT::INT_LITERAL, "4"},
+  };
+  for (const Case& c : cases) {
+    std::string src = fmtLine(c.stmt);
+    auto tokens = lex.tokenize(src);
+    ASSERT_GT(tokens.size(), c.at) << c.stmt;
+    EXPECT_EQ(tokens[c.at].type, c.type) << c.stmt;
+    EXPECT_EQ(tokens[c.at].value, c.value) << c.stmt;
+  }
+}
+
 // ============================================================
 // Bug: lexer-line-numbers (1-based like the parser, ADR-013)
 // ============================================================

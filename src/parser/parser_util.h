@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 
 #include <memory>
 #include <optional>
@@ -140,6 +141,17 @@ inline double to_float(double d) {
   return static_cast<double>(static_cast<float>(d));
 }
 
+// The value of a real constant's text: blanks and a kind suffix (1.0_8) are
+// skipped, D is an exponent letter like E.
+inline double real_text(s::string_view text) {
+  s::string digits;
+  for (char c : text)
+    if (c == '_') break;
+    else if (c != ' ' and c != '\t' and c != '(' and c != ')')
+      digits += c == 'd' or c == 'D' ? 'E' : c;
+  return s::strtod(digits.c_str(), nullptr);
+}
+
 // Equal F77 names: case-insensitive (ASCII, like F77 names), blanks
 // ignored; allocates nothing. Hot in DATA checks, so it walks raw pointers.
 inline bool same_name(s::string_view a, s::string_view b) {
@@ -161,12 +173,17 @@ inline bool same_name(s::string_view a, s::string_view b) {
 }
 
 // How many leading arguments of intrinsic name may be BOZ constants
-// (gfortran -std=legacy, ADR-041): the value of INT, REAL and DBLE, both
-// parts of CMPLX, never a KIND argument.
+// (gfortran -std=legacy, ADR-041): the value of INT, REAL, DBLE, INT2 and
+// INT8, both parts of CMPLX, the operands of the bit functions, never a KIND
+// argument.
 inline s::size_t boz_arguments(s::string_view name) {
-  if (same_name(name, "CMPLX")) return 2;
-  return same_name(name, "INT") or same_name(name, "REAL") or
-         same_name(name, "DBLE") ? 1 : 0;
+  for (s::string_view one : {"INT", "REAL", "DBLE", "INT2", "INT8"})
+    if (same_name(name, one)) return 1;
+  for (s::string_view two : {"CMPLX", "DCMPLX", "IAND", "IOR", "IEOR", "AND",
+                             "OR", "XOR", "BGE", "BGT", "BLE", "BLT",
+                             "DSHIFTL", "DSHIFTR"})
+    if (same_name(name, two)) return 2;
+  return same_name(name, "MERGE_BITS") ? 3 : 0;
 }
 
 inline void append(s::vector<ASTNode*>& list, s::unique_ptr<ASTNode> node) {

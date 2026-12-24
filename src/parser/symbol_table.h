@@ -56,7 +56,8 @@ struct Symbol {
   // statement function: as used, but may still become an array or PARAMETER
   bool value_arg : 1 = false;
   // its implicit type is part of a PARAMETER (K = KIND(X)): a later type
-  // statement must agree, any other use is open
+  // statement must agree and it is no subroutine, but it may still become a
+  // variable or a function
   bool inquired : 1 = false;
   // referenced as a function or by CALL (not an intrinsic)
   bool called : 1 = false;
@@ -71,6 +72,13 @@ struct Symbol {
   // passed by name as an actual argument, the name of an intrinsic that
   // cannot be: a later reference to the intrinsic is an error
   bool passed : 1 = false;
+  // typed by its use in the length of a FUNCTION header (CHARACTER*(N)
+  // FUNCTION F(N)), before the unit's IMPLICIT statements: a type statement
+  // may still repeat the type
+  bool header : 1 = false;
+  // the function of an INTERFACE body with a CHARACTER*(expr) length: typed
+  // CHARACTER*(*), but its references have a length
+  bool explicit_length : 1 = false;
 };
 
 // Names declared in one program unit plus its IMPLICIT typing rules. Lookup

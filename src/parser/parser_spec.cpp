@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 
 #include <algorithm>
@@ -55,39 +56,21 @@ s::vector<const ASTNode*> operands(const ASTNode* node) {
     return {c->arguments.begin(), c->arguments.end()};
   if (auto* i = dynamic_cast<const Indexing*>(node))
     return {i->indexes->indexes.begin(), i->indexes->indexes.end()};
+  if (auto* s = dynamic_cast<const Substring*>(node))
+    return {s->target, s->first, s->last};
   return {};
 }
 
-// Names of the variables an array bound uses, in source order.
-s::vector<s::string_view> bound_vars(const ASTNode* node) {
-  s::vector<s::string_view> names;
-  s::vector<const ASTNode*> todo{node};
-  while (not todo.empty()) {
-    const ASTNode* n = todo.back();
-    todo.pop_back();
-    if (auto* v = dynamic_cast<const Var*>(n)) {
-      names.push_back(v->name);
-    } else if (auto* i = dynamic_cast<const Indexing*>(n)) {
-      names.push_back(i->variable->name);
-    }
-    s::vector<const ASTNode*> next = operands(n);
-    todo.insert(todo.end(), next.rbegin(), next.rend());
-  }
-  return names;
-}
-
-// Function references in an expression, outermost first.
-s::vector<const Call*> calls_of(const ASTNode* node) {
-  s::vector<const Call*> calls;
-  s::vector<const ASTNode*> todo{node};
-  while (not todo.empty()) {
-    const ASTNode* n = todo.back();
-    todo.pop_back();
-    if (auto* c = dynamic_cast<const Call*>(n)) calls.push_back(c);
-    s::vector<const ASTNode*> next = operands(n);
-    todo.insert(todo.end(), next.rbegin(), next.rend());
-  }
-  return calls;
+// Functions whose value does not depend on their arguments' values: a bound
+// may inquire about any variable (gfortran).
+bool is_inquiry(s::string_view name) {
+  for (s::string_view inquiry : {
+           "BIT_SIZE", "DIGITS", "EPSILON", "HUGE", "KIND", "LBOUND", "LEN",
+           "MAXEXPONENT", "MINEXPONENT", "PRECISION", "RADIX", "RANGE",
+           "RANK", "SHAPE", "SIZE", "SIZEOF", "STORAGE_SIZE", "TINY",
+           "UBOUND"})
+    if (same_name(name, inquiry)) return true;
+  return false;
 }
 
 } // namespace
@@ -178,8 +161,14 @@ void Parser::parse_type_decl(CmpStmt& body) {
     if (sym.is_param() and not same_type(sym.type, type))
       error(name_tok, "PARAMETER " + quoted(name) + " already has type " +
             type_keyword(sym.type.type));
-    if (sym.typed and not sym.is_param())
+    // the N of CHARACTER*(N) FUNCTION F(N) may repeat its type
+    if (sym.typed and not sym.is_param() and
+        not (sym.header and same_type(sym.type, type)))
       error(name_tok, quoted(name) + " already has a type");
+    if (sym.intrinsic and not find_intrinsic(name) and
+        not find_gnu_intrinsic(name))
+      error(name_tok, "intrinsic subroutine " + quoted(name) + " cannot "
+            "have a type");
     if (mUnit.kind == UK::SUBROUTINE and sym.external and
         mUnit.entry_names.contains(SymbolTable::key(name)))
       error(name_tok, "ENTRY name " + quoted(name) + " of a SUBROUTINE "
@@ -196,8 +185,8 @@ void Parser::parse_type_decl(CmpStmt& body) {
             type_text(type) + " before that");
     sym.type = type;
     sym.typed = true;
-    // a type changes the size of COMMON and EQUIVALENCE storage
-    mUnit.storage_changed = true;
+    sym.header = false;
+    note_storage(sym);
     // a non-constant length is CHARACTER*(*) to the static checks
     if (length_at != 0 and not sym.dummy)
       mUnit.deferred.push_back(Deferred{&name_tok, name, DK::AUTOMATIC});
@@ -258,7 +247,7 @@ FunType Parser::parse_length(TY type, bool auto_length) {
     s::size_t first = mPos;
     Expr len = parse_expr();
     expect(TT::RPAREN, "')'");
-    if (non_constant(len.node.get()) != nullptr and auto_length and
+    if (auto_length and non_constant(len.node.get()) != nullptr and
         subprogram()) {
       // CHARACTER*(N) with N a dummy or COMMON variable (gfortran), its
       // variables checked at END; gfortran: "Expression at (1) must be of
@@ -266,17 +255,7 @@ FunType Parser::parse_length(TY type, bool auto_length) {
       if (len.type.type != TY::INTEGER and len.type.type != TY::UNKNOWN)
         error(t, "CHARACTER length must be INTEGER, not " +
               type_text(len.type));
-      // gfortran: "Specification function 'nf' must be PURE"
-      for (const Call* call : calls_of(len.node.get()))
-        if (NameInfo info = resolve(call->name);
-            not any_intrinsic_of(call->name, info))
-          error(t, "CHARACTER length: " + quoted(call->name) +
-                " is not an intrinsic function");
-      for (s::string_view var : bound_vars(len.node.get())) {
-        auto sym = mSymbols->find(var);
-        if (not (sym and sym->get().is_param()))
-          mUnit.deferred.push_back(Deferred{&t, var, DK::LENGTH_VAR});
-      }
+      check_spec_expr(len.node.get(), t, DK::LENGTH_VAR, DK::LENGTH_VAR);
       mLengthAt = first;
       return FunType(TY::CHARACTER, VT::VARLEN);
     }
@@ -285,7 +264,7 @@ FunType Parser::parse_length(TY type, bool auto_length) {
       error(t, "CHARACTER length must be a constant INTEGER expression");
     return FunType(TY::CHARACTER, static_cast<s::size_t>(s::max(*n, 0LL)));
   }
-  if (not at(TT::INT_LITERAL))
+  if (not at(TT::INT_LITERAL) or t.value.find('_') != s::string_view::npos)
     error(t, at(TT::LPAREN) ? "unsupported length specification"
                             : "expected a length after '*'");
   s::size_t len = leading_number(t.value);
@@ -375,8 +354,7 @@ void Parser::check_bound(
 {
   if (non_constant(bound) == nullptr) {
     // folding reports division by zero (gfortran: "Division by zero")
-    check_const_division(bound, name);
-    const_int(bound, name);
+    check_constants(bound, name, true);
     return;
   }
   if (common)
@@ -385,10 +363,42 @@ void Parser::check_bound(
   if (not subprogram())
     error(name, "array " + quoted(name.value) +
           " has non-constant bounds outside a subprogram");
-  for (s::string_view var : bound_vars(bound)) {
-    auto sym = mSymbols->find(var);
-    if (not (sym and sym->get().is_param()))
-      mUnit.deferred.push_back(Deferred{&name, var, DK::BOUND_VAR});
+  check_spec_expr(bound, name, DK::BOUND_VAR, DK::BOUND_ARG);
+}
+
+// The variables of a non-constant array bound or CHARACTER length are
+// checked at END: as own, those in the arguments of an intrinsic, which may
+// have another type than INTEGER, as argument. gfortran: "Specification
+// function 'nf' at (1) must be PURE" for any other function.
+void Parser::check_spec_expr(
+    const ASTNode* expr,
+    const Token& at,
+    DK own,
+    DK argument)
+{
+  s::vector<s::pair<const ASTNode*, DK>> todo{{expr, own}};
+  while (not todo.empty()) {
+    auto [node, kind] = todo.back();
+    todo.pop_back();
+    s::string_view var;
+    if (auto* v = dynamic_cast<const Var*>(node)) {
+      var = v->name;
+    } else if (auto* i = dynamic_cast<const Indexing*>(node)) {
+      var = i->variable->name;
+    } else if (auto* c = dynamic_cast<const Call*>(node)) {
+      if (not any_intrinsic_of(c->name, resolve(c->name)))
+        error(at, (own == DK::BOUND_VAR ? "array bound: "
+                                        : "CHARACTER length: ") +
+              quoted(c->name) + " is not an intrinsic function");
+      if (is_inquiry(c->name)) continue;
+      kind = argument;
+    }
+    if (auto sym = mSymbols->find(var);
+        not var.empty() and not (sym and sym->get().is_param()))
+      mUnit.deferred.push_back(Deferred{&at, var, kind});
+    s::vector<const ASTNode*> next = operands(node);
+    for (s::size_t i = next.size(); i-- > 0;)
+      if (next[i] != nullptr) todo.emplace_back(next[i], kind);
   }
 }
 
@@ -407,13 +417,14 @@ void Parser::set_dims(const Token& name, const s::vector<ASTNode*>& dims) {
   if (sym.external or sym.intrinsic)
     error(name, "procedure " + quoted(name.value) + " cannot be an array");
   sym.dims = &dims;
+  note_storage(sym);
+  note_untyped(name, name.value);
 }
 
 // DIMENSION name(bounds) {, name(bounds)}
 void Parser::parse_dimension(CmpStmt& body) {
   ++mPos;
   int label = mLabel;
-  mUnit.storage_changed = true;  // sizes of COMMON and EQUIVALENCE names
   do {
     const Token& name_tok = peek();
     s::string_view name = expect_name("array name");
@@ -504,6 +515,14 @@ void Parser::declare_interface(const Interface& node, const Token& at) {
     sym.func_ref = true;
     sym.type = f->return_type;
     sym.typed = true;
+    sym.explicit_length =
+        f->length != nullptr or
+        s::any_of(f->body.stmts.begin(), f->body.stmts.end(),
+                  [&](const ASTNode* stmt) {
+                    auto* decl = dynamic_cast<const Decl*>(stmt);
+                    return decl != nullptr and decl->length != nullptr and
+                           same_name(decl->name, name);
+                  });
     if (generic and not same_type(*generic, f->return_type)) agree = false;
     generic = f->return_type;
   }
@@ -597,6 +616,7 @@ void Parser::parse_common(CmpStmt& body) {
         error(name_tok, "saved variable " + quoted(name) +
               " cannot be in COMMON");
       sym.in_common = true;
+      note_untyped(name_tok, name);
       names.push_back(name);
     } while (accept(TT::COMMA) and not at(TT::SLASH) and not at(TT::DSLASH));
     append(body.stmts, s::make_unique<Common>(block, s::move(names), label));
@@ -616,7 +636,9 @@ void Parser::parse_parameter(CmpStmt& body) {
     s::string_view name = expect_name("constant name");
     check_unit_name(name_tok, "be a PARAMETER", true);
     expect(TT::EQUALS, "'='");
+    mParamValue = true;
     Expr value = parse_expr();
+    mParamValue = false;
     Symbol& sym = mSymbols->declare(name);
     if (sym.is_param())
       error(name_tok, quoted(name) + " is already a PARAMETER");
@@ -631,13 +653,6 @@ void Parser::parse_parameter(CmpStmt& body) {
     if (const ASTNode* bad = non_constant(value.node.get()))
       error(name_tok, "PARAMETER " + quoted(name) + ": " +
             non_constant_reason(bad));
-    // KIND(F) and LEN(F) leave no trace in the folded value but the type of
-    // F, which may still become a procedure (gfortran)
-    for (s::string_view var : bound_vars(value.node.get())) {
-      Symbol& arg = mSymbols->declare(var);
-      arg.inquired = arg.inquired or arg.value_arg;
-      arg.value_arg = false;
-    }
     FunType type = sym.typed ? sym.type : mSymbols->implicit_type(name);
     if (type.type == TY::UNKNOWN)
       error(name_tok, "PARAMETER " + quoted(name) + " has no type");
@@ -658,6 +673,7 @@ void Parser::parse_parameter(CmpStmt& body) {
     // use the cached value
     s::optional<long long> int_value;
     s::optional<double> real_value;
+    s::optional<double> imag_value;
     if (hollerith and type.type != TY::CHARACTER) {
       // its characters as the bytes of the value, blank padded
       unsigned long long bits = hollerith_bits(
@@ -673,32 +689,39 @@ void Parser::parse_parameter(CmpStmt& body) {
       s::string range = " exceeds the range of INTEGER*" +
                         s::to_string(type.size);
       int_value = const_int(value.node.get(), name_tok);
-      if (int_value and not fits_integer_kind(*int_value, type.size))
+      if (int_value and value.type.size != type.size and
+          not fits_integer_kind(*int_value, type.size))
         error(name_tok, "PARAMETER " + quoted(name) + " value " +
               s::to_string(*int_value) + range);
       // a REAL value is truncated (gfortran: "Arithmetic overflow
-      // converting REAL(4) to INTEGER(2)")
-      s::optional<double> r =
-          int_value ? s::nullopt : const_real(value.node.get(), name_tok);
-      if (r) {
-        int_value = truncated(*r, type.size);
+      // converting REAL(4) to INTEGER(2)"), an infinity accepted
+      s::optional<s::complex<double>> r =
+          int_value ? s::nullopt : const_complex(value.node.get(), name_tok);
+      if (r and s::isfinite(r->real())) {
+        int_value = truncated(r->real(), type.size);
         if (not int_value)
           error(name_tok, "PARAMETER " + quoted(name) + " value" + range);
       }
-    } else if (type.type == TY::REAL or type.type == TY::DOUBLE) {
+    } else if (type.type == TY::REAL or type.type == TY::DOUBLE or
+               type.type == TY::COMPLEX) {
       // gfortran: "Arithmetic overflow converting REAL(8) to REAL(4)"
       check_const_range(value.node.get(), type, name_tok,
                         "PARAMETER " + quoted(name));
-      real_value = const_real(value.node.get(), name_tok);
-      if (real_value and type.type == TY::REAL and type.size == 4)
-        real_value = to_float(*real_value);
+      if (auto z = const_complex(value.node.get(), name_tok)) {
+        bool single = type.type == TY::REAL ? type.size == 4 : type.size == 8;
+        if (type.type == TY::DOUBLE) single = false;
+        real_value = single ? to_float(z->real()) : z->real();
+        if (type.type == TY::COMPLEX)
+          imag_value = single ? to_float(z->imag()) : z->imag();
+      }
     }
-    check_const_division(value.node.get(), name_tok);
+    check_constants(value.node.get(), name_tok, false);
     if (not sym.typed) mUnit.implicit_params.push_back(name);
     auto node = s::make_unique<Param>(name, value.node.get(), type, label);
     value.node.release();
     node->int_value = int_value;
     node->real_value = real_value;
+    node->imag_value = imag_value;
     sym.param = node.get();
     sym.type = type;
     sym.typed = true;
@@ -755,6 +778,7 @@ Expr Parser::parse_designator(bool data) {
   }
   if (at(TT::LPAREN)) target = parse_substring(s::move(target), not data);
   Symbol& sym = mSymbols->declare(name);
+  note_untyped(name_tok, name);
   if (not data) sym.equivalenced = true;
   if (data) {
     sym.initialized = true;
@@ -794,9 +818,13 @@ s::unique_ptr<ASTNode> Parser::parse_implicit() {
     return static_cast<char>(s::toupper(static_cast<unsigned char>(
         t.value[0])));
   };
-  s::vector<ImplicitSpec> specs;
+  auto node = s::make_unique<Implicit>(s::vector<ImplicitSpec>{}, false,
+                                       mLabel);
+  s::vector<ImplicitSpec>& specs = node->specs;
   do {
-    FunType type = parse_type_spec();
+    mLengthAt = 0;
+    FunType type = parse_type_spec(true);
+    s::size_t length_at = mLengthAt;
     expect(TT::LPAREN, "'('");
     do {
       const Token& t = peek();
@@ -813,6 +841,8 @@ s::unique_ptr<ASTNode> Parser::parse_implicit() {
         mUnit.implicit_letters |= bit;
       }
       specs.push_back(ImplicitSpec{type, first, last});
+      if (length_at != 0)
+        node->lengths.push_back(reparse_length(length_at).release());
     } while (accept(TT::COMMA));
     expect(TT::RPAREN, "')'");
   } while (accept(TT::COMMA));
@@ -822,7 +852,7 @@ s::unique_ptr<ASTNode> Parser::parse_implicit() {
     if (not same_type(mSymbols->implicit_type(name),
                       mSymbols->find(name)->get().type))
       error(start, "IMPLICIT changes the type of PARAMETER " + quoted(name));
-  return s::make_unique<Implicit>(s::move(specs), false, mLabel);
+  return node;
 }
 
 // EXTERNAL name {, name}: the names are procedures, never intrinsics.
@@ -848,14 +878,16 @@ s::unique_ptr<ASTNode> Parser::parse_external() {
   return s::make_unique<External>(s::move(names), mLabel);
 }
 
-// INTRINSIC name {, name}: each must be an intrinsic function.
+// INTRINSIC name {, name}: each an intrinsic function or subroutine, the
+// extension ones (IAND, ETIME) included.
 s::unique_ptr<ASTNode> Parser::parse_intrinsic() {
   ++mPos;
   s::vector<s::string_view> names;
   do {
     const Token& name_tok = peek();
     s::string_view name = expect_name("intrinsic function name");
-    if (not find_intrinsic(name))
+    bool function = find_intrinsic(name) or find_gnu_intrinsic(name);
+    if (not function and not is_gnu_intrinsic_subroutine(name))
       error(name_tok, quoted(name) + " is not an intrinsic function");
     Symbol& sym = mSymbols->declare(name);
     if (sym.intrinsic) error(name_tok, "duplicate INTRINSIC " + quoted(name));
@@ -866,6 +898,10 @@ s::unique_ptr<ASTNode> Parser::parse_intrinsic() {
     if (mUnit.common_blocks.contains(SymbolTable::key(name)))
       error(name_tok, "COMMON block /" + SymbolTable::key(name) +
             "/ is also an intrinsic procedure");
+    // gfortran: "Intrinsic subroutine 'exit' at (1) shall not have a type"
+    if (not function and (sym.typed or sym.func_ref))
+      error(name_tok, "intrinsic subroutine " + quoted(name) + " cannot "
+            "have a type or be referenced as a function");
     sym.intrinsic = true;
     names.push_back(name);
   } while (accept(TT::COMMA));
@@ -899,6 +935,7 @@ s::unique_ptr<ASTNode> Parser::parse_save() {
                          : sym.is_param() ? "PARAMETER " : "procedure ") +
               quoted(name) + " cannot be saved");
       sym.saved = true;
+      note_untyped(name_tok, name);
       variables.push_back(name);
     }
   } while (accept(TT::COMMA));
@@ -1050,6 +1087,8 @@ s::unique_ptr<ASTNode> Parser::parse_data_constant() {
   if (at(TT::PLUS)) sign = UOP::POS;
   else if (at(TT::MINUS)) sign = UOP::NEG;
   if (sign) ++mPos;
+  // a sign before 1_'A' is an error at the constant
+  skip_char_kind();
   const Token& t = peek();
   Expr value{nullptr, FunType(TY::UNKNOWN)};
   if (mPos < mEnd and is_name(t.type)) {
@@ -1066,24 +1105,15 @@ s::unique_ptr<ASTNode> Parser::parse_data_constant() {
     if (sign and at(TT::BOZ_LITERAL))
       error(t, "sign before a BOZ constant in a DATA value list");
     value = parse_literal();
-    // 'ABC'(1:2), Fortran 90 (gfortran -std=legacy accepts it), typed with
-    // the length its constant bounds give
+    // 'ABC'(1:2), Fortran 90 (gfortran -std=legacy accepts it)
     if (t.type == TT::CHR_LITERAL and at(TT::LPAREN) and
         group_has_colon(mPos)) {
-      FunType whole = value.type;
-      const Token& open = peek();
-      value = parse_substring(s::move(value), true);
-      auto* sub = static_cast<Substring*>(value.node.get());
+      value = parse_substring(s::move(value));
+      auto* sub = static_cast<const Substring*>(value.node.get());
       for (const ASTNode* bound : {sub->first, sub->last})
         if (const ASTNode* bad = non_constant(bound))
           error(t, "substring in a DATA value list: " +
                 non_constant_reason(bad));
-      auto [from, to] = check_substring(*sub, whole, open, false);
-      if (from and to) {
-        value.type = FunType(TY::CHARACTER, static_cast<s::size_t>(
-                                                s::max(0LL, *to - *from + 1)));
-        sub->rtype = value.type;
-      }
     }
   }
   if (not sign) return s::move(value.node);

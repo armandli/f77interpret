@@ -735,7 +735,7 @@ TEST_F(ParserTest, HollerithIsNoRelationalOperand) {
     {"C .GE. 2HAB", "'.GE.' are CHARACTER*2/HOLLERITH"},
     {"2HAB .EQ. C", "'.EQ.' are HOLLERITH/CHARACTER*2"},
     {"'AB' .LT. 2HAB", "'.LT.' are CHARACTER*2/HOLLERITH"},
-    {"C(1:1) .EQ. 1HA", "'.EQ.' are CHARACTER*(*)/HOLLERITH"},
+    {"C(1:1) .EQ. 1HA", "'.EQ.' are CHARACTER*1/HOLLERITH"},
     {"I .EQ. 2HAB", "'.EQ.' are INTEGER/HOLLERITH"},
     {"2HAB .GT. X", "'.GT.' are HOLLERITH/REAL"},
     {"D .EQ. 2HAB", "'.EQ.' are DOUBLE PRECISION/HOLLERITH"},
@@ -803,7 +803,7 @@ TEST_F(ParserTest, AssignmentConversions) {
     {"L = D", "DOUBLE PRECISION to LOGICAL"},
     {"L1 = Z", "COMPLEX to LOGICAL*1"},
     {"C = 1", "INTEGER to CHARACTER*2"},
-    {"C(1:1) = 1", "INTEGER to CHARACTER*(*)"},
+    {"C(1:1) = 1", "INTEGER to CHARACTER*1"},
     {"I = 'A'", "CHARACTER*1 to INTEGER"},
     {"X = C // 'A'", "CHARACTER*3 to REAL"},
     {"D = 'AB'", "CHARACTER*2 to DOUBLE PRECISION"},
@@ -849,7 +849,7 @@ TEST_F(ParserTest, RelationalOperandTypes) {
     {"C .LT. 1.0", "operands of comparison operator '.LT.' are "
                    "CHARACTER*2/REAL"},
     {"I2 .NE. C(1:1)", "operands of comparison operator '.NE.' are "
-                       "INTEGER*2/CHARACTER*(*)"},
+                       "INTEGER*2/CHARACTER*1"},
     {"C .EQ. L", "operands of comparison operator '.EQ.' are "
                  "CHARACTER*2/LOGICAL"},
     {"C .GE. Z", "operands of comparison operator '.GE.' are "
@@ -1159,7 +1159,7 @@ TEST_F(ParserTest, DebugPrinterShowsTree) {
             std::string::npos);
   EXPECT_NE(text.find("StmtFunc { name=\"G\", params=[X], rtype=REAL }"),
             std::string::npos);
-  EXPECT_NE(text.find("Substring { rtype=CHARACTER*(*) }"),
+  EXPECT_NE(text.find("Substring { rtype=CHARACTER*2 }"),
             std::string::npos);
 }
 

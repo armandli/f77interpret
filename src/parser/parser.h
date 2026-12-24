@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include <complex>
 #include <memory>
 #include <optional>
 #include <string>
@@ -88,11 +89,14 @@ protected:
   // An ENTRY may make the CHARACTER*(*) function of an earlier reference a
   // dummy (ASSUMED_FUNCTION), a CALL the ENTRY dummy passed as an argument
   // before its ENTRY a procedure (ENTRY_DUMMY), or any name passed without
-  // a type under IMPLICIT NONE (UNTYPED_ARG).
+  // a type under IMPLICIT NONE (UNTYPED_ARG). A variable in the arguments of
+  // an intrinsic in an array bound need not be INTEGER (BOUND_ARG). Under
+  // IMPLICIT NONE a name in a specification statement needs a type by END
+  // (UNTYPED_NAME).
   enum class DK : int {
     BOUND_VAR, ASSUMED_LENGTH, SAVED_BLOCK, ASSIGNED_GOTO, ASSIGNED_FORMAT,
     BLOCK_DATA_COMMON, LENGTH_VAR, AUTOMATIC, ASSUMED_FUNCTION, ENTRY_DUMMY,
-    UNTYPED_ARG,
+    UNTYPED_ARG, BOUND_ARG, UNTYPED_NAME,
   };
   // kind of program unit
   enum class UK : int { MAIN, SUBROUTINE, FUNCTION, BLOCK_DATA };
@@ -242,9 +246,9 @@ protected:
     bool implicit_open = true;   // only IMPLICIT, PARAMETER, FORMAT so far
     bool implicit_none = false;
     bool interface = false;      // an INTERFACE body: specifications only
-    // a COMMON, EQUIVALENCE, type or DIMENSION statement since the last
-    // check_storage: an interactive session rechecks storage only after
-    // blocks that may change it
+    // a COMMON or EQUIVALENCE statement, or a type or DIMENSION statement
+    // for a name in one, since the last check_storage: an interactive
+    // session rechecks storage only after blocks that may change it
     bool storage_changed = false;
   };
 
@@ -411,6 +415,16 @@ protected:
   void retype_equivalenced();
   uset<s::string> equivalent_to_common() const;
   void check_storage();
+  // sym got a type or bounds: the size of its storage
+  void note_storage(const Symbol& sym) {
+    if (sym.in_common or sym.equivalenced) mUnit.storage_changed = true;
+  }
+  // a name in a specification statement; an interactive session may still
+  // give it a type in a later block
+  void note_untyped(const Token& at, s::string_view name) {
+    if (mUnit.implicit_none and not (mSession and mUnit.kind == UK::MAIN))
+      mUnit.deferred.push_back(Deferred{&at, name, DK::UNTYPED_NAME});
+  }
   s::optional<long long> storage_size(
       s::string_view name,
       const Token& at) const;
@@ -433,7 +447,8 @@ protected:
   // The bare argument of an intrinsic. gfortran accepts P(X) = KIND(A), then
   // DIMENSION A(3) or PARAMETER (A = 1.0).
   void note_value_arg(s::string_view name) {
-    if (mExecStmt and mStmtName.empty()) note_use(name);
+    if (mParamValue) mSymbols->declare(name).inquired = true;
+    else if (mExecStmt and mStmtName.empty()) note_use(name);
     else mSymbols->declare(name).value_arg = true;
   }
   // a bare name passed as an actual argument: unless it is a procedure, a
@@ -525,15 +540,20 @@ protected:
   // specification statements (parser_spec.cpp)
   bool parse_specification(CmpStmt& body);
   void parse_type_decl(CmpStmt& body);
-  // auto_length: a type statement's CHARACTER*(expr) length may be
-  // non-constant (not in IMPLICIT or a FUNCTION header)
-  FunType parse_type_spec(bool auto_length = false);
-  FunType parse_length(TY type, bool auto_length = false);
+  // auto_length: a CHARACTER*(expr) length may be non-constant in a
+  // subprogram
+  FunType parse_type_spec(bool auto_length);
+  FunType parse_length(TY type, bool auto_length);
   s::unique_ptr<ASTNode> reparse_length(s::size_t first);
   s::vector<s::unique_ptr<ASTNode>> parse_bounds(
       const Token& name,
       bool common);
   void check_bound(const ASTNode* bound, const Token& name, bool common);
+  void check_spec_expr(
+      const ASTNode* expr,
+      const Token& at,
+      DK own,
+      DK argument);
   void set_dims(const Token& name, const s::vector<ASTNode*>& dims);
   void parse_dimension(CmpStmt& body);
   void parse_interface(CmpStmt& body);
@@ -574,6 +594,9 @@ protected:
     error(at, "constant expression exceeds the range of INTEGER*" +
           s::to_string(kind));
   }
+  [[noreturn]] void real_overflow(const Token& at, FunType type) const {
+    error(at, "constant expression exceeds the range of " + type_text(type));
+  }
   s::optional<long long> int_operation(
       const BinaryOp& op,
       s::optional<long long> l,
@@ -585,6 +608,10 @@ protected:
       s::optional<double> l,
       s::optional<double> r,
       const Token& at) const;
+  s::optional<s::complex<double>> const_complex(
+      const ASTNode* node,
+      const Token& at) const;
+  bool constant_inquiry(const Call& call) const;
   s::optional<long long> inquiry(const Call& call) const;
   s::optional<long long> fold_intrinsic(
       const Call& call,
@@ -599,9 +626,27 @@ protected:
       const Indexing& element,
       const ConstEnv& env,
       const Token& at) const;
-  void check_const_division(const ASTNode* node, const Token& at) const;
-  bool zero_complex(const ASTNode* node, const Token& at) const;
-  bool scan_division(const ASTNode* node, const Token& at) const;
+  // What check_constants knows of a part of an expression.
+  struct Folded {
+    s::optional<double> real() const {
+      return n ? s::optional(static_cast<double>(*n)) : x;
+    }
+
+    s::optional<long long> n;  // value of an INTEGER part, if folded
+    s::optional<double> x;     // of a REAL or DOUBLE PRECISION one
+    bool constant = false;
+    bool called = false;       // holds an intrinsic reference
+  };
+  Folded check_constants(
+      const ASTNode* node,
+      const Token& at,
+      bool strict) const;
+  Folded check_operation(
+      const BinaryOp& op,
+      const Folded& l,
+      const Folded& r,
+      const Token& at,
+      bool strict) const;
   void check_const_range(
       const ASTNode* value,
       FunType target,
@@ -750,10 +795,13 @@ protected:
   Expr parse_factor();
   Expr parse_primary();
   Expr parse_literal();
+  s::size_t literal_kind(const Token& at, s::string_view text) const;
+  FunType real_literal_type(const Token& at, s::string_view text) const;
+  bool skip_char_kind();
   Expr parse_name_ref();
   Expr parse_array_element(s::string_view name, FunType type);
-  // unchecked: the caller checks the bounds (retype_equivalenced, when the
-  // target's type is final; parse_data_constant, which needs their values)
+  // unchecked: retype_equivalenced checks the bounds, when the target's
+  // type is final
   Expr parse_substring(Expr target, bool unchecked = false);
   // the values of a substring's bounds as far as they are known
   struct SubstringBounds {
@@ -790,6 +838,7 @@ protected:
       const IntrinsicInfo& in,
       const s::vector<Expr>& args,
       s::size_t typed) const;
+  bool known_scalar(const ASTNode* node) const;
   FunType kind_result(
       const Token& name,
       const Expr& kind,
@@ -819,7 +868,7 @@ private:
   s::string_view mStmtName;
   s::size_t mMatchBase;
   // parse_expr nesting: the outermost expression of an executable
-  // statement is checked for constant zero divisors (scan_division)
+  // statement is checked once, as a whole (check_constants)
   s::size_t mExprDepth = 0;
   s::size_t mPos;
   s::size_t mEnd;         // index of the NEWLINE / EOF ending the statement
@@ -837,6 +886,7 @@ private:
   // parsing an executable statement: names need a type under IMPLICIT
   // NONE (check_typed)
   bool mExecStmt = false;
+  bool mParamValue = false;  // parsing the value of a PARAMETER
   BareArg mBareArg;  // the argument being parsed, if it is a bare name
 };
 

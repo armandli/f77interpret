@@ -173,12 +173,18 @@ struct Function : ASTNode {
   s::string_view name;
   s::vector<s::string_view> parameters;
   FunType return_type;
+  // the length expression of a CHARACTER*(N) FUNCTION header that is not
+  // constant (return_type is then CHARACTER*(*), as in Decl), else nullptr
+  ASTNode* length = nullptr;
   CmpStmt body;
   SymbolTable symbols;
 
   Function(s::string_view name, s::vector<s::string_view> parameters, FunType return_type, CmpStmt&& body, int label = kInvalidLabel)
     : ASTNode(label), name(name), parameters(s::move(parameters)), return_type(return_type), body(s::move(body)) {}
-  ~Function() override = default;
+  ~Function() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, length);
+  }
 };
 
 struct Assign : ASTNode {
@@ -247,17 +253,22 @@ struct ImplicitSpec {
   char last;
 };
 
-// IMPLICIT NONE has no specs.
+// IMPLICIT NONE has no specs. lengths holds the CHARACTER length expression
+// of each spec whose length is not constant (as Decl::length), in order.
 struct Implicit : ASTNode {
   s::vector<ImplicitSpec> specs;
+  s::vector<ASTNode*> lengths;
   bool none;
 
   Implicit(
       s::vector<ImplicitSpec> specs,
       bool none,
       int label = kInvalidLabel)
-    : ASTNode(label), specs(s::move(specs)), none(none) {}
-  ~Implicit() override = default;
+    : ASTNode(label), specs(s::move(specs)), lengths(), none(none) {}
+  ~Implicit() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take_all(out, lengths);
+  }
 };
 
 // GO TO label (var nullptr, labels the one target), or assigned GO TO var
@@ -533,12 +544,15 @@ struct Intrinsic : ASTNode {
 // One name = value of a PARAMETER statement; type is the constant's type
 // (declared or implicit when the statement was parsed). The parser caches
 // the folded value converted to type, when it can fold it: int_value for an
-// INTEGER constant, real_value for a REAL or DOUBLE one.
+// INTEGER constant, real_value for a REAL or DOUBLE one or, with imag_value,
+// a COMPLEX one. int_value is exact: that of PARAMETER (I = 2147483647 + 1)
+// is outside INTEGER*4, as in gfortran, and wraps around at run time.
 struct Param : ASTNode {
   s::string_view name;
   ASTNode* value;
   s::optional<long long> int_value;
   s::optional<double> real_value;
+  s::optional<double> imag_value;
   FunType type;
 
   Param(
@@ -547,7 +561,7 @@ struct Param : ASTNode {
       FunType type,
       int label = kInvalidLabel)
     : ASTNode(label), name(name), value(value), int_value(), real_value(),
-      type(type) {}
+      imag_value(), type(type) {}
   ~Param() override { delete_children(); }
   void take_children(s::vector<ASTNode*>& out) override {
     take(out, value);
@@ -681,6 +695,9 @@ struct Call : ASTNode {
   }
 };
 
+// A constant as written, blanks dropped outside character text; it may have
+// a kind suffix, which type gives (1_8, 1.0_K, .TRUE._4, (1.0_8,2.0)). That
+// of a character constant (1_'A') is not kept.
 struct Lit : ASTNode {
   FunType type;
   s::string_view value;

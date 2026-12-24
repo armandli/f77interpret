@@ -454,7 +454,9 @@ s::unique_ptr<ASTNode> Parser::parse_entry() {
     if (dummy.exec_used and not dummy.dummy)
       mUnit.deferred.push_back(Deferred{&name_tok, p, DK::ENTRY_DUMMY});
     dummy.dummy = true;
+    note_untyped(name_tok, p);
   }
+  if (mUnit.kind == UK::FUNCTION) note_untyped(name_tok, name);
   add_global_name(name, name_tok,
                   mUnit.kind == UK::SUBROUTINE ? "SUBROUTINE" : "FUNCTION");
   auto node = s::make_unique<Entry>(name, s::move(params), mLabel);

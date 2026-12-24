@@ -1,5 +1,6 @@
+#include <algorithm>
 #include <cstddef>
-
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -11,6 +12,7 @@
 #include <exception.h>
 #include <interactive_source_file.h>
 #include <parser.h>
+#include <parser_fixture.h>
 #include <repl.h>
 
 // Interactive mode with --debug-parser (ADR-037): blocks of one session.
@@ -214,14 +216,14 @@ TEST(ReplTest, EquivalenceCheckedAgainstLaterCommon) {
                    "ordering of COMMON /B/\n");
 }
 
-// A failed type statement does not leave a non-constant length allowed for
-// a later IMPLICIT.
+// A failed type statement does not leave a non-constant length for a later
+// one.
 TEST(ReplTest, FailedLengthDoesNotLeakIntoLaterBlocks) {
   ReplRun r = run("SUBROUTINE S(N)\nCHARACTER*(N+) T\nEND\n\n"
-                  "SUBROUTINE S2(N)\nIMPLICIT CHARACTER*(N) (C)\nEND\n");
+                  "SUBROUTINE S2(N)\nCHARACTER*(M) T*(N)\nEND\n");
   EXPECT_EQ(r.err, "error: line 2: unexpected ')'\n"
-                   "error: line 6: CHARACTER length must be a constant "
-                   "INTEGER expression\n");
+                   "error: line 6: 'M' in a CHARACTER length must be a "
+                   "constant, dummy argument or COMMON variable\n");
 }
 
 // A later type or DIMENSION statement changes the sizes the storage check
@@ -235,6 +237,36 @@ TEST(ReplTest, StorageRecheckedAfterLaterTypeOrDimension) {
   EXPECT_EQ(run(groups + "DIMENSION A(2)\n").err,
             "error: line 3: EQUIVALENCE of 'B' does not match the ordering "
             "of COMMON /B/\n");
+}
+
+// Statements that leave the names in COMMON and EQUIVALENCE alone do not
+// rerun the check: with many groups such a block costs no more than one of
+// an assignment (a rerun makes it 3 times as slow).
+TEST(ReplTest, StorageNotRecheckedAfterUnrelatedStatements) {
+  std::string groups = "DIMENSION A(9)\n";
+  for (int i = 0; i < 500; ++i)
+    groups += "EQUIVALENCE (A(1), X), (A(2), Y), (A(3), Z), (A(4), W)\n";
+  auto session = [&](const std::string& before, const std::string& after) {
+    std::string text = groups + "\n";
+    for (int i = 0; i < 200; ++i)
+      text += before + std::to_string(i) + after + "\n\n";
+    return text;
+  };
+  std::string other = session("K", " = 1");
+  std::string type = session("INTEGER K", "");
+  std::string dimension = session("DIMENSION K", "(3)");
+  EXPECT_EQ(run(type).err + run(dimension).err, "");
+  double assignment = std::numeric_limits<double>::infinity();
+  double slowest = assignment;
+  for (int i = 0; i < 10; ++i) {
+    assignment = std::min(
+        assignment, parser_test::cpu_seconds([&] { run(other); }, 1));
+    slowest = std::min(slowest, std::max(
+        parser_test::cpu_seconds([&] { run(type); }, 1),
+        parser_test::cpu_seconds([&] { run(dimension); }, 1)));
+    if (slowest < 2 * assignment) break;
+  }
+  EXPECT_LT(slowest, 2 * assignment);
 }
 
 // The session is one program unit: a name is a function or a subroutine in

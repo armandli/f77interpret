@@ -236,6 +236,7 @@ classDiagram
             +FunType return_type
             +CmpStmt body
             +SymbolTable symbols
+            +ASTNode* length
             +Function(name string_view, parameters vector, return_type FunType, body CmpStmt&&, label int)
             +~Function() override
         }
@@ -278,6 +279,7 @@ classDiagram
         }
         class Implicit {
             +vector~ImplicitSpec~ specs
+            +vector~ASTNode*~ lengths
             +bool none
             +Implicit(specs vector~ImplicitSpec~, none bool, label int)
             +~Implicit() override
@@ -435,6 +437,7 @@ classDiagram
             +ASTNode* value
             +optional~long long~ int_value
             +optional~double~ real_value
+            +optional~double~ imag_value
             +FunType type
             +Param(name string_view, value ASTNode*, type FunType, label int)
             +~Param() override
@@ -581,6 +584,8 @@ classDiagram
             +bool sub_ref
             +bool overloaded
             +bool passed
+            +bool header
+            +bool explicit_length
         }
         class SymbolTable {
             -unordered_map~string, Symbol, KeyHash, equal_to~ mSymbols
@@ -624,11 +629,18 @@ classDiagram
             +bool hollerith
             +bool boz
         }
+        class Folded {
+            +optional~long long~ n
+            +optional~double~ x
+            +bool constant
+            +bool called
+            +real() optional~double~
+        }
         class DK {
             <<enumeration>>
             BOUND_VAR ASSUMED_LENGTH SAVED_BLOCK ASSIGNED_GOTO ASSIGNED_FORMAT
             BLOCK_DATA_COMMON LENGTH_VAR AUTOMATIC ASSUMED_FUNCTION ENTRY_DUMMY
-            UNTYPED_ARG
+            UNTYPED_ARG BOUND_ARG UNTYPED_NAME
         }
         class LR {
             <<enumeration>>
@@ -746,8 +758,9 @@ classDiagram
             +find_intrinsic(name string_view) optional~reference_wrapper~const IntrinsicInfo~~
             +find_gnu_intrinsic(name string_view) optional~reference_wrapper~const IntrinsicInfo~~
             +is_gnu_intrinsic_subroutine(name string_view) bool
-            +intrinsic_accepts(info IntrinsicInfo, type FunType) bool
-            +intrinsic_domain_text(info IntrinsicInfo) string
+            +intrinsic_accepts(info IntrinsicInfo, type FunType, i size_t, count size_t) bool
+            +accepts_any(info IntrinsicInfo, i size_t, count size_t) bool
+            +intrinsic_domain_text(info IntrinsicInfo, i size_t, count size_t) string
             +same_type_args(info IntrinsicInfo, args span~const FunType~) bool
             +intrinsic_result(info IntrinsicInfo, args span~const FunType~) FunType
         }
@@ -763,15 +776,19 @@ classDiagram
             +FunType fixed
             +IR rule
             +uint8_t domain
+            +uint8_t domain2
+            +uint8_t domain3
             +uint8_t min_args
             +uint8_t max_args
             +uint8_t kind_index
             +uint8_t arg_size
             +uint8_t checked
-            +bool same_kind
-            +bool passable
+            +uint8_t same_kind
             +BareArg bare_arg
+            +bool passable
             +bool declarable
+            +bool array
+            +bool constant
         }
         class parser_util_h {
             <<free functions>>
@@ -785,6 +802,7 @@ classDiagram
             +fits_integer_kind(v long long, size size_t) bool
             +truncated(d double, size size_t) optional~long long~
             +to_float(d double) double
+            +real_text(text string_view) double
             +same_name(a string_view, b string_view) bool
             +quoted(name string_view) string
             +subscripts(item ASTNode*) vector~const ASTNode*~
@@ -824,6 +842,7 @@ classDiagram
             -size_t mEnd
             -Token mEof
             -size_t mExprDepth
+            -bool mParamValue
             -long long mDataBudget
             -size_t mLengthAt
             -int mLabel
@@ -883,6 +902,8 @@ classDiagram
             #check_order(start Token) void
             #note_use(name string_view) void
             #note_value_arg(name string_view) void
+            #note_storage(sym Symbol) void
+            #note_untyped(at Token, name string_view) void
             #note_arg_use(name string_view) void
             #check_recursion(name Token) void
             #note_call(name Token) void
@@ -925,6 +946,7 @@ classDiagram
             #reparse_length(first size_t) unique_ptr~ASTNode~
             #parse_bounds(name Token, common bool) vector~unique_ptr~ASTNode~~
             #check_bound(bound ASTNode*, name Token, common bool) void
+            #check_spec_expr(expr ASTNode*, at Token, own DK, argument DK) void
             #set_dims(name Token, dims vector~ASTNode*~) void
             #parse_dimension(body CmpStmt) void
             #parse_interface(body CmpStmt) void
@@ -949,14 +971,15 @@ classDiagram
             #int_operation(op BinaryOp, l optional~long long~, r optional~long long~, at Token) optional~long long~
             #const_real(node ASTNode*, at Token) optional~double~
             #real_operation(op BinaryOp, l optional~double~, r optional~double~, at Token) optional~double~
+            #const_complex(node ASTNode*, at Token) optional~complex~double~~
+            #constant_inquiry(call Call) bool
             #inquiry(call Call) optional~long long~
             #fold_intrinsic(call Call, at Token, env ConstEnv) optional~long long~
             #array_size(sym Symbol, at Token) optional~long long~
             #check_data_item(item ASTNode*, active ConstEnv, at Token) void
             #check_data_element(element Indexing, env ConstEnv, at Token) void
-            #check_const_division(node ASTNode*, at Token) void
-            #zero_complex(node ASTNode*, at Token) bool
-            #scan_division(node ASTNode*, at Token) bool
+            #check_constants(node ASTNode*, at Token, strict bool) Folded
+            #check_operation(op BinaryOp, l Folded, r Folded, at Token, strict bool) Folded
             #check_const_range(value ASTNode*, target FunType, at Token, what string_view) void
             #check_data_bounds(item ASTNode*, env ConstEnv, at Token, corners bool) void
             #data_runs(item ASTNode*, env ConstEnv, at Token) optional~vector~DataRun~~
@@ -1022,6 +1045,10 @@ classDiagram
             #parse_factor() Expr
             #parse_primary() Expr
             #parse_literal() Expr
+            #literal_kind(at Token, text string_view) size_t
+            #real_literal_type(at Token, text string_view) FunType
+            #skip_char_kind() bool
+            #known_scalar(node ASTNode*) bool
             #parse_name_ref() Expr
             #parse_array_element(name string_view, type FunType) Expr
             #parse_substring(target Expr, unchecked bool) Expr
@@ -1117,6 +1144,7 @@ classDiagram
     Parser --> ConstEnv : implied-DO scope
     Parser --> DataRun : checks DATA lists
     Deferred --> DK : kind
+    Parser ..> Folded : check_constants
     typing_h --> IntrinsicInfo : table
     IntrinsicInfo --> IR : rule
     IntrinsicInfo --> FunType : fixed

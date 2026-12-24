@@ -275,6 +275,10 @@ ASTPrinter::Tasks ASTPrinter::print_function(
   if (node.label != kInvalidLabel)
     out << ", label=" << node.label;
   out << " }\n";
+  if (node.length != nullptr) {
+    todo.push_back(line_task("length:", depth + 1));
+    todo.push_back(node_task(node.length, depth + 2));
+  }
   todo.push_back(block_task(node.body, depth + 1));
   return todo;
 }
@@ -515,7 +519,12 @@ ASTPrinter::Tasks ASTPrinter::print_implicit(
   if (node.label != kInvalidLabel)
     out << ", label=" << node.label;
   out << " }\n";
-  return {};
+  Tasks todo;
+  for (const ASTNode* length : node.lengths) {
+    todo.push_back(line_task("length:", depth + 1));
+    todo.push_back(node_task(length, depth + 2));
+  }
+  return todo;
 }
 
 ASTPrinter::Tasks ASTPrinter::print_goto(

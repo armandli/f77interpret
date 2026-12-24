@@ -485,8 +485,9 @@ s::optional<s::string> Parser::spec_text(const IoStmt& node, IOS kind) const {
 
 // Value of a constant CHARACTER expression: quoted constants, PARAMETERs
 // (at their declared length, as gfortran pads or truncates them),
-// substrings with constant bounds and concatenations of those; nullopt
-// for anything else, or when folding would exceed CONST_CHAR_STEPS or
+// substrings with constant bounds, concatenations of those and TRIM,
+// ADJUSTL, ADJUSTR, REPEAT, CHAR and ACHAR of constants; nullopt for
+// anything else, or when folding would exceed CONST_CHAR_STEPS or
 // MAX_CONST_CHARS. A PARAMETER is folded once (param_chars), so chains of
 // PARAMETERs cost their own size.
 s::optional<s::string> Parser::const_chars(const ASTNode* node) const {
@@ -519,6 +520,39 @@ s::optional<s::string> Parser::const_chars(const ASTNode* node) const {
       if (*from < 1 or *to > size) return s::nullopt;
       return whole->substr(static_cast<s::size_t>(*from - 1),
                            static_cast<s::size_t>(*to - *from + 1));
+    }
+    if (auto* c = dynamic_cast<const Call*>(n)) {
+      s::string name = SymbolTable::key(c->name);
+      const s::vector<ASTNode*>& args = c->arguments;
+      if (args.empty() or not any_intrinsic_of(name, resolve(c->name)))
+        return s::nullopt;
+      if (name == "CHAR" or name == "ACHAR") {
+        s::optional<long long> code = const_int(args[0], peek());
+        if (not code or *code < 0 or *code > 255) return s::nullopt;
+        return s::string(1, static_cast<char>(*code));
+      }
+      if (name != "TRIM" and name != "ADJUSTL" and name != "ADJUSTR" and
+          name != "REPEAT")
+        return s::nullopt;
+      s::optional<s::string> text = self(args[0]);
+      if (not text) return s::nullopt;
+      if (name == "REPEAT") {
+        s::optional<long long> count = const_int(args[1], peek());
+        if (not count or *count < 0 or
+            (not text->empty() and
+             *count > static_cast<long long>(MAX_CONST_CHARS / text->size())))
+          return s::nullopt;
+        s::string out;
+        for (long long i = 0; i < *count and not text->empty(); ++i)
+          out += *text;
+        return out;
+      }
+      s::size_t first = s::min(text->find_first_not_of(' '), text->size());
+      s::size_t end = text->find_last_not_of(' ') + 1;
+      if (name == "TRIM") return text->substr(0, end);
+      s::string blanks(name == "ADJUSTL" ? first : text->size() - end, ' ');
+      return name == "ADJUSTL" ? text->substr(first) + blanks
+                               : blanks + text->substr(0, end);
     }
     auto* cat = dynamic_cast<const BinaryOp*>(n);
     if (cat == nullptr or cat->op != BOP::CAT) return s::nullopt;

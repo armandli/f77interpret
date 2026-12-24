@@ -23,8 +23,9 @@ constexpr s::uint8_t NUMERIC = INT_REAL | bit(TY::COMPLEX);
 constexpr s::uint8_t CPLX = bit(TY::COMPLEX);
 constexpr s::uint8_t INT = bit(TY::INTEGER);
 constexpr s::uint8_t CHR = bit(TY::CHARACTER);
+constexpr s::uint8_t LOG = bit(TY::LOGICAL);
 // any known type
-constexpr s::uint8_t ANY = NUMERIC | CHR | bit(TY::LOGICAL);
+constexpr s::uint8_t ANY = NUMERIC | CHR | LOG;
 
 constexpr FunType I1(TY::INTEGER, 1);
 constexpr FunType I2(TY::INTEGER, 2);
@@ -45,6 +46,34 @@ int type_class(TY type) {
   return is_real(type) ? static_cast<int>(TY::REAL) : static_cast<int>(type);
 }
 
+constexpr IntrinsicInfo intrinsic(
+    IR rule,
+    FunType fixed,
+    s::uint8_t domain,
+    s::uint8_t min_args,
+    s::uint8_t max_args,
+    s::uint8_t kind_index)
+{
+  return IntrinsicInfo{
+    .fixed = fixed,
+    .rule = rule,
+    .domain = domain,
+    .domain2 = 0,
+    .domain3 = 0,
+    .min_args = min_args,
+    .max_args = max_args,
+    .kind_index = kind_index,
+    .arg_size = 0,
+    .checked = MANY_ARGS,
+    .same_kind = 0,
+    .bare_arg = BareArg::VALUE,
+    .passable = true,
+    .declarable = false,
+    .array = false,
+    .constant = true,
+  };
+}
+
 // A fixed result type; the arguments may have any kind of domain's types.
 IntrinsicInfo fixed(
     FunType type,
@@ -53,10 +82,7 @@ IntrinsicInfo fixed(
     s::uint8_t max_args = 1,
     s::uint8_t kind_index = 0)
 {
-  return IntrinsicInfo{
-    type, IR::FIXED, domain, min_args, max_args, kind_index, 0, MANY_ARGS,
-    false, true, BareArg::VALUE, false,
-  };
+  return intrinsic(IR::FIXED, type, domain, min_args, max_args, kind_index);
 }
 
 IntrinsicInfo fixed(
@@ -99,10 +125,10 @@ IntrinsicInfo generic(
     s::uint8_t kind_index = 0,
     bool same_kind = false)
 {
-  return IntrinsicInfo{
-    FunType(TY::UNKNOWN), rule, domain, min_args, max_args, kind_index, 0,
-    MANY_ARGS, same_kind, true, BareArg::VALUE, false,
-  };
+  IntrinsicInfo info = intrinsic(rule, FunType(TY::UNKNOWN), domain, min_args,
+                                 max_args, kind_index);
+  info.same_kind = same_kind ? 2 : 0;
+  return info;
 }
 
 // F77 intrinsics gfortran -std=legacy does not allow as actual arguments:
@@ -229,22 +255,12 @@ constexpr IntrinsicInfo extension(
     s::uint8_t kind_index,
     PA procedure)
 {
-  return IntrinsicInfo{
-    .fixed = fixed,
-    .rule = rule,
-    .domain = ANY,
-    .min_args = min_args,
-    .max_args = max_args,
-    .kind_index = kind_index,
-    .arg_size = 0,
-    .checked = 0,
-    .same_kind = false,
-    .passable = procedure == PA::PASSABLE,
-    .bare_arg = procedure == PA::EXTERNAL ? BareArg::EXTERNAL
-              : procedure == PA::PROCEDURE ? BareArg::PROCEDURE
-              : BareArg::VALUE,
-    .declarable = false,
-  };
+  IntrinsicInfo info =
+      intrinsic(rule, fixed, ANY, min_args, max_args, kind_index);
+  info.passable = procedure == PA::PASSABLE;
+  if (procedure == PA::EXTERNAL) info.bare_arg = BareArg::EXTERNAL;
+  if (procedure == PA::PROCEDURE) info.bare_arg = BareArg::PROCEDURE;
+  return info;
 }
 
 constexpr IntrinsicInfo gnu(
@@ -298,9 +314,8 @@ struct NamedIntrinsic {
 // and functions needing pointers, allocatables or optional dummies are
 // left out). Result types, argument counts, KIND positions and procedure
 // arguments were probed too, with every combination of argument types that
-// gfortran accepts; argument types are not checked. The type of an array
-// result is its element type.
-constexpr s::array<NamedIntrinsic, 233> GNU_INTRINSICS = {{
+// gfortran accepts. The type of an array result is its element type.
+constexpr s::array<NamedIntrinsic, 233> GNU_RESULTS = {{
   {"ACCESS", gnu(I4, 2, 2)}, {"ACHAR", gnu(CH, 1, 2, 1)},
   {"ACOSD", gnu(IR::FIRST, 1, 1)},
   {"ACOSH", gnu(IR::FIRST, 1, 1, 0, PA::PASSABLE)},
@@ -429,7 +444,108 @@ constexpr s::array<NamedIntrinsic, 233> GNU_INTRINSICS = {{
   {"ZSIN", gnu(C16, 1, 1, 0, PA::PASSABLE)},
   {"ZSQRT", gnu(C16, 1, 1, 0, PA::PASSABLE)},
 }};
-static_assert(s::ranges::is_sorted(GNU_INTRINSICS, {}, &NamedIntrinsic::name));
+static_assert(s::ranges::is_sorted(GNU_RESULTS, {}, &NamedIntrinsic::name));
+
+// The argument types of some extension functions, blank separated, as
+// gfortran accepted them when every combination of up to three types was
+// probed. What the three domains cannot express is not checked: MERGE of
+// two lengths, EOSHIFT's BOUNDARY, DOT_PRODUCT of LOGICAL and INTEGER.
+struct ArgTypes {
+  s::string_view names;
+  s::uint8_t first;
+  s::uint8_t second = 0;
+  s::uint8_t third = 0;
+  s::uint8_t size = 0;       // kind of the arguments (IntrinsicInfo::arg_size)
+  s::uint8_t same_kind = 0;
+};
+
+constexpr s::array<ArgTypes, 35> GNU_ARG_TYPES = {{
+  {"ACCESS ADJUSTL ADJUSTR CHDIR CHMOD FGET FPUT GETCWD HOSTNM IACHAR "
+   "LEN_TRIM LINK LNBLNK NEW_LINE RENAME SELECTED_CHAR_KIND SYMLNK SYSTEM "
+   "TRIM UNLINK", CHR},
+  {"REPEAT LSTAT STAT", CHR, INT}, {"SCAN VERIFY", CHR, CHR, LOG},
+  {"ACHAR BGE BGT BIT_SIZE BLE BLT BTEST CTIME DFLOAT DSHIFTL DSHIFTR FNUM "
+   "FSTAT FTELL IBCLR IBITS IBSET ISATTY ISHFT IS_IOSTAT_END IS_IOSTAT_EOR "
+   "KILL LEADZ LSHIFT MALLOC MASKL MASKR NOT POPCNT POPPAR RSHIFT "
+   "SELECTED_INT_KIND SELECTED_LOGICAL_KIND SELECTED_REAL_KIND SHIFTA "
+   "SHIFTL SHIFTR TRAILZ TTYNAM UMASK", INT},
+  {"IAND IEOR IOR", INT, INT, INT, 0, 2}, {"MERGE_BITS", INT, INT, INT, 0, 3},
+  {"AND OR XOR", INT | LOG, INT | LOG, 0, 0, 2},
+  {"FGETC FPUTC", INT, CHR}, {"SIGNAL", INT, ANY}, {"ISHFTC", INT, ANY, INT},
+  {"IRAND RAN RAND", INT, 0, 0, 4},
+  {"BESJN BESSEL_JN BESSEL_YN BESYN DBESJN DBESYN", INT, REAL_ONLY, REAL_ONLY},
+  {"ACOSD ACOSPI ALGAMA ASIND ASINPI BESJ0 BESJ1 BESSEL_J0 BESSEL_J1 "
+   "BESSEL_Y0 BESSEL_Y1 BESY0 BESY1 CEILING COSD COSPI COTAND EPSILON ERF "
+   "ERFC ERFC_SCALED EXPONENT FLOOR FRACTION GAMMA ISNAN LGAMMA LOG_GAMMA "
+   "MAXEXPONENT MINEXPONENT NEAREST RRSPACING SIND SINPI SPACING TAND "
+   "TANPI TINY", REAL_ONLY},
+  {"NORM2 SCALE SET_EXPONENT", REAL_ONLY, INT},
+  {"ATAN2D ATAN2PI ATAND ATANPI HYPOT", REAL_ONLY, REAL_ONLY, 0, 0, 2},
+  {"DTIME ETIME SECNDS", REAL_ONLY, 0, 0, 4},
+  {"DACOSD DACOSH DASIND DASINH DATAN2D DATAND DATANH DBESJ0 DBESJ1 DBESY0 "
+   "DBESY1 DCOSD DCOTAN DCOTAND DERF DERFC DGAMMA DLGAMA DSIND DTAND",
+   REAL_ONLY, 0, 0, 8},
+  {"ACOSH ASINH ATANH COTAN PRECISION", FLOAT},
+  {"IMAG IMAGPART REALPART", CPLX}, {"CCOTAN", CPLX, 0, 0, 8},
+  {"CDABS CDCOS CDEXP CDLOG CDSIN CDSQRT ZABS ZCOS ZCOTAN ZEXP ZLOG ZSIN "
+   "ZSQRT", CPLX, 0, 0, 16},
+  {"COMPLEX DIGITS HUGE MODULO RADIX", INT_REAL},
+  {"OUT_OF_RANGE", INT_REAL, INT_REAL, LOG},
+  {"INT2 INT8 RANGE", NUMERIC}, {"LOGICAL", LOG},
+  {"MERGE", ANY, ANY, LOG, 0, 2},
+  {"ALL ANY COUNT PARITY", LOG, INT}, {"DOT_PRODUCT MATMUL", NUMERIC | LOG},
+  {"IALL IANY IPARITY", INT, INT | LOG, LOG},
+  {"MAXLOC MAXVAL MINLOC MINVAL", INT_REAL | CHR, INT | LOG, LOG},
+  {"PRODUCT SUM", NUMERIC, INT | LOG, LOG},
+  {"CSHIFT SPREAD", ANY, INT, INT}, {"PACK UNPACK", ANY, LOG, ANY},
+  {"EOSHIFT LBOUND RESHAPE SIZE UBOUND", ANY, INT, ANY},
+  {"TRANSFER", ANY, ANY, INT},
+}};
+
+// The first argument is an array.
+constexpr s::string_view ARRAY_ARGUMENT =
+    "ALL ANY COUNT CSHIFT DOT_PRODUCT DTIME EOSHIFT ETIME FINDLOC IALL IANY "
+    "IPARITY IS_CONTIGUOUS LBOUND MATMUL MAXLOC MAXVAL MINLOC MINVAL NORM2 "
+    "PACK PARITY PRODUCT RESHAPE SIZE SUM TRANSPOSE UBOUND UNPACK";
+
+// A reference is not constant although its arguments are: gfortran rejected
+// each in a PARAMETER value (LBOUND, SIZE and UBOUND of constant bounds are
+// constant, Parser::inquiry).
+constexpr s::string_view NOT_CONSTANT =
+    "ACCESS ALL ANY CHDIR CHMOD COMMAND_ARGUMENT_COUNT COUNT CSHIFT CTIME "
+    "DOT_PRODUCT DTIME EOSHIFT ETIME FDATE FGET FGETC FINDLOC FNUM FPUT "
+    "FPUTC FSTAT FTELL GETCWD GETGID GETPID GETUID HOSTNM IALL IANY IARGC "
+    "IERRNO IPARITY IRAND ISATTY IS_CONTIGUOUS KILL LBOUND LINK LOC LSTAT "
+    "MALLOC MATMUL MAXLOC MAXVAL MCLOCK MCLOCK8 MINLOC MINVAL NORM2 PACK "
+    "PARITY PRODUCT RAN RAND RENAME RESHAPE SECNDS SECOND SHAPE SIGNAL SIZE "
+    "SPREAD STAT SUM SYMLNK SYSTEM TIME TIME8 TRANSPOSE TTYNAM UBOUND UMASK "
+    "UNLINK UNPACK";
+
+constexpr s::array<NamedIntrinsic, 233> GNU_INTRINSICS = [] {
+  s::array<NamedIntrinsic, 233> entries = GNU_RESULTS;
+  // applies set to the entries names lists; an unknown name does not compile
+  auto each = [&](s::string_view names, auto set) {
+    while (not names.empty()) {
+      s::size_t end = s::min(names.find(' '), names.size());
+      auto it = s::ranges::lower_bound(entries, names.substr(0, end), {},
+                                       &NamedIntrinsic::name);
+      if (it->name != names.substr(0, end)) throw "unknown intrinsic";
+      set(it->info);
+      names.remove_prefix(s::min(end + 1, names.size()));
+    }
+  };
+  for (const ArgTypes& types : GNU_ARG_TYPES)
+    each(types.names, [&](IntrinsicInfo& info) {
+      info.domain = types.first;
+      info.domain2 = types.second;
+      info.domain3 = types.third;
+      info.arg_size = types.size;
+      info.same_kind = types.same_kind;
+    });
+  each(ARRAY_ARGUMENT, [](IntrinsicInfo& info) { info.array = true; });
+  each(NOT_CONSTANT, [](IntrinsicInfo& info) { info.constant = false; });
+  return entries;
+}();
 
 // Subroutines gfortran -std=legacy knows, sorted: each name was probed as
 // INTRINSIC NAME then CALL NAME (the candidates are the lowercase names in
@@ -574,18 +690,51 @@ s::optional<s::reference_wrapper<const IntrinsicInfo>> find_intrinsic(
   return s::cref(it->second);
 }
 
-bool intrinsic_accepts(const IntrinsicInfo& info, FunType type) {
-  if ((info.domain & bit(type.type)) == 0) return false;
+namespace {
+
+// The bits of the types argument i of count may have. A reference with rule
+// LAST and three arguments is BESSEL_JN(N1, N2, X), an array of orders.
+s::uint8_t argument_domain(
+    const IntrinsicInfo& info,
+    s::size_t i,
+    s::size_t count)
+{
+  if (info.rule == IR::LAST and i == 1 and count == 3) return INT;
+  if (i == 1 and info.domain2 != 0) return info.domain2;
+  if (i == 2 and info.domain3 != 0) return info.domain3;
+  return info.domain;
+}
+
+} // namespace
+
+bool intrinsic_accepts(
+    const IntrinsicInfo& info,
+    FunType type,
+    s::size_t i,
+    s::size_t count)
+{
+  if ((argument_domain(info, i, count) & bit(type.type)) == 0) return false;
   return info.arg_size == 0 or type.size == info.arg_size;
 }
 
-s::string intrinsic_domain_text(const IntrinsicInfo& info) {
+bool accepts_any(const IntrinsicInfo& info, s::size_t i, s::size_t count) {
+  return argument_domain(info, i, count) == ANY;
+}
+
+s::string intrinsic_domain_text(
+    const IntrinsicInfo& info,
+    s::size_t i,
+    s::size_t count)
+{
+  s::uint8_t domain = argument_domain(info, i, count);
   if (info.arg_size != 0) {
+    // REAL and DOUBLE PRECISION are one type of two kinds
+    if (domain == REAL_ONLY) return type_text(real_of_size(info.arg_size));
     for (TY type : {TY::INTEGER, TY::REAL, TY::DOUBLE, TY::COMPLEX})
-      if (info.domain == bit(type))
+      if (domain == bit(type))
         return type_text(FunType(type, info.arg_size));
   }
-  switch (info.domain) {
+  switch (domain) {
   case NUMERIC:   return "numeric";
   case INT_REAL:  return "INTEGER or REAL";
   case FLOAT:     return "REAL or COMPLEX";
@@ -593,6 +742,10 @@ s::string intrinsic_domain_text(const IntrinsicInfo& info) {
   case INT:       return "INTEGER";
   case CPLX:      return "COMPLEX";
   case CHR:       return "CHARACTER";
+  case LOG:       return "LOGICAL";
+  case INT | LOG: return "INTEGER or LOGICAL";
+  case NUMERIC | LOG: return "numeric or LOGICAL";
+  case INT_REAL | CHR: return "INTEGER, REAL or CHARACTER";
   default:        return "of a supported type";
   }
 }
