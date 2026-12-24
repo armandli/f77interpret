@@ -44,15 +44,18 @@ Outputs: `build/bin/f77interpret`, `build/bin/f77interpret_test`, `build/compile
 ./build/bin/f77interpret -I inc -I lib file.f   # INCLUDE search paths
 ```
 
-The main program runs with all F77 types, arrays, control flow, `STOP`,
-`PAUSE` and list-directed output (`PRINT *`, `WRITE(*,*)`), printed as
-gfortran prints it. Not implemented yet, and reported with their line before
-anything runs: calls and function references, intrinsics, `DATA`, `COMMON`,
-`EQUIVALENCE`, `READ`, formatted output and other files. The REPL parses but
+Programs run with all F77 types, arrays, control flow, `STOP`, `PAUSE`,
+subroutines, functions and statement functions of the same file (arguments by
+reference, adjustable and assumed-size arrays, procedures as arguments) and
+list-directed output (`PRINT *`, `WRITE(*,*)`), printed as gfortran prints it.
+Not implemented yet, and reported with their line before anything runs:
+intrinsics, `DATA`, `COMMON`, `EQUIVALENCE`, `ENTRY`, alternate returns,
+`READ`, formatted output and other files. The REPL parses but
 does not run its input.
 
 The exit status is the `STOP` code (0 without one), 1 for syntax errors and
-unsupported features, and 70 for run-time errors, which name the line:
+unsupported features, and 70 for run-time errors, which name the line and,
+within a procedure, the calls that lead there:
 
 ```
 prog.f: runtime error: line 3: subscript 4 of dimension 1 of the array 'A' is outside its bounds 1:3
@@ -129,7 +132,8 @@ graph TD
   a nested statement body; `Parser::parse_block()` parses REPL blocks of one
   session. Errors are `syntax_error("line N: ...")`.
 - `ASTPrinter` prints the tree (`--debug-parser`).
-- `Compiler::compile()` turns the main program into a `Chunk` of bytecode;
+- `Compiler::compile()` turns the main program and the procedures it reaches
+  into a `Chunk` of bytecode;
   what is not supported throws `compile_error`. `Disassembler` prints it.
 - `VM::run()` executes a chunk on given streams and returns the exit status;
   errors are `execution_error("line N: ...")`.

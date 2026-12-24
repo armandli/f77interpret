@@ -87,7 +87,6 @@ s::string literal_text(s::string_view text) {
 // The statement's keyword, for messages; empty for a node that is not an
 // executable statement.
 s::string_view statement_name(const ASTNode* node) {
-  if (dynamic_cast<const Call*>(node) != nullptr) return "the CALL statement";
   if (dynamic_cast<const Read*>(node) != nullptr) return "the READ statement";
   if (dynamic_cast<const Open*>(node) != nullptr) return "the OPEN statement";
   if (dynamic_cast<const Close*>(node) != nullptr)
@@ -158,14 +157,15 @@ Chunk Compiler::compile(const TransUnit& file) {
   for (const ASTNode* unit : file.units)
     if (auto* prog = dynamic_cast<const Prog*>(unit)) main = prog;
   if (main == nullptr) throw compile_error("the file has no main program");
-  mSymbols = &main->symbols;
-  mLine = main->line;
-  mOpenBlocks.push_back(open_block());
-  compile_body(main->body.stmts);
-  emit(Op::HALT);
-  close_block(mOpenBlocks.back());
-  resolve_labels();
-  assert(mDepth == 0 and mOperands.empty() and mLoops.empty());
+  collect_units(file);
+  add_unit(Source{main, &main->body, &main->symbols, nullptr, nullptr});
+  // compiling a unit adds those it refers to
+  for (s::size_t i = 0; i < mSources.size(); ++i)
+    compile_unit(i);
+  s::sort(mChunk.labels.begin(), mChunk.labels.end(),
+          [](const LabelTarget& a, const LabelTarget& b) {
+            return s::pair(a.label, a.enter) < s::pair(b.label, b.enter);
+          });
   return s::move(mChunk);
 }
 
@@ -188,8 +188,8 @@ void Compiler::emit(
   auto popped = static_cast<s::size_t>(info.pops == VARIES ? pops
                                                            : info.pops);
   assert(mDepth >= popped);
-  mDepth = mDepth - popped + static_cast<s::size_t>(info.pushes);
-  mChunk.stack_size = s::max(mChunk.stack_size, mDepth);
+  mDepth -= popped;
+  push_slots(static_cast<s::size_t>(info.pushes));
 }
 
 s::size_t Compiler::emit_jump(
@@ -284,40 +284,47 @@ void Compiler::emit_conversion(FunType from, FunType to) {
   else emit_value(to_slot(0.0), Op::CONST_R8);
 }
 
+// The length of the CHARACTER name.
+void Compiler::emit_length(s::string_view name, FunType type) {
+  if (type.varlen) return emit(Op::LENGTH, {length_ref(SymbolTable::key(name),
+                                                       type)});
+  check_type(type);
+  emit_value(type.size, Op::CONST_I);
+}
+
 void Compiler::emit_load(const Place& place) {
   FunType type = place.type;
   if (type.type == TY::CHARACTER) {
     auto length = static_cast<s::uint32_t>(type.size);
-    if (place.offset) emit(Op::REF_S, {*place.offset, length});
+    if (place.kind == PK::FIXED) emit(Op::REF_S, {place.offset, length});
+    else if (place.kind == PK::REF) emit(Op::REFA_S, {place.ref});
+    else if (type.varlen) emit(Op::REFAX_S, {place.ref});
     else emit(Op::REFX_S, {length});
     return;
   }
-  Op fixed = Op::LOAD_8;
-  Op computed = Op::LOADX_8;
-  if (is_integral(type) and type.size < 8) {
-    fixed = type.size == 1 ? Op::LOAD_I1 : type.size == 2 ? Op::LOAD_I2
-                                                          : Op::LOAD_I4;
-    computed = type.size == 1 ? Op::LOADX_I1 : type.size == 2 ? Op::LOADX_I2
-                                                              : Op::LOADX_I4;
-  } else if (type.size == 4) {
-    fixed = Op::LOAD_R4;
-    computed = Op::LOADX_R4;
-  } else if (type.size == 16) {
-    fixed = Op::LOAD_16;
-    computed = Op::LOADX_16;
-  }
-  if (place.offset) emit(fixed, {*place.offset});
-  else emit(computed);
+  // by how: at a fixed offset, computed, through a ref
+  static constexpr Op OPS[][3] = {
+    {Op::LOAD_I1, Op::LOADX_I1, Op::LOADA_I1},
+    {Op::LOAD_I2, Op::LOADX_I2, Op::LOADA_I2},
+    {Op::LOAD_I4, Op::LOADX_I4, Op::LOADA_I4},
+    {Op::LOAD_R4, Op::LOADX_R4, Op::LOADA_R4},
+    {Op::LOAD_8, Op::LOADX_8, Op::LOADA_8},
+    {Op::LOAD_16, Op::LOADX_16, Op::LOADA_16},
+  };
+  int size = s::countr_zero(type.size);
+  int i = size < 2 or (size == 2 and is_integral(type)) ? size : size + 1;
+  emit_at(OPS[i], place);
 }
 
 void Compiler::emit_store(const Place& place) {
-  static constexpr Op FIXED[] = {Op::STORE_1, Op::STORE_2, Op::STORE_4,
-                                 Op::STORE_8, Op::STORE_16};
-  static constexpr Op COMPUTED[] = {Op::STOREX_1, Op::STOREX_2, Op::STOREX_4,
-                                    Op::STOREX_8, Op::STOREX_16};
-  int i = s::countr_zero(place.type.size);
-  if (place.offset) emit(FIXED[i], {*place.offset});
-  else emit(COMPUTED[i]);
+  static constexpr Op OPS[][3] = {
+    {Op::STORE_1, Op::STOREX_1, Op::STOREA_1},
+    {Op::STORE_2, Op::STOREX_2, Op::STOREA_2},
+    {Op::STORE_4, Op::STOREX_4, Op::STOREA_4},
+    {Op::STORE_8, Op::STOREX_8, Op::STOREA_8},
+    {Op::STORE_16, Op::STOREX_16, Op::STOREA_16},
+  };
+  emit_at(OPS[s::countr_zero(place.type.size)], place);
 }
 
 s::uint32_t Compiler::add_text(s::string_view text) {
@@ -345,6 +352,9 @@ void Compiler::check_type(FunType type) const {
     ok = type.size <= 16;
 
   break; case TY::CHARACTER:
+    if (not type.varlen and type.size >= NO_LENGTH)
+      error("the CHARACTER length " + s::to_string(type.size) +
+            " is too large");
     ok = true;
 
   break; default:
@@ -365,38 +375,71 @@ s::uint32_t Compiler::allocate(
           s::to_string(MAX_STORAGE) + " bytes for a program");
   mChunk.storage_size = offset + size;
   mChunk.variables.push_back(
-      Variable{s::string(name), size, type,
+      Variable{mUnitPrefix + s::string(name), size, type,
                static_cast<s::uint32_t>(offset)});
   return static_cast<s::uint32_t>(offset);
 }
 
-// The storage of a variable or array, allocated at its first use. type is
-// the variable's; an array's symbol has it as well.
+// The storage of a variable or array, allocated at its first use, or its ref.
+// type is the variable's; an array's symbol has it as well.
 const Compiler::Cell& Compiler::cell(s::string_view name, FunType type) {
-  auto it = SymbolTable::is_key(name) ? mCells.find(name)
-                                      : mCells.find(SymbolTable::key(name));
-  if (it != mCells.end()) return it->second;
+  if (not SymbolTable::is_key(name)) return cell(SymbolTable::key(name), type);
+  if (auto it = mFunctionCells.find(name); it != mFunctionCells.end())
+    return it->second;
+  if (auto it = mUnit.cells.find(name); it != mUnit.cells.end())
+    return it->second;
   check_type(type);
-  Cell cell{type, 0, SCALAR};
-  auto sym = mSymbols->find(name);
-  if (sym and sym->get().is_array()) {
-    cell.array = add_array(name, type, *sym->get().dims);
+  return mUnit.cells.emplace(name, new_cell(name, type)).first->second;
+}
+
+Compiler::Cell Compiler::new_cell(s::string_view name, FunType type) {
+  auto sym = mUnit.symbols->find(name);
+  bool array = sym and sym->get().is_array();
+  Cell cell{type, 0, SCALAR, NO_REF};
+  auto ref = mUnit.refs.find(name);
+  bool automatic = ref == mUnit.refs.end() and
+                   (type.varlen or
+                    (array and not s::all_of(sym->get().dims->begin(),
+                                             sym->get().dims->end(),
+                                             [this](const ASTNode* bound) {
+                                               return is_constant(bound);
+                                             })));
+  if (type.type == TY::CHARACTER and
+      (automatic or ref != mUnit.refs.end())) {
+    cell.ref = length_ref(name, type);
+  } else if (automatic) {
+    cell.ref = add_ref(name);
+  } else if (ref != mUnit.refs.end()) {
+    cell.ref = ref->second;
+  } else if (mUnit.source.function != nullptr and
+             same_name(name, mUnit.source.function->name)) {
+    cell.offset = mChunk.units[mUnit.index].cell;
+    return cell;
+  }
+  if (array) {
+    cell.array = add_array(name, type, *sym->get().dims, cell.ref);
     cell.offset = mChunk.arrays[cell.array].base;
-  } else {
+    mChunk.arrays[cell.array].automatic = automatic;
+    if (cell.ref != NO_REF) add_step(EN::ARRAY, name, type, cell.array);
+  } else if (automatic) {
+    add_step(EN::TEXT, name, type, cell.ref);
+  } else if (cell.ref == NO_REF) {
     s::uint64_t align = type.type == TY::CHARACTER ? 1
                                                    : s::min<s::size_t>(
                                                          type.size, 8);
-    cell.offset = allocate(SymbolTable::key(name), type, type.size, align);
+    cell.offset = allocate(name, type, type.size, align);
   }
-  return mCells.emplace(SymbolTable::key(name), cell).first->second;
+  return cell;
 }
 
 s::uint32_t Compiler::add_array(
     s::string_view name,
     FunType type,
-    const s::vector<ASTNode*>& dims)
+    const s::vector<ASTNode*>& dims,
+    s::uint32_t ref)
 {
-  ArrayDesc desc{SymbolTable::key(name), {}, 1, type, 0};
+  ArrayDesc desc{SymbolTable::key(name), {}, 1, type, 0, ref, 0, false, false};
+  if (ref != NO_REF) return add_ref_array(s::move(desc), dims);
   for (const ASTNode* node : dims) {
     auto* bound = static_cast<const Bound*>(node);
     Int128 lower = bound->lower == nullptr ? 1
@@ -406,7 +449,7 @@ s::uint32_t Compiler::add_array(
         upper != static_cast<s::int64_t>(upper))
       error("a bound of the array " + quoted(name) + " is out of range");
     desc.dims.push_back(ArrayDim{static_cast<s::int64_t>(lower),
-                                 static_cast<s::int64_t>(upper), 0});
+                                 static_cast<s::int64_t>(upper), 0, 0});
     if (upper < lower) desc.count = 0;
   }
   s::uint64_t stride = type.size;
@@ -420,6 +463,9 @@ s::uint32_t Compiler::add_array(
         stride > MAX_STORAGE)
       error("the storage of " + quoted(name) + " exceeds the limit of " +
             s::to_string(MAX_STORAGE) + " bytes for a program");
+    dim.extent = dim.upper < dim.lower ? 0
+        : static_cast<s::uint64_t>(dim.upper) -
+              static_cast<s::uint64_t>(dim.lower) + 1;
     desc.count *= static_cast<s::uint64_t>(extent);
   }
   s::uint64_t align = type.type == TY::CHARACTER ? 1
@@ -428,6 +474,59 @@ s::uint32_t Compiler::add_array(
   desc.base = allocate(desc.name, type, stride, align);
   mChunk.arrays.push_back(s::move(desc));
   return static_cast<s::uint32_t>(mChunk.arrays.size() - 1);
+}
+
+// An array a ref stands for: its extents and strides are computed on entry to
+// the unit, bounds that are not constant too.
+s::uint32_t Compiler::add_ref_array(
+    ArrayDesc desc,
+    const s::vector<ASTNode*>& dims)
+{
+  desc.count = 0;
+  for (const ASTNode* node : dims) {
+    auto* bound = static_cast<const Bound*>(node);
+    ArrayDim dim{1, INT64_MAX, 0, 0};
+    desc.assumed = dynamic_cast<const Star*>(bound->upper) != nullptr;
+    if (not is_constant(bound)) {
+      desc.adjustable |= 1U << desc.dims.size();
+    } else {
+      auto value = [&](const ASTNode* expr) {
+        Int128 v = bound_value(expr, desc.name);
+        if (v != static_cast<s::int64_t>(v))
+          error("a bound of the array " + quoted(desc.name) +
+                " is out of range");
+        return static_cast<s::int64_t>(v);
+      };
+      if (bound->lower != nullptr) dim.lower = value(bound->lower);
+      if (not desc.assumed) dim.upper = value(bound->upper);
+    }
+    desc.dims.push_back(dim);
+  }
+  const ArrayDim& last = desc.dims.back();
+  if (last.lower == 1 and last.upper == 1 and
+      mUnit.refs.contains(desc.name))
+    desc.assumed = true;
+  mChunk.arrays.push_back(s::move(desc));
+  return static_cast<s::uint32_t>(mChunk.arrays.size() - 1);
+}
+
+// Whether a bound has the same value on every entry to the unit: it names no
+// variable. An assumed one counts as constant.
+bool Compiler::is_constant(const ASTNode* bound) const {
+  auto* b = static_cast<const Bound*>(bound);
+  s::vector<const ASTNode*> nodes{b->lower, b->upper};
+  while (not nodes.empty()) {
+    const ASTNode* node = nodes.back();
+    nodes.pop_back();
+    if (auto* v = dynamic_cast<const Var*>(node)) {
+      auto sym = mUnit.symbols->find(v->name);
+      if (not sym or not sym->get().is_param()) return false;
+    }
+    if (dynamic_cast<const Indexing*>(node) != nullptr) return false;
+    s::vector<const ASTNode*> parts = operands(node);
+    nodes.insert(nodes.end(), parts.begin(), parts.end());
+  }
+  return true;
 }
 
 Int128 Compiler::bound_value(const ASTNode* bound, s::string_view array) {
@@ -492,6 +591,28 @@ void Compiler::run_tasks(s::size_t base) {
     break; case EK::SUBSTR:
       finish_substring(static_cast<const Substring&>(*task.node));
 
+    break; case EK::ARGUMENT:
+      argument(task.node);
+
+    break; case EK::ARG_ELEMENT:
+      element_argument(static_cast<const Indexing&>(*task.node));
+
+    break; case EK::ARG_SUBSTR:
+      substring_argument(static_cast<const Substring&>(*task.node));
+
+    // the value of the substring a Ref stands for; its operand is there
+    break; case EK::REF_TEXT:
+      emit(Op::REF_TEXT);
+
+    break; case EK::ARG_VALUE:
+      value_argument();
+
+    break; case EK::CALL:
+      finish_call(static_cast<const Call&>(*task.node));
+
+    break; case EK::CALL_FUNCTION:
+      finish_function(static_cast<const Call&>(*task.node));
+
     break; default:
       assert(false); // should never get here
     }
@@ -507,10 +628,10 @@ void Compiler::push_loaded(
 {
   emit_load(place);
   push_operand(place.type, code, depth);
-  if (place.type.type == TY::CHARACTER and place.offset) {
+  if (place.type.type == TY::CHARACTER and place.kind == PK::FIXED) {
     Operand& top = mOperands.back();
     top.kind = OK::STORED;
-    top.value.text = *place.offset;
+    top.value.text = place.offset;
     top.value.length = static_cast<s::uint32_t>(place.type.size);
   }
 }
@@ -524,13 +645,12 @@ void Compiler::visit(const ASTNode* node) {
     return push_subscripts(*n);
   }
   if (auto* n = dynamic_cast<const UnaryOp*>(node)) {
-    if (n->op != UOP::POS) push_task(EK::UNARY, n);
+    if (n->op != UOP::POS and n->op != UOP::PAREN) push_task(EK::UNARY, n);
     return push_task(EK::VISIT, n->expr);
   }
   if (auto* n = dynamic_cast<const Substring*>(node))
     return visit_substring(*n);
-  if (auto* n = dynamic_cast<const Call*>(node))
-    unsupported("a reference to the function " + quoted(n->name));
+  if (auto* n = dynamic_cast<const Call*>(node)) return visit_call(*n);
   unsupported("this kind of expression");
 }
 
@@ -643,8 +763,8 @@ double Compiler::complex_part(s::string_view text, s::size_t size) {
     if (s::isdigit(static_cast<unsigned char>(name.front()))) {
       kind = integer_constant(name).value_or(0);
     } else {
-      auto it = mParams.find(SymbolTable::key(name));
-      if (it != mParams.end() and it->second)
+      auto it = mUnit.params.find(SymbolTable::key(name));
+      if (it != mUnit.params.end() and it->second)
         kind = it->second->value.integer;
     }
   }
@@ -652,11 +772,12 @@ double Compiler::complex_part(s::string_view text, s::size_t size) {
 }
 
 void Compiler::visit_variable(const Var& node) {
-  auto sym = mSymbols->find(node.name);
-  if (sym and sym->get().is_param()) {
+  auto sym = mUnit.symbols->find(node.name);
+  if (sym and sym->get().is_param() and not is_function_dummy(node.name)) {
     auto it = SymbolTable::is_key(node.name)
-        ? mParams.find(node.name) : mParams.find(SymbolTable::key(node.name));
-    if (it == mParams.end() or not it->second)
+        ? mUnit.params.find(node.name)
+        : mUnit.params.find(SymbolTable::key(node.name));
+    if (it == mUnit.params.end() or not it->second)
       unsupported("the value of the PARAMETER " + quoted(node.name));
     push_constant(it->second->value, it->second->type);
     return;
@@ -664,15 +785,25 @@ void Compiler::visit_variable(const Var& node) {
   if (sym and sym->get().is_array())
     unsupported("the array " + quoted(node.name) +
                 " without subscripts in an expression");
-  const Cell& var = cell(node.name, node.rtype);
-  push_loaded(Place{var.type, var.offset}, mChunk.code.size(), mDepth);
+  push_loaded(place(cell(node.name, node.rtype)), mChunk.code.size(), mDepth);
 }
 
 void Compiler::visit_substring(const Substring& node) {
-  FunType index(TY::INTEGER, 8);
+  auto* var = dynamic_cast<const Var*>(node.target);
+  bool param = var != nullptr and mUnit.symbols->find(var->name) and
+               mUnit.symbols->find(var->name)->get().is_param();
+  // of a dummy only the characters of the substring must be there
+  if (var != nullptr and not param and
+      cell(var->name, var->rtype).ref != NO_REF) {
+    push_operand(FunType(TY::CHARACTER, VT::VARLEN), mChunk.code.size(),
+                 mDepth);
+    push_task(EK::REF_TEXT, &node);
+    push_task(EK::ARG_SUBSTR, &node);
+    push_bounds(node);
+    return push_task(EK::ARGUMENT, var);
+  }
   push_task(EK::SUBSTR, &node);
-  if (node.last != nullptr) push_visit_as(node.last, index);
-  if (node.first != nullptr) push_visit_as(node.first, index);
+  push_bounds(node);
   push_task(EK::VISIT, node.target);
 }
 
@@ -694,6 +825,16 @@ void Compiler::convert_top(FunType to) {
   }
   emit_conversion(from, to);
   top.type = to;
+}
+
+void Compiler::pad_hollerith(const Operand& operand) {
+  s::string text = constant_text(operand.value);
+  text.resize((text.size() / 4 + 1) * 4, ' ');
+  Constant padded;
+  padded.text = add_text(text);
+  padded.length = static_cast<s::uint32_t>(text.size());
+  drop(operand);
+  emit_constant(padded, operand.type);
 }
 
 // A Hollerith constant's characters as the bytes of a value of type to,
@@ -742,8 +883,8 @@ void Compiler::finish_arithmetic(const BinaryOp& node, bool int_power) {
     }
   // Z**0 is the constant 1, which GCC folds operations with (gfortran). For
   // the other types the result is the same without this. The base goes with
-  // its checks; one with a function reference will have to be evaluated.
-  if (type.type == TY::COMPLEX and int_power and
+  // its checks, but not one that calls a procedure.
+  if (type.type == TY::COMPLEX and int_power and mCallEnd <= left.code and
       right.kind == OK::CONSTANT and right.value.integer == 0) {
     Constant one;
     one.re = 1;
@@ -920,20 +1061,23 @@ void Compiler::finish_substring(const Substring& node) {
       replace_constant(target, part, type);
     } else {
       drop(target);
-      push_loaded(Place{type, part.text}, target.code, target.depth);
+      push_loaded(Place{type, PK::FIXED, part.text, NO_REF}, target.code,
+                  target.depth);
     }
     return;
   }
+  emit(Op::SUBSTR, {given, substring_name(node)}, 2 + s::popcount(given));
+  push_operand(FunType(TY::CHARACTER, VT::VARLEN), target.code, target.depth);
+}
+
+// The index of the name of what the substring is taken of.
+s::uint32_t Compiler::substring_name(const Substring& node) {
   const ASTNode* root = node.target;
   if (auto* element = dynamic_cast<const Indexing*>(root))
     root = element->variable;
   auto* variable = dynamic_cast<const Var*>(root);
-  emit(Op::SUBSTR,
-       {given, add_name(variable == nullptr
-                            ? s::string("a constant")
-                            : SymbolTable::key(variable->name))},
-       2 + s::popcount(given));
-  push_operand(FunType(TY::CHARACTER, VT::VARLEN), target.code, target.depth);
+  return add_name(variable == nullptr ? s::string("a constant")
+                                      : SymbolTable::key(variable->name));
 }
 
 // Where the element is whose subscripts are the top operands. Constant
@@ -949,7 +1093,7 @@ Compiler::Place Compiler::element_place(const Indexing& node) {
           s::to_string(rank) + " dimensions");
   auto first = mOperands.end() - static_cast<s::ptrdiff_t>(rank);
   s::uint64_t offset = desc.base;
-  bool constant = true;
+  bool constant = array.ref == NO_REF;
   for (s::size_t i = 0; i < rank and constant; ++i) {
     const Operand& index = first[static_cast<s::ptrdiff_t>(i)];
     const ArrayDim& dim = desc.dims[i];
@@ -963,10 +1107,12 @@ Compiler::Place Compiler::element_place(const Indexing& node) {
   if (constant and desc.count == 0) constant = false;
   if (constant) drop(*first);
   mOperands.erase(first, mOperands.end());
-  if (constant) return Place{array.type, static_cast<s::uint32_t>(offset)};
+  if (constant)
+    return Place{array.type, PK::FIXED, static_cast<s::uint32_t>(offset),
+                 NO_REF};
   emit(rank == 1 ? Op::ELEM1 : rank == 2 ? Op::ELEM2 : Op::ELEM,
        {array.array}, static_cast<int>(rank));
-  return Place{array.type, s::nullopt};
+  return Place{array.type, PK::COMPUTED, 0, array.ref};
 }
 
 // Folds the value of a PARAMETER when it is defined, so a chain of them
@@ -1007,7 +1153,7 @@ void Compiler::define_param(const Param& node) {
     param->value.re = node.real_value.value_or(0);
     param->value.im = node.imag_value.value_or(0);
   }
-  mParams.insert_or_assign(SymbolTable::key(node.name), param);
+  mUnit.params.insert_or_assign(SymbolTable::key(node.name), param);
 }
 
 // ------------------------------------------------------------------
@@ -1037,7 +1183,7 @@ void Compiler::compile_body(const s::vector<ASTNode*>& body) {
       loop_end(task.node);
 
     break; case SK::TERMINAL_COPY_END:
-      close_terminal_copy(mTerminals.at(mCopy.label));
+      close_terminal_copy(mUnit.terminals.at(mCopy.label));
 
     break; case SK::ITEMS:
       if (task.index == task.list->size()) break;
@@ -1094,8 +1240,8 @@ void Compiler::statement(const ASTNode* node) {
   if (dynamic_cast<const Print*>(node) != nullptr or
       dynamic_cast<const Write*>(node) != nullptr)
     return io_statement(static_cast<const IoStmt&>(*node));
-  // a main program's RETURN is its END (gfortran)
-  if (dynamic_cast<const Return*>(node) != nullptr) return emit(Op::HALT);
+  if (auto* n = dynamic_cast<const Return*>(node)) return return_statement(*n);
+  if (auto* n = dynamic_cast<const Call*>(node)) return call_statement(*n);
   if (auto* n = dynamic_cast<const Param*>(node)) return define_param(*n);
   s::string_view name = statement_name(node);
   if (not name.empty()) unsupported(name);
@@ -1115,17 +1261,15 @@ void Compiler::assign(const Assign& node) {
   }
   check_type(type);
   compile_as(node.expr, type);
-  Place place{type, s::nullopt};
   if (auto* element = dynamic_cast<const Indexing*>(node.variable)) {
     s::size_t base = mTasks.size();
     push_subscripts(*element);
     run_tasks(base);
-    place = element_place(*element);
+    emit_store(element_place(*element));
   } else {
-    place.offset =
-        cell(static_cast<const Var*>(node.variable)->name, type).offset;
+    emit_store(place(cell(static_cast<const Var*>(node.variable)->name,
+                          type)));
   }
-  emit_store(place);
   free_temps();
 }
 
@@ -1167,15 +1311,16 @@ void Compiler::open_loop(
     int terminal)
 {
   if (terminal != kInvalidLabel) {
-    s::vector<s::size_t>& loops = mTerminals[terminal].loops;
-    if (not loops.empty() and mLoops[loops.back()].gotos != mAssignedGotos)
+    s::vector<s::size_t>& loops = mUnit.terminals[terminal].loops;
+    if (not loops.empty() and
+        mLoops[loops.back()].gotos != mUnit.assigned_gotos)
       mLoops[loops.back()].lands = true;
     loops.push_back(mLoops.size());
   }
   int block = open_block();
   mOpenBlocks.push_back(block);
-  mLoops.push_back(Loop{body, exit, mAssignedGotos, {}, here(), cells,
-                        terminal, block, false});
+  mLoops.push_back(Loop{body, exit, mUnit.assigned_gotos, {}, here(), cells,
+                        NO_CELLS, terminal, block, false});
 }
 
 void Compiler::open_do(
@@ -1188,7 +1333,12 @@ void Compiler::open_do(
 {
   auto& var = static_cast<const Var&>(*variable);
   FunType type = var.rtype;
-  s::uint32_t offset = cell(var.name, type).offset;
+  const Cell& cell = this->cell(var.name, type);
+  s::uint32_t offset = cell.offset;
+  s::uint32_t shadow = NO_CELLS;
+  if (cell.ref != NO_REF)
+    offset = shadow = allocate("DO " + SymbolTable::key(var.name), type,
+                               type.size, type.size);
   compile_as(first, type);
   compile_as(last, type);
   if (step != nullptr) {
@@ -1203,8 +1353,9 @@ void Compiler::open_do(
   // in a terminal copy the loops that end at the original count as open:
   // theirs are the cells it returns to
   s::size_t depth = mLoops.size() + mCopy.depth;
-  if (mLoopCells.size() <= depth) mLoopCells.resize(depth + 1, NO_CELLS);
-  s::uint32_t& cells = mLoopCells[depth];
+  if (mUnit.loop_cells.size() <= depth)
+    mUnit.loop_cells.resize(depth + 1, NO_CELLS);
+  s::uint32_t& cells = mUnit.loop_cells[depth];
   if (cells == NO_CELLS)
     cells = allocate("DO", FunType(TY::INTEGER, 8), 16, 8);
   s::size_t exit = 0;
@@ -1215,6 +1366,8 @@ void Compiler::open_do(
     exit = emit_jump(type.type == TY::REAL ? Op::DO_R4 : Op::DO_R8,
                      {offset, cells});
   open_loop(body, exit, cells, terminal);
+  mLoops.back().shadow = shadow;
+  if (shadow != NO_CELLS) emit_shadow(var);
 }
 
 void Compiler::loop_end(const ASTNode* node) {
@@ -1232,11 +1385,11 @@ void Compiler::loop_end(const ASTNode* node) {
     mChunk.code[back] = loop.start;
   }
   if (loop.lands)
-    mTerminals.at(label).landings.push_back(
+    mUnit.terminals.at(label).landings.push_back(
         Landing{s::move(mLoops.back().landings), next, loop.block});
   close_loop();
   if (label == kInvalidLabel) return;
-  Terminal& terminal = mTerminals.at(label);
+  Terminal& terminal = mUnit.terminals.at(label);
   if (terminal.loops.empty() and not terminal.landings.empty())
     open_terminal_copy(label, terminal);
 }
@@ -1247,8 +1400,8 @@ void Compiler::loop_end(const ASTNode* node) {
 // copy of the statement for all such branches: they note their loop in a
 // cell, by which the copy returns to it.
 void Compiler::open_terminal_copy(int label, Terminal& terminal) {
-  if (mReturnCell == NO_CELLS)
-    mReturnCell = allocate("RETURN", FunType(TY::INTEGER, 4), 4, 4);
+  if (mUnit.return_cell == NO_CELLS)
+    mUnit.return_cell = allocate("RETURN", FunType(TY::INTEGER, 4), 4, 4);
   mCopy = TerminalCopy{label, 0, emit_jump(Op::JUMP), terminal.depth,
                        terminal.block};
   s::vector<s::size_t> jumps;
@@ -1256,10 +1409,10 @@ void Compiler::open_terminal_copy(int label, Terminal& terminal) {
   for (const Landing& landing : terminal.landings) {
     for (s::size_t word : landing.words)
       patch(word);
-    mLandingLabels.push_back(LandingLabel{label, here(), landing.block});
+    mUnit.landing_labels.push_back(LandingLabel{label, here(), landing.block});
     ++index.integer;
     emit_constant(index, FunType(TY::INTEGER));
-    emit(Op::STORE_4, {mReturnCell});
+    emit(Op::STORE_4, {mUnit.return_cell});
     jumps.push_back(emit_jump(Op::JUMP));
   }
   mCopy.start = here();
@@ -1271,7 +1424,7 @@ void Compiler::open_terminal_copy(int label, Terminal& terminal) {
 }
 
 void Compiler::close_terminal_copy(Terminal& terminal) {
-  emit(Op::LOAD_I4, {mReturnCell});
+  emit(Op::LOAD_I4, {mUnit.return_cell});
   emit(Op::JUMP_TABLE,
        {static_cast<s::uint32_t>(terminal.landings.size())});
   for (const Landing& landing : terminal.landings)
@@ -1285,9 +1438,15 @@ void Compiler::close_terminal_copy(Terminal& terminal) {
 void Compiler::emit_next(const ASTNode* variable) {
   auto& var = static_cast<const Var&>(*variable);
   const Loop& loop = mLoops.back();
-  s::uint32_t offset = cell(var.name, var.rtype).offset;
+  s::uint32_t offset = loop.shadow != NO_CELLS
+      ? loop.shadow : cell(var.name, var.rtype).offset;
   s::uint32_t cells = loop.cells;
   auto size = static_cast<s::uint32_t>(var.rtype.size);
+  if (loop.shadow != NO_CELLS) {
+    // a procedure may have changed the dummy
+    emit_load(place(cell(var.name, var.rtype)));
+    emit_store(Place{var.rtype, PK::FIXED, loop.shadow, NO_REF});
+  }
   if (var.rtype.type == TY::REAL)
     emit(Op::NEXT_R4, {offset, cells, loop.start});
   else if (var.rtype.type == TY::DOUBLE)
@@ -1297,6 +1456,13 @@ void Compiler::emit_next(const ASTNode* variable) {
   else
     emit(Op::NEXT_I, {offset, cells, size, loop.start});
   patch(loop.exit);
+  if (loop.shadow != NO_CELLS) emit_shadow(var);
+}
+
+// Sets a DO variable that is a dummy to the one the loop steps.
+void Compiler::emit_shadow(const Var& variable) {
+  emit_load(Place{variable.rtype, PK::FIXED, mLoops.back().shadow, NO_REF});
+  emit_store(place(cell(variable.name, variable.rtype)));
 }
 
 void Compiler::close_loop() {
@@ -1304,7 +1470,7 @@ void Compiler::close_loop() {
   close_block(loop.block);
   mOpenBlocks.pop_back();
   if (loop.terminal != kInvalidLabel)
-    mTerminals.at(loop.terminal).loops.pop_back();
+    mUnit.terminals.at(loop.terminal).loops.pop_back();
   mLoops.pop_back();
 }
 
@@ -1315,9 +1481,9 @@ void Compiler::close_loop() {
 // Only executable statements are branch targets, not FORMATs.
 void Compiler::define_label(const ASTNode* node) {
   if (not is_executable(node)) return;
-  mLabels[node->label] = LabelDef{here(), mOpenBlocks.back()};
-  auto it = mTerminals.find(node->label);
-  if (it == mTerminals.end() or it->second.loops.empty()) return;
+  mUnit.labels[node->label] = LabelDef{here(), mOpenBlocks.back()};
+  auto it = mUnit.terminals.find(node->label);
+  if (it == mUnit.terminals.end() or it->second.loops.empty()) return;
   it->second.node = node;
   it->second.depth = mLoops.size();
   it->second.block = mOpenBlocks.back();
@@ -1334,8 +1500,8 @@ void Compiler::jump_to(int label) {
     mChunk.code[word] = mCopy.start;
     return;
   }
-  auto open = mTerminals.find(label);
-  if (open != mTerminals.end() and not open->second.loops.empty()) {
+  auto open = mUnit.terminals.find(label);
+  if (open != mUnit.terminals.end() and not open->second.loops.empty()) {
     Loop& loop = mLoops[open->second.loops.back()];
     if (loop.body->back()->label != label) {
       loop.landings.push_back(word);
@@ -1343,7 +1509,7 @@ void Compiler::jump_to(int label) {
       return;
     }
   }
-  mLabelRefs.push_back(LabelRef{word, label});
+  mUnit.label_refs.push_back(LabelRef{word, label});
 }
 
 void Compiler::computed_goto(const ComputedGoto& node) {
@@ -1392,7 +1558,7 @@ void Compiler::assigned_goto(const Goto& node) {
   int block = copy ? mCopy.block : mOpenBlocks.back();
   emit(Op::JUMP_LABEL,
        {list, static_cast<s::uint32_t>(mBlocks[block].enter)});
-  ++mAssignedGotos;
+  ++mUnit.assigned_gotos;
 }
 
 void Compiler::assign_label(const AssignLabel& node) {
@@ -1400,38 +1566,35 @@ void Compiler::assign_label(const AssignLabel& node) {
   Constant label;
   label.integer = node.target;
   emit_constant(label, var.rtype);
-  emit_store(Place{var.rtype, cell(var.name, var.rtype).offset});
-  mAssignedLabels.push_back(node.target);
+  emit_store(place(cell(var.name, var.rtype)));
+  mUnit.assigned_labels.push_back(node.target);
 }
 
 void Compiler::resolve_labels() {
-  for (const LabelRef& ref : mLabelRefs) {
-    auto it = mLabels.find(ref.label);
-    if (it == mLabels.end())
+  for (const LabelRef& ref : mUnit.label_refs) {
+    auto it = mUnit.labels.find(ref.label);
+    if (it == mUnit.labels.end())
       error("label " + s::to_string(ref.label) + " is not defined");
     mChunk.code[ref.word] = it->second.target;
   }
-  s::sort(mAssignedLabels.begin(), mAssignedLabels.end());
-  auto end = s::unique(mAssignedLabels.begin(), mAssignedLabels.end());
-  mAssignedLabels.erase(end, mAssignedLabels.end());
+  s::sort(mUnit.assigned_labels.begin(), mUnit.assigned_labels.end());
+  auto end = s::unique(mUnit.assigned_labels.begin(),
+                       mUnit.assigned_labels.end());
+  mUnit.assigned_labels.erase(end, mUnit.assigned_labels.end());
   auto add = [this](int label, s::uint32_t target, int block) {
     const Block& b = mBlocks[block];
     mChunk.labels.push_back(LabelTarget{label, target,
                                         static_cast<s::uint32_t>(b.enter),
                                         static_cast<s::uint32_t>(b.exit)});
   };
-  if (mAssignedGotos == 0) return;
-  for (int label : mAssignedLabels)
-    if (auto it = mLabels.find(label); it != mLabels.end())
+  if (mUnit.assigned_gotos == 0) return;
+  for (int label : mUnit.assigned_labels)
+    if (auto it = mUnit.labels.find(label); it != mUnit.labels.end())
       add(label, it->second.target, it->second.block);
-  for (const LandingLabel& l : mLandingLabels)
-    if (s::binary_search(mAssignedLabels.begin(), mAssignedLabels.end(),
-                         l.label))
+  for (const LandingLabel& l : mUnit.landing_labels)
+    if (s::binary_search(mUnit.assigned_labels.begin(),
+                         mUnit.assigned_labels.end(), l.label))
       add(l.label, l.target, l.block);
-  s::sort(mChunk.labels.begin(), mChunk.labels.end(),
-          [](const LabelTarget& a, const LabelTarget& b) {
-            return s::pair(a.label, a.enter) < s::pair(b.label, b.enter);
-          });
 }
 
 // ------------------------------------------------------------------
@@ -1508,17 +1671,7 @@ void Compiler::output_item(const ASTNode* item) {
     emit(size == 8 ? Op::OUT_C8 : Op::OUT_C16);
 
   break; default:
-    if (value.hollerith) {
-      // gfortran pads a Hollerith constant to whole words, with 1 to 4
-      // blanks
-      s::string text = constant_text(value.value);
-      text.resize((text.size() / 4 + 1) * 4, ' ');
-      Constant padded;
-      padded.text = add_text(text);
-      padded.length = static_cast<s::uint32_t>(text.size());
-      drop(value);
-      emit_constant(padded, value.type);
-    }
+    if (value.hollerith) pad_hollerith(value);
     emit(Op::OUT_S);
   }
   free_temps();

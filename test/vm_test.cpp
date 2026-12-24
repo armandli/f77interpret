@@ -50,9 +50,10 @@ TEST_P(Programs, OutputIsGfortrans) {
 INSTANTIATE_TEST_SUITE_P(
     VM,
     Programs,
-    testing::Values("arrays", "branches", "conversions", "do_loops",
+    testing::Values("array_arguments", "arrays", "branches", "calls",
+                    "character_arguments", "conversions", "do_loops",
                     "hollerith", "integer_constants", "items", "operators",
-                    "reals", "shared_terminals"),
+                    "reals", "shared_terminals", "statement_functions"),
     [](const testing::TestParamInfo<const char*>& info) {
       return std::string(info.param);
     });

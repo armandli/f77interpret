@@ -164,7 +164,7 @@ classDiagram
         }
         class UOP {
             <<enumeration>>
-            NEG POS NOT UNKNOWN
+            NEG POS NOT PAREN UNKNOWN
         }
         class ASTNode {
             <<abstract>>
@@ -1171,6 +1171,9 @@ classDiagram
         typed arithmetic, conversions and comparisons
         AND OR JUMP_x SIGN_JUMP_x DO_x NEXT_x
         UNIT OUT_x HALT STOP_x PAUSE_x
+        LOADA_x STOREA_x REFA_S REFAX_S REF_TEXT FIT_S
+        ARG_x RESULT_x CALL CALL_REF RETURN CALL_FUNC RETURN_FUNC
+        LENGTH SET_LENGTH SET_TEXT ALLOCATE SHAPE BIND
     }
     class OpInfo {
         +string_view name
@@ -1182,7 +1185,25 @@ classDiagram
     class ArrayDim {
         +int64_t lower
         +int64_t upper
+        +uint64_t extent
         +uint64_t stride
+    }
+    class Ref {
+        +Slot address
+        +uint32_t extent
+        +uint32_t length
+    }
+    class UnitDesc {
+        +string name
+        +FunType result
+        +uint32_t entry
+        +uint32_t refs
+        +uint32_t params
+        +uint32_t cell
+    }
+    class FunctionDesc {
+        +string name
+        +uint32_t entry
     }
     class LineRun {
         +uint32_t start
@@ -1194,6 +1215,10 @@ classDiagram
         +uint64_t count
         +FunType type
         +uint32_t base
+        +uint32_t ref
+        +uint32_t adjustable
+        +bool automatic
+        +bool assumed
     }
     class Variable {
         +string name
@@ -1214,6 +1239,9 @@ classDiagram
         +vector~ArrayDesc~ arrays
         +vector~Variable~ variables
         +vector~string~ names
+        +vector~UnitDesc~ units
+        +vector~FunctionDesc~ functions
+        +vector~string~ refs
         +vector~LabelTarget~ labels
         +vector~IntList~ label_lists
         +vector~LineRun~ lines
@@ -1255,11 +1283,39 @@ classDiagram
         -vector~Operand~ mOperands
         -vector~StmtTask~ mWork
         -vector~Loop~ mLoops
-        -umap~int, Terminal~ mTerminals
-        -KeyMap~Cell~ mCells
+        #compile_unit(index size_t) void
+        #compile_entry(body uint32_t) uint32_t
+        #compile_functions() void
+        #visit_call(node Call) void
+        #argument(node ASTNode*) void
+        -UnitState mUnit
+        -KeyMap~Source~ mProcedures
+        -vector~Source~ mSources
         -Chunk mChunk
         -const SourceMap* mMap
-        -uint32_t mReturnCell
+    }
+    class UnitState {
+        +const SymbolTable* symbols
+        +Source source
+        +KeyMap~Cell~ cells
+        +KeyMap~uint32_t~ refs
+        +KeyMap~StmtFunction~ functions
+        +vector~EntryStep~ steps
+        +vector~uint32_t~ arg_cells
+        +umap~int, Terminal~ terminals
+        +umap~int, LabelDef~ labels
+        +uint32_t return_cell
+    }
+    class EntryStep {
+        +string_view name
+        +const ASTNode* length
+        +FunType type
+        +size_t after
+        +uint32_t index
+        +int line
+        +EN kind
+        +bool open
+        +bool done
     }
     class Loop {
         +const vector~ASTNode*~* body
@@ -1268,6 +1324,7 @@ classDiagram
         +vector~size_t~ landings
         +uint32_t start
         +uint32_t cells
+        +uint32_t shadow
         +int terminal
         +int block
         +bool lands
@@ -1276,8 +1333,10 @@ classDiagram
         +ListOutput(out ostream, each_record bool)
         +begin() void
         +end() void
+        +is_open() bool
         +abandon() void
         +flush() void
+        +flush_records() void
         +integer(value int64_t, size size_t) void
         +logical(value bool) void
         +real(value Real) void
@@ -1292,13 +1351,41 @@ classDiagram
         +VM(chunk Chunk, in istream, out ostream, err ostream, map SourceMap*, options VMOptions)
         +run() int
         #execute~TRACE~() int
+        #set_up() void
+        #call(unit Unit, args Slot*, count size_t, ip uint32_t*) const uint32_t*
+        #bind(ip uint32_t*, index uint32_t, bounds Slot*) void
         #fail(ip uint32_t*, message string) void
         -Chunk mChunk
         -ListOutput mOutput
         -bytes mStorage
         -vector~Slot~ mStack
+        -vector~Unit~ mUnits
+        -vector~Ref~ mRefs
+        -vector~Array~ mArrays
+        -vector~ArrayDim~ mDims
+        -vector~Buffer~ mBuffers
+        -Unit* mUnit
         -TempText mTemps
         -bool mTrace
+    }
+    class Unit {
+        +const uint32_t* entry
+        +const uint32_t* return_ip
+        +Unit* caller
+        +Ref* refs
+        +Slot result
+        +Mark temps
+        +uint32_t params
+        +bool active
+    }
+    class Array {
+        +Slot address
+        +uint64_t extent
+        +uint64_t count
+        +ArrayDim* dims
+        +uint32_t size
+        +uint32_t rank
+        +bool text
     }
     class Disassembler {
         +Disassembler(chunk Chunk)
@@ -1312,23 +1399,33 @@ classDiagram
     run_file_h --> Compiler : compile
     run_file_h --> Disassembler : --debug-bytecode
     run_file_h --> VM : run
-    Compiler --> TransUnit : reads the main program
+    Compiler --> TransUnit : reads the units the main program reaches
     Compiler --> SymbolTable : resolves names
     Compiler --> const_fold_h : folds constants
     Compiler --> parser_util_h : uses
     Compiler --> SourceMap : names included files
     Compiler --> Loop : open loops
+    Compiler --> UnitState : the unit being compiled
+    UnitState --> EntryStep : steps
     Compiler --> Chunk : produces
     Compiler ..> compile_error : throws
     Chunk --> Op : code
     Chunk --> ArrayDesc : arrays
     ArrayDesc --> ArrayDim : dims
+    Chunk --> UnitDesc : units
+    Chunk --> FunctionDesc : functions
     Chunk --> LineRun : lines
     Chunk --> Variable : variables
     Chunk --> LabelTarget : labels
     Op --> OpInfo : described by
     VM --> Chunk : executes
     VM --> SourceMap : names included files
+    VM --> Unit : mUnits
+    VM --> Array : mArrays
+    VM --> Ref : mRefs
+    Unit --> Ref : dummy arguments
+    Unit --> Unit : caller
+    Array --> ArrayDim : dims
     VM --> ListOutput : list-directed output
     VM --> arith_h : arithmetic
     VM --> Disassembler : --debug-trace

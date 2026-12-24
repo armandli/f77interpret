@@ -5,10 +5,12 @@ add_library(f77interpret_lib STATIC
     interp/arith.cpp
     interp/chunk.cpp
     interp/compiler.cpp
+    interp/compiler_call.cpp
     interp/const_fold.cpp
     interp/disassembler.cpp
     interp/list_output.cpp
     interp/vm.cpp
+    interp/vm_call.cpp
     lexer/lexer.cpp
     lexer/source_file.cpp
     lexer/interactive_source_file.cpp

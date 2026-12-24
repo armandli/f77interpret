@@ -43,7 +43,7 @@ inline std::string sexpr(const ASTNode* node) {
   if (auto* n = dynamic_cast<const Var*>(node)) return std::string(n->name);
   if (auto* n = dynamic_cast<const UnaryOp*>(node)) {
     const char* op = n->op == UOP::NEG ? "neg" : n->op == UOP::POS ? "pos"
-                                                                   : "not";
+                     : n->op == UOP::PAREN ? "paren" : "not";
     return std::string("(") + op + " " + sexpr(n->expr) + ")";
   }
   if (auto* n = dynamic_cast<const BinaryOp*>(node)) {

@@ -3,12 +3,12 @@
 ```mermaid
 kanban
     open[Open]
-        interp-procedures["interp-procedures: Procedure calls, intrinsics, COMMON, SAVE and DATA"]
         interp-formatted-io["interp-formatted-io: FORMAT execution and file I/O"]
         interp-storage-association["interp-storage-association: EQUIVALENCE, ENTRY, alternate returns, BLOCK DATA"]
         interp-list-read["interp-list-read: List-directed READ"]
         interp-repl["interp-repl: Execute REPL blocks"]
     inprogress[In Progress]
+        interp-procedures["interp-procedures: Procedure calls, intrinsics, COMMON, SAVE and DATA"]
     complete[Complete]
         interp-core["interp-core: Core interpreter: values, control flow, list-directed output"]
         ast-deep-nesting-2["ast-deep-nesting-2: Raise expression nesting limit to 512"]

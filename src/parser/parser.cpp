@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include <exception.h>
@@ -1038,6 +1039,7 @@ void Parser::check_end_statement() const {
 // dummy, kept as "*") when alt_returns; the names must be distinct.
 s::vector<s::string_view> Parser::parse_dummy_args(bool alt_returns) {
   s::vector<s::string_view> params;
+  uset<s::string> seen;
   expect(TT::LPAREN, "'('");
   if (accept(TT::RPAREN)) return params;
   do {
@@ -1050,9 +1052,8 @@ s::vector<s::string_view> Parser::parse_dummy_args(bool alt_returns) {
     }
     const Token& t = peek();
     s::string_view name = expect_name("dummy argument name");
-    for (s::string_view seen : params)
-      if (same_name(seen, name))
-        error(t, "duplicate dummy argument '" + s::string(name) + "'");
+    if (not seen.insert(SymbolTable::key(name)).second)
+      error(t, "duplicate dummy argument '" + s::string(name) + "'");
     params.push_back(name);
   } while (accept(TT::COMMA));
   expect(TT::RPAREN, "')'");
@@ -2685,6 +2686,7 @@ s::vector<Expr> Parser::parse_arg_list(
 {
   s::vector<Expr> args;
   bool kind_seen = false;
+  bool stmt_func = resolve(name.value).stmt_func;
   expect(TT::LPAREN, "'('");
   if (accept(TT::RPAREN)) return args;
   do {
@@ -2702,6 +2704,10 @@ s::vector<Expr> Parser::parse_arg_list(
       arg = parse_literal();
     else
       arg = parse_expr();
+    // only parentheses around all of it leave a variable's node
+    if (type == TT::LPAREN and bare == BareArg::PROCEDURE and not stmt_func and
+        is_variable_node(arg.node.get()))
+      arg = make_unary(UOP::PAREN, s::move(arg), arg.type);
     args.push_back(s::move(arg));
   } while (accept(TT::COMMA));
   close_paren();

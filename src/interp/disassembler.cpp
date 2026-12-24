@@ -28,6 +28,12 @@ s::ostream& Disassembler::print(s::ostream& out) const {
   for (const LabelTarget& t : mChunk.labels)
     out << "   label " << t.label << " -> " << t.target << " @" << t.enter
         << ":" << t.exit << "\n";
+  // the main program, unit 0, needs no code on entry and starts at 0
+  for (s::size_t i = 1; i < mChunk.units.size(); ++i)
+    out << "    unit " << mChunk.units[i].name << " -> "
+        << mChunk.units[i].entry << "\n";
+  for (const FunctionDesc& f : mChunk.functions)
+    out << "function " << f.name << " -> " << f.entry << "\n";
   for (s::size_t offset = 0; offset < mChunk.code.size();)
     offset = print_instruction(out, offset);
   return out;
@@ -90,10 +96,36 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
     out << " " << args[0] << " " << args[1] << " ; "
         << storage_name(args[0]);
 
+  break; case Op::LOADA_I1: case Op::LOADA_I2: case Op::LOADA_I4:
+  case Op::LOADA_R4: case Op::LOADA_8: case Op::LOADA_16: case Op::STOREA_1:
+  case Op::STOREA_2: case Op::STOREA_4: case Op::STOREA_8:
+  case Op::STOREA_16: case Op::REFA_S: case Op::REFAX_S: case Op::ARG_REF:
+  case Op::LENGTH: case Op::SET_LENGTH: case Op::SET_TEXT: case Op::ALLOCATE:
+    out << " " << args[0] << " ; " << mChunk.refs[args[0]];
+
+  break; case Op::ARG_CELL:
+    out << " " << args[0] << " " << args[1] << " " << args[2] << " ; "
+        << storage_name(args[0]);
+
+  break; case Op::CALL:
+    out << " " << args[0] << " " << args[1] << " ; "
+        << mChunk.units[args[0]].name;
+
+  break; case Op::CALL_REF:
+    out << " " << args[0] << " " << args[1] << " ; "
+        << mChunk.refs[args[0]];
+
+  break; case Op::ARG_UNIT:
+    out << " " << args[0] << " ; " << mChunk.units[args[0]].name;
+
+  break; case Op::CALL_FUNC: case Op::RETURN_FUNC:
+    out << " " << args[0] << " ; " << mChunk.functions[args[0]].name;
+
   break; case Op::ELEM1: case Op::ELEM2: case Op::ELEM: case Op::OUT_ARRAY:
+  case Op::ARG_ELEM: case Op::SHAPE: case Op::BIND:
     out << " " << args[0] << " ; " << mChunk.arrays[args[0]].name;
 
-  break; case Op::SUBSTR:
+  break; case Op::SUBSTR: case Op::ARG_SUBSTR:
     out << " " << ((args[0] & SUBSTR_FIRST) != 0 ? "first" : "") << ":"
         << ((args[0] & SUBSTR_LAST) != 0 ? "last" : "") << " ; "
         << mChunk.names[args[1]];

@@ -22,8 +22,10 @@ enum class BOP : s::uint8_t {
   ADD, SUB, MUL, DIV, POW, EQ, NE, GT, GE, LT, LE, AND, OR, NOT, EQV, NEQV, CAT, UNKNOWN
 };
 
+// PAREN: the parentheses of an actual argument (X), a value and not the
+// variable X; elsewhere parentheses leave no node
 enum class UOP : s::uint8_t {
-  NEG, POS, NOT, UNKNOWN
+  NEG, POS, NOT, PAREN, UNKNOWN
 };
 
 static constexpr int kInvalidLabel = -1;

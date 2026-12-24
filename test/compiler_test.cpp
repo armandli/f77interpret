@@ -149,12 +149,8 @@ TEST(Compiler, LineTable) {
 
 TEST(Compiler, UnsupportedFeaturesAreErrorsBeforeAnythingRuns) {
   for (const Unsupported& c : std::initializer_list<Unsupported>{
-           {{"PRINT *, 1", "CALL FOO", "END"},
-            "line 2: the CALL statement is not supported yet"},
            {{"PRINT *, 1", "X = SQRT(2.0)", "END"},
             "line 2: a reference to the function 'SQRT' is not supported yet"},
-           {{"F(X) = X + 1", "Y = F(1.0)", "END"},
-            "line 2: a reference to the function 'F' is not supported yet"},
            {{"DATA I/3/", "END"},
             "line 1: initialization by DATA or in a type statement is not "
             "supported yet"},

@@ -47,6 +47,14 @@ inline FunType node_type(const ASTNode* node) {
   return FunType(TY::UNKNOWN);
 }
 
+// A variable, array element or substring: as an actual argument one that the
+// procedure may change.
+inline bool is_variable_node(const ASTNode* node) {
+  if (auto* sub = dynamic_cast<const Substring*>(node)) node = sub->target;
+  return dynamic_cast<const Var*>(node) != nullptr or
+         dynamic_cast<const Indexing*>(node) != nullptr;
+}
+
 // nH... rather than a quoted constant
 inline bool is_hollerith(const ASTNode* node) {
   auto* lit = dynamic_cast<const Lit*>(node);

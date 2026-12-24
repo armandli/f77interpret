@@ -30,7 +30,7 @@ target_compile_definitions(parser_test PRIVATE
     F77I_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
-add_executable(interp_test compiler_test.cpp vm_test.cpp
+add_executable(interp_test call_test.cpp compiler_test.cpp vm_test.cpp
     list_output_test.cpp)
 target_include_directories(interp_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(interp_test PRIVATE
@@ -108,7 +108,7 @@ add_test(NAME cli_run_unsupported
     COMMAND sh -c "$<TARGET_FILE:f77interpret> ${CMAKE_CURRENT_SOURCE_DIR}/include_host.f -I ${CMAKE_SOURCE_DIR}/resource 2>&1; echo exit=$?")
 set_tests_properties(cli_run_unsupported PROPERTIES
     PASS_REGULAR_EXPRESSION
-    "include_host\\.f: error: line 6: a reference to the function 'DOC' is not supported yet\nexit=1\n$")
+    "include_host\\.f: error: line 6: the procedure 'DOC' is not defined in the file\nexit=1\n$")
 add_test(NAME cli_debug_bytecode
     COMMAND f77interpret --debug-bytecode ${CMAKE_CURRENT_SOURCE_DIR}/run_stop.f)
 set_tests_properties(cli_debug_bytecode PROPERTIES

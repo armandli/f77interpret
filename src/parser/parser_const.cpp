@@ -516,7 +516,7 @@ s::optional<long long> Parser::const_int(
     if (not integer_or_unknown(u->rtype)) return s::nullopt;
     s::optional<long long> x = const_int(u->expr, at, env);
     if (not x or u->op == UOP::NOT) return s::nullopt;
-    if (u->op == UOP::POS) return x;
+    if (u->op != UOP::NEG) return x;
     // the literal of DATA I /-9223372036854775808_8/ holds 2**63 as INT64_MIN
     if (*x == INT64_MIN)
       return dynamic_cast<const Lit*>(u->expr) != nullptr ? x : s::nullopt;
