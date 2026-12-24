@@ -1215,6 +1215,7 @@ classDiagram
         +uint64_t count
         +FunType type
         +uint32_t base
+        +uint32_t extent
         +uint32_t ref
         +uint32_t adjustable
         +bool automatic
@@ -1225,6 +1226,15 @@ classDiagram
         +uint64_t size
         +FunType type
         +uint32_t offset
+    }
+    class InitialData {
+        +uint32_t offset
+        +uint32_t data
+        +uint32_t size
+        +uint32_t count
+        +uint32_t stride
+        +uint32_t element
+        +TY type
     }
     class LabelTarget {
         +int label
@@ -1238,6 +1248,8 @@ classDiagram
         +string text
         +vector~ArrayDesc~ arrays
         +vector~Variable~ variables
+        +vector~InitialData~ initials
+        +string data
         +vector~string~ names
         +vector~UnitDesc~ units
         +vector~FunctionDesc~ functions
@@ -1288,8 +1300,18 @@ classDiagram
         #compile_functions() void
         #visit_call(node Call) void
         #argument(node ASTNode*) void
+        #measure_areas() void
+        #common_member(name string) optional~Member~
+        #initialize_unit() void
+        #initialize_others() void
+        #add_values(written Written, offset uint64_t, count uint64_t) void
+        #store_areas() void
         -UnitState mUnit
+        -vector~Source~ mFile
         -KeyMap~Source~ mProcedures
+        -vector~Area~ mAreas
+        -DataList mData
+        -vector~Run~ mRuns
         -vector~Source~ mSources
         -Chunk mChunk
         -const SourceMap* mMap
@@ -1298,6 +1320,8 @@ classDiagram
         +const SymbolTable* symbols
         +Source source
         +KeyMap~Cell~ cells
+        +KeyMap~Member~ members
+        +umap~uint32_t, uint64_t~ area_sizes
         +KeyMap~uint32_t~ refs
         +KeyMap~StmtFunction~ functions
         +vector~EntryStep~ steps
@@ -1305,6 +1329,42 @@ classDiagram
         +umap~int, Terminal~ terminals
         +umap~int, LabelDef~ labels
         +uint32_t return_cell
+    }
+    class Area {
+        +string name
+        +uint64_t size
+        +uint32_t offset
+        +vector~Run~ runs
+        +vector~Edge~ edges
+    }
+    class Edge {
+        +uint32_t offset
+        +int change
+        +EG kind
+    }
+    class Member {
+        +uint32_t area
+        +uint32_t offset
+    }
+    class Run {
+        +string bytes
+        +uint32_t offset
+        +uint32_t count
+        +uint32_t stride
+        +uint32_t element
+        +uint32_t area
+        +TY type
+        +int line
+        +bool redundant
+        +same_data(other Run) bool
+    }
+    class DataList {
+        +vector~DataItem~ items
+        +vector~IndexOp~ ops
+        +vector~DataLoop~ loops
+        +const ASTNode* value
+        +uint64_t left
+        +string bytes
     }
     class EntryStep {
         +string_view name
@@ -1352,6 +1412,7 @@ classDiagram
         +run() int
         #execute~TRACE~() int
         #set_up() void
+        #initialize(initial InitialData) void
         #call(unit Unit, args Slot*, count size_t, ip uint32_t*) const uint32_t*
         #bind(ip uint32_t*, index uint32_t, bounds Slot*) void
         #fail(ip uint32_t*, message string) void
@@ -1407,6 +1468,11 @@ classDiagram
     Compiler --> Loop : open loops
     Compiler --> UnitState : the unit being compiled
     UnitState --> EntryStep : steps
+    UnitState --> Member : names in COMMON
+    Compiler --> Area : COMMON blocks
+    Area --> Run : initial data
+    Area --> Edge : where it may be blank
+    Compiler --> DataList : the DATA list being assigned
     Compiler --> Chunk : produces
     Compiler ..> compile_error : throws
     Chunk --> Op : code
@@ -1416,6 +1482,7 @@ classDiagram
     Chunk --> FunctionDesc : functions
     Chunk --> LineRun : lines
     Chunk --> Variable : variables
+    Chunk --> InitialData : initials
     Chunk --> LabelTarget : labels
     Op --> OpInfo : described by
     VM --> Chunk : executes

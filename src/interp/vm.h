@@ -118,6 +118,7 @@ protected:
   template <bool TRACE>
   int execute();
   void set_up();
+  void initialize(const InitialData& initial);
   void trace(const s::uint32_t* ip, const Slot* top) const;
   // ip is within the failing instruction, or just past it; the message ends
   // with the calls that lead there

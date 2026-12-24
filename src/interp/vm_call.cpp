@@ -52,6 +52,8 @@ void VM::set_up() {
   for (const Variable& v : mChunk.variables)
     if (v.type.type == TY::CHARACTER)
       s::memset(mStorage.get() + v.offset, ' ', v.size);
+  for (const InitialData& initial : mChunk.initials)
+    initialize(initial);
   auto storage = reinterpret_cast<s::uintptr_t>(mStorage.get());
   for (s::size_t i = 0; i < mUnits.size(); ++i)
     mUnits[i].result = storage + mChunk.units[i].cell;
@@ -61,13 +63,24 @@ void VM::set_up() {
   mDims.reserve(dims);
   for (s::size_t i = 0; i < mArrays.size(); ++i) {
     const ArrayDesc& desc = mChunk.arrays[i];
-    mArrays[i] = Array{storage + desc.base, desc.count * desc.type.size,
+    mArrays[i] = Array{storage + desc.base, desc.extent,
                        desc.count, mDims.data() + mDims.size(),
                        static_cast<s::uint32_t>(desc.type.size),
                        static_cast<s::uint32_t>(desc.dims.size()),
                        desc.type.type == TY::CHARACTER};
     mDims.insert(mDims.end(), desc.dims.begin(), desc.dims.end());
   }
+}
+
+void VM::initialize(const InitialData& initial) {
+  const char* data = mChunk.data.data() + initial.data;
+  unsigned char* to = mStorage.get() + initial.offset;
+  if (initial.size == 1 and initial.stride == 1) {
+    s::memset(to, *data, initial.count);
+    return;
+  }
+  for (s::uint32_t i = 0; i < initial.count; ++i)
+    s::memcpy(to + s::size_t{i} * initial.stride, data, initial.size);
 }
 
 // ------------------------------------------------------------------

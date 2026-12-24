@@ -11,10 +11,52 @@ namespace f77i {
 
 namespace {
 
+// of initial data, most values shown and most characters of one
+constexpr s::size_t MAX_VALUES = 8;
+constexpr s::size_t MAX_TEXT = 40;
+
 s::string real_text(double value, int digits) {
   s::ostringstream out;
   out << s::setprecision(digits) << value;
   return out.str();
+}
+
+// the value of element bytes at p as DATA would have it
+s::string value_text(const InitialData& initial, const char* p) {
+  auto* bytes = reinterpret_cast<const unsigned char*>(p);
+  s::size_t size = initial.element;
+  switch (initial.type) {
+  case TY::REAL:
+    return real_text(load_as<float>(bytes), 9);
+
+  case TY::DOUBLE:
+    return real_text(load_as<double>(bytes), 17);
+
+  case TY::COMPLEX: {
+    Complex<double> z{};
+    if (size == 8) {
+      auto single = load_as<Complex<float>>(bytes);
+      z = {single.re, single.im};
+    } else {
+      z = load_as<Complex<double>>(bytes);
+    }
+    int digits = size == 8 ? 9 : 17;
+    return "(" + real_text(z.re, digits) + "," + real_text(z.im, digits) +
+           ")";
+  }
+
+  case TY::LOGICAL:
+    return load_int(bytes, size) != 0 ? ".TRUE." : ".FALSE.";
+
+  case TY::CHARACTER:
+    if (size > MAX_TEXT)
+      return "'" + s::string(p, MAX_TEXT) + "'... (" + s::to_string(size) +
+             " characters)";
+    return "'" + s::string(p, size) + "'";
+
+  default:
+    return s::to_string(load_int(bytes, size));
+  }
 }
 
 } // namespace
@@ -25,6 +67,8 @@ s::ostream& Disassembler::print(s::ostream& out) const {
   for (const Variable& v : mChunk.variables)
     out << s::setw(8) << v.offset << "  " << v.name << " (" << v.size
         << " bytes)\n";
+  for (const InitialData& initial : mChunk.initials)
+    print_initial(out, initial);
   for (const LabelTarget& t : mChunk.labels)
     out << "   label " << t.label << " -> " << t.target << " @" << t.enter
         << ":" << t.exit << "\n";
@@ -37,6 +81,24 @@ s::ostream& Disassembler::print(s::ostream& out) const {
   for (s::size_t offset = 0; offset < mChunk.code.size();)
     offset = print_instruction(out, offset);
   return out;
+}
+
+// "    data      16  5*1.5 step 8 ; A+4", or "1, 2, 3, ... (100 values)"
+void Disassembler::print_initial(
+    s::ostream& out,
+    const InitialData& initial) const
+{
+  out << "    data " << s::setw(8) << initial.offset << "  ";
+  if (initial.count > 1) out << initial.count << "*";
+  s::size_t values = initial.size / initial.element;
+  for (s::size_t i = 0; i < s::min(values, MAX_VALUES); ++i)
+    out << (i > 0 ? ", " : "")
+        << value_text(initial, mChunk.data.data() + initial.data +
+                                   i * initial.element);
+  if (values > MAX_VALUES) out << ", ... (" << values << " values)";
+  if (initial.count > 1 and initial.stride != initial.size)
+    out << " step " << initial.stride;
+  out << " ; " << storage_name(initial.offset) << "\n";
 }
 
 s::size_t Disassembler::print_instruction(

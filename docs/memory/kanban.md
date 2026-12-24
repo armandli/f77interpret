@@ -4,7 +4,7 @@
 kanban
     open[Open]
         interp-formatted-io["interp-formatted-io: FORMAT execution and file I/O"]
-        interp-storage-association["interp-storage-association: EQUIVALENCE, ENTRY, alternate returns, BLOCK DATA"]
+        interp-storage-association["interp-storage-association: EQUIVALENCE, ENTRY and alternate returns"]
         interp-list-read["interp-list-read: List-directed READ"]
         interp-repl["interp-repl: Execute REPL blocks"]
     inprogress[In Progress]

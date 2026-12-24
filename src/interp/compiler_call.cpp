@@ -18,24 +18,45 @@ namespace f77i {
 
 void Compiler::collect_units(const TransUnit& file) {
   for (const ASTNode* unit : file.units) {
-    s::string_view name;
-    Source source{unit, nullptr, nullptr, nullptr, nullptr};
+    Source source{unit, nullptr, nullptr, nullptr, nullptr, {}, false};
     if (auto* sub = dynamic_cast<const Sub*>(unit)) {
-      name = sub->name;
+      source.name = sub->name;
       source.body = &sub->body;
       source.symbols = &sub->symbols;
       source.parameters = &sub->parameters;
     } else if (auto* f = dynamic_cast<const Function*>(unit)) {
-      name = f->name;
+      source.name = f->name;
       source.body = &f->body;
       source.symbols = &f->symbols;
       source.parameters = &f->parameters;
       source.function = f;
+    } else if (auto* data = dynamic_cast<const BlockData*>(unit)) {
+      source.name = data->name;
+      source.body = &data->body;
+      source.symbols = &data->symbols;
     } else {
-      continue;
+      auto* prog = static_cast<const Prog*>(unit);
+      source.body = &prog->body;
+      source.symbols = &prog->symbols;
     }
-    mProcedures.try_emplace(SymbolTable::key(name), source, s::nullopt);
+    source.commons = s::any_of(
+        source.body->stmts.begin(), source.body->stmts.end(),
+        [](const ASTNode* node) {
+          return dynamic_cast<const Common*>(node) != nullptr;
+        });
+    mFile.push_back(source);
+    if (source.parameters != nullptr)
+      mProcedures.try_emplace(SymbolTable::key(source.name), source,
+                              s::nullopt);
   }
+}
+
+// Begins with a unit: declarations and COMMON are looked at when needed.
+void Compiler::open_unit(const Source& source) {
+  mUnit = UnitState{};
+  mUnit.source = source;
+  mUnit.symbols = source.symbols;
+  mLine = source.node->line;
 }
 
 s::uint32_t Compiler::add_unit(const Source& source) {
@@ -51,8 +72,7 @@ s::uint32_t Compiler::add_unit(const Source& source) {
       add_ref(unit.name);
     } else {
       s::string prefix = s::exchange(mUnitPrefix, unit.name + ".");
-      unit.cell = allocate(unit.name, unit.result, unit.result.size,
-                           s::min<s::size_t>(unit.result.size, 8));
+      unit.cell = allocate(unit.name, unit.result, unit.result.size);
       mUnitPrefix = s::move(prefix);
     }
   }
@@ -85,11 +105,9 @@ s::uint32_t Compiler::unit_index(s::string_view name) {
 }
 
 void Compiler::compile_unit(s::size_t index) {
-  mUnit = UnitState{};
+  open_unit(mSources[index]);
   mUnit.index = index;
-  mUnit.source = mSources[index];
-  mUnit.symbols = mUnit.source.symbols;
-  mLine = mUnit.source.node->line;
+  mUnit.runs = true;
   const UnitDesc unit = mChunk.units[index];
   if (index > 0) mUnitPrefix = unit.name + ".";
   s::uint32_t ref = unit.refs;
@@ -111,6 +129,7 @@ void Compiler::compile_unit(s::size_t index) {
   // the slots of a unit are above those of the units that wait for it
   mChunk.stack_size += mMaxDepth;
   assert(mDepth == 0 and mOperands.empty() and mLoops.empty());
+  initialize_unit();
 }
 
 // ------------------------------------------------------------------
@@ -376,13 +395,13 @@ void Compiler::visit_function(const Call& node, StmtFunction& function) {
     for (s::string_view name : definition.parameters) {
       FunType type = mUnit.symbols->type_of(name);
       check_type(type);
-      Cell cell{type, 0, SCALAR, NO_REF};
+      Cell cell{type, 0, static_cast<s::uint32_t>(type.size), SCALAR,
+                NO_REF};
       if (type.type == TY::CHARACTER)
         cell.ref = add_ref(name);
       else
         cell.offset = allocate(SymbolTable::key(definition.name) + "." +
-                               SymbolTable::key(name), type, type.size,
-                               s::min<s::size_t>(type.size, 8));
+                               SymbolTable::key(name), type, type.size);
       function.params.push_back(cell);
     }
     function.index = static_cast<s::uint32_t>(mChunk.functions.size());
@@ -521,7 +540,17 @@ void Compiler::argument(const ASTNode* node) {
     unsupported("an alternate return argument");
   if (auto* n = dynamic_cast<const UnaryOp*>(node);
       n != nullptr and n->op == UOP::PAREN and is_array(n->expr)) {
-    variable_argument(static_cast<const Var&>(*n->expr));
+    auto& var = static_cast<const Var&>(*n->expr);
+    if (mUnit.refs.contains(SymbolTable::key(var.name))) {
+      variable_argument(var);
+    } else {
+      Cell copied = cell(var.name, var.rtype);
+      // not what follows the array in COMMON
+      if (copied.ref == NO_REF)
+        copied.extent = static_cast<s::uint32_t>(
+            mChunk.arrays[copied.array].count * copied.type.size);
+      cell_argument(copied);
+    }
     mTemps = true;
     return emit(Op::ARG_COPY);
   }
@@ -561,13 +590,10 @@ void Compiler::variable_argument(const Var& node) {
 
 void Compiler::cell_argument(const Cell& cell) {
   if (cell.ref != NO_REF) return emit(Op::ARG_REF, {cell.ref});
-  auto length = static_cast<s::uint32_t>(cell.type.size);
-  s::uint32_t bytes = length;
-  if (cell.array != SCALAR)
-    bytes = static_cast<s::uint32_t>(mChunk.arrays[cell.array].count *
-                                     cell.type.size);
-  emit(Op::ARG_CELL, {cell.offset, bytes,
-                      cell.type.type == TY::CHARACTER ? length : bytes});
+  emit(Op::ARG_CELL, {cell.offset, cell.extent,
+                      cell.type.type == TY::CHARACTER
+                          ? static_cast<s::uint32_t>(cell.type.size)
+                          : cell.extent});
 }
 
 // The element and those after it.
@@ -577,7 +603,7 @@ void Compiler::element_argument(const Indexing& node) {
   if (place.kind == PK::COMPUTED) return emit(Op::ARG_ELEM, {index});
   const ArrayDesc& array = mChunk.arrays[index];
   auto bytes = static_cast<s::uint32_t>(
-      array.base + array.count * array.type.size - place.offset);
+      array.base + array.extent - place.offset);
   emit(Op::ARG_CELL,
        {place.offset, bytes, array.type.type == TY::CHARACTER
                                  ? static_cast<s::uint32_t>(array.type.size)
@@ -602,7 +628,7 @@ void Compiler::value_argument() {
   }
   if (mUnit.args == mUnit.arg_cells.size())
     mUnit.arg_cells.push_back(
-        allocate("argument", FunType(TY::COMPLEX, 16), 16, 8));
+        allocate("argument", FunType(TY::COMPLEX, 16), 16));
   s::uint32_t offset = mUnit.arg_cells[mUnit.args++];
   auto size = static_cast<s::uint32_t>(value.type.size);
   emit_store(Place{value.type, PK::FIXED, offset, NO_REF});

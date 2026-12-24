@@ -6,6 +6,7 @@ add_library(f77interpret_lib STATIC
     interp/chunk.cpp
     interp/compiler.cpp
     interp/compiler_call.cpp
+    interp/compiler_data.cpp
     interp/const_fold.cpp
     interp/disassembler.cpp
     interp/list_output.cpp

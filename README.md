@@ -46,12 +46,12 @@ Outputs: `build/bin/f77interpret`, `build/bin/f77interpret_test`, `build/compile
 
 Programs run with all F77 types, arrays, control flow, `STOP`, `PAUSE`,
 subroutines, functions and statement functions of the same file (arguments by
-reference, adjustable and assumed-size arrays, procedures as arguments) and
-list-directed output (`PRINT *`, `WRITE(*,*)`), printed as gfortran prints it.
+reference, adjustable and assumed-size arrays, procedures as arguments),
+`COMMON`, `SAVE`, `DATA`, `BLOCK DATA` and list-directed output (`PRINT *`,
+`WRITE(*,*)`), printed as gfortran prints it.
 Not implemented yet, and reported with their line before anything runs:
-intrinsics, `DATA`, `COMMON`, `EQUIVALENCE`, `ENTRY`, alternate returns,
-`READ`, formatted output and other files. The REPL parses but
-does not run its input.
+intrinsics, `EQUIVALENCE`, `ENTRY`, alternate returns, `READ`,
+formatted output and other files. The REPL parses but does not run its input.
 
 The exit status is the `STOP` code (0 without one), 1 for syntax errors and
 unsupported features, and 70 for run-time errors, which name the line and,
@@ -133,7 +133,7 @@ graph TD
   session. Errors are `syntax_error("line N: ...")`.
 - `ASTPrinter` prints the tree (`--debug-parser`).
 - `Compiler::compile()` turns the main program and the procedures it reaches
-  into a `Chunk` of bytecode;
+  into a `Chunk` of bytecode and initial data;
   what is not supported throws `compile_error`. `Disassembler` prints it.
 - `VM::run()` executes a chunk on given streams and returns the exit status;
   errors are `execution_error("line N: ...")`.

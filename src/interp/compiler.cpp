@@ -99,10 +99,6 @@ s::string_view statement_name(const ASTNode* node) {
     return "the BACKSPACE statement";
   if (dynamic_cast<const Endfile*>(node) != nullptr)
     return "the ENDFILE statement";
-  if (dynamic_cast<const Data*>(node) != nullptr)
-    return "initialization by DATA or in a type statement";
-  if (dynamic_cast<const Common*>(node) != nullptr)
-    return "the COMMON statement";
   if (dynamic_cast<const Equivalence*>(node) != nullptr)
     return "the EQUIVALENCE statement";
   if (dynamic_cast<const Entry*>(node) != nullptr)
@@ -153,15 +149,19 @@ const Goto* conditional_goto(const If& node) {
 } // namespace
 
 Chunk Compiler::compile(const TransUnit& file) {
-  const Prog* main = nullptr;
-  for (const ASTNode* unit : file.units)
-    if (auto* prog = dynamic_cast<const Prog*>(unit)) main = prog;
-  if (main == nullptr) throw compile_error("the file has no main program");
   collect_units(file);
-  add_unit(Source{main, &main->body, &main->symbols, nullptr, nullptr});
+  measure_areas();
+  auto main = s::find_if(mFile.begin(), mFile.end(), [](const Source& unit) {
+    return dynamic_cast<const Prog*>(unit.node) != nullptr;
+  });
+  if (main == mFile.end())
+    throw compile_error("the file has no main program");
+  add_unit(*main);
   // compiling a unit adds those it refers to
   for (s::size_t i = 0; i < mSources.size(); ++i)
     compile_unit(i);
+  initialize_others();
+  store_areas();
   s::sort(mChunk.labels.begin(), mChunk.labels.end(),
           [](const LabelTarget& a, const LabelTarget& b) {
             return s::pair(a.label, a.enter) < s::pair(b.label, b.enter);
@@ -366,9 +366,9 @@ void Compiler::check_type(FunType type) const {
 s::uint32_t Compiler::allocate(
     s::string_view name,
     FunType type,
-    s::uint64_t size,
-    s::uint64_t align)
+    s::uint64_t size)
 {
+  s::uint64_t align = alignment(type);
   s::uint64_t offset = (mChunk.storage_size + align - 1) / align * align;
   if (offset > MAX_STORAGE or size > MAX_STORAGE - offset)
     error("the storage of " + quoted(name) + " exceeds the limit of " +
@@ -395,7 +395,7 @@ const Compiler::Cell& Compiler::cell(s::string_view name, FunType type) {
 Compiler::Cell Compiler::new_cell(s::string_view name, FunType type) {
   auto sym = mUnit.symbols->find(name);
   bool array = sym and sym->get().is_array();
-  Cell cell{type, 0, SCALAR, NO_REF};
+  Cell cell{type, 0, static_cast<s::uint32_t>(type.size), SCALAR, NO_REF};
   auto ref = mUnit.refs.find(name);
   bool automatic = ref == mUnit.refs.end() and
                    (type.varlen or
@@ -416,30 +416,43 @@ Compiler::Cell Compiler::new_cell(s::string_view name, FunType type) {
     cell.offset = mChunk.units[mUnit.index].cell;
     return cell;
   }
-  if (array) {
-    cell.array = add_array(name, type, *sym->get().dims, cell.ref);
-    cell.offset = mChunk.arrays[cell.array].base;
-    mChunk.arrays[cell.array].automatic = automatic;
-    if (cell.ref != NO_REF) add_step(EN::ARRAY, name, type, cell.array);
-  } else if (automatic) {
-    add_step(EN::TEXT, name, type, cell.ref);
-  } else if (cell.ref == NO_REF) {
-    s::uint64_t align = type.type == TY::CHARACTER ? 1
-                                                   : s::min<s::size_t>(
-                                                         type.size, 8);
-    cell.offset = allocate(name, type, type.size, align);
+  if (cell.ref != NO_REF) {
+    if (array) {
+      ArrayDesc desc = ref_array(name, type, *sym->get().dims, cell.ref);
+      desc.automatic = automatic;
+      cell.array = add_array(s::move(desc));
+      add_step(EN::ARRAY, name, type, cell.array);
+    } else if (automatic) {
+      add_step(EN::TEXT, name, type, cell.ref);
+    }
+    return cell;
+  }
+  s::optional<ArrayDesc> desc;
+  if (array) desc = array_shape(name, type, *sym->get().dims);
+  if (s::optional<Member> member = common_member(name)) {
+    cell.offset = area_offset(member->area) + member->offset;
+    cell.extent = static_cast<s::uint32_t>(
+        mUnit.area_sizes.at(member->area) - member->offset);
+  } else {
+    if (desc) cell.extent = desc->extent;
+    cell.offset = allocate(name, type, cell.extent);
+  }
+  if (desc) {
+    desc->base = cell.offset;
+    desc->extent = cell.extent;
+    cell.array = add_array(s::move(*desc));
   }
   return cell;
 }
 
-s::uint32_t Compiler::add_array(
+// An array with constant bounds, not placed yet.
+ArrayDesc Compiler::array_shape(
     s::string_view name,
     FunType type,
-    const s::vector<ASTNode*>& dims,
-    s::uint32_t ref)
+    const s::vector<ASTNode*>& dims)
 {
-  ArrayDesc desc{SymbolTable::key(name), {}, 1, type, 0, ref, 0, false, false};
-  if (ref != NO_REF) return add_ref_array(s::move(desc), dims);
+  ArrayDesc desc{SymbolTable::key(name), {}, 1, type, 0, 0, NO_REF, 0, false,
+                 false};
   for (const ASTNode* node : dims) {
     auto* bound = static_cast<const Bound*>(node);
     Int128 lower = bound->lower == nullptr ? 1
@@ -468,21 +481,20 @@ s::uint32_t Compiler::add_array(
               static_cast<s::uint64_t>(dim.lower) + 1;
     desc.count *= static_cast<s::uint64_t>(extent);
   }
-  s::uint64_t align = type.type == TY::CHARACTER ? 1
-                                                 : s::min<s::size_t>(
-                                                       type.size, 8);
-  desc.base = allocate(desc.name, type, stride, align);
-  mChunk.arrays.push_back(s::move(desc));
-  return static_cast<s::uint32_t>(mChunk.arrays.size() - 1);
+  desc.extent = static_cast<s::uint32_t>(stride);
+  return desc;
 }
 
 // An array a ref stands for: its extents and strides are computed on entry to
 // the unit, bounds that are not constant too.
-s::uint32_t Compiler::add_ref_array(
-    ArrayDesc desc,
-    const s::vector<ASTNode*>& dims)
+ArrayDesc Compiler::ref_array(
+    s::string_view name,
+    FunType type,
+    const s::vector<ASTNode*>& dims,
+    s::uint32_t ref)
 {
-  desc.count = 0;
+  ArrayDesc desc{SymbolTable::key(name), {}, 0, type, 0, 0, ref, 0, false,
+                 false};
   for (const ASTNode* node : dims) {
     auto* bound = static_cast<const Bound*>(node);
     ArrayDim dim{1, INT64_MAX, 0, 0};
@@ -506,8 +518,7 @@ s::uint32_t Compiler::add_ref_array(
   if (last.lower == 1 and last.upper == 1 and
       mUnit.refs.contains(desc.name))
     desc.assumed = true;
-  mChunk.arrays.push_back(s::move(desc));
-  return static_cast<s::uint32_t>(mChunk.arrays.size() - 1);
+  return desc;
 }
 
 // Whether a bound has the same value on every entry to the unit: it names no
@@ -700,12 +711,14 @@ void Compiler::visit_concat(const BinaryOp& node) {
   mTasks[slot].count = mTasks.size() - slot - 1;
 }
 
-void Compiler::visit_literal(const Lit& node) {
+// The value of a constant; the characters of a text are added to
+// Chunk::text.
+Compiler::Operand Compiler::literal(const Lit& node) {
   check_type(node.type);
+  FunType type = node.type;
   Constant value;
-  switch (node.type.type) {
+  switch (type.type) {
   case TY::INTEGER: {
-    if (is_boz(&node)) unsupported("a BOZ constant");
     s::optional<Int128> integer = integer_constant(node.value);
     if (not integer)
       error("the constant " + s::string(node.value) + " is too large");
@@ -725,12 +738,11 @@ void Compiler::visit_literal(const Lit& node) {
     s::string text = literal_text(node.value);
     value.text = add_text(text);
     value.length = static_cast<s::uint32_t>(text.size());
-    push_constant(value, FunType(TY::CHARACTER, text.size()));
-    mOperands.back().hollerith = is_hollerith(&node);
-    return;
+    type = FunType(TY::CHARACTER, text.size());
   }
   }
-  push_constant(value, node.type);
+  return Operand{value, type, mChunk.code.size(), mDepth, OK::CONSTANT,
+                 is_hollerith(&node)};
 }
 
 // (re,im) with parts of part bytes. gfortran rounds each part to its own
@@ -774,18 +786,23 @@ double Compiler::complex_part(s::string_view text, s::size_t size) {
 void Compiler::visit_variable(const Var& node) {
   auto sym = mUnit.symbols->find(node.name);
   if (sym and sym->get().is_param() and not is_function_dummy(node.name)) {
-    auto it = SymbolTable::is_key(node.name)
-        ? mUnit.params.find(node.name)
-        : mUnit.params.find(SymbolTable::key(node.name));
-    if (it == mUnit.params.end() or not it->second)
-      unsupported("the value of the PARAMETER " + quoted(node.name));
-    push_constant(it->second->value, it->second->type);
-    return;
+    const ParamValue& param = param_value(node.name);
+    return push_constant(param.value, param.type);
   }
   if (sym and sym->get().is_array())
     unsupported("the array " + quoted(node.name) +
                 " without subscripts in an expression");
   push_loaded(place(cell(node.name, node.rtype)), mChunk.code.size(), mDepth);
+}
+
+const Compiler::ParamValue& Compiler::param_value(
+    s::string_view name) const
+{
+  auto it = SymbolTable::is_key(name)
+      ? mUnit.params.find(name) : mUnit.params.find(SymbolTable::key(name));
+  if (it == mUnit.params.end() or not it->second)
+    unsupported("the value of the PARAMETER " + quoted(name));
+  return *it->second;
 }
 
 void Compiler::visit_substring(const Substring& node) {
@@ -838,7 +855,7 @@ void Compiler::pad_hollerith(const Operand& operand) {
 }
 
 // A Hollerith constant's characters as the bytes of a value of type to,
-// blank padded; 0 and 1 for LOGICAL by whether any byte is not 0.
+// blank padded; for LOGICAL the lowest bit, as gfortran takes it.
 Constant Compiler::hollerith_value(const Operand& operand, FunType to) {
   s::string bytes = constant_text(operand.value);
   bytes.resize(16, ' ');
@@ -861,7 +878,7 @@ Constant Compiler::hollerith_value(const Operand& operand, FunType to) {
     }
 
   break; case TY::LOGICAL:
-    value.integer = 1;
+    value.integer = *p & 1;
 
   break; default:
     value.integer = load_int(p, to.size);
@@ -1338,7 +1355,7 @@ void Compiler::open_do(
   s::uint32_t shadow = NO_CELLS;
   if (cell.ref != NO_REF)
     offset = shadow = allocate("DO " + SymbolTable::key(var.name), type,
-                               type.size, type.size);
+                               type.size);
   compile_as(first, type);
   compile_as(last, type);
   if (step != nullptr) {
@@ -1357,7 +1374,7 @@ void Compiler::open_do(
     mUnit.loop_cells.resize(depth + 1, NO_CELLS);
   s::uint32_t& cells = mUnit.loop_cells[depth];
   if (cells == NO_CELLS)
-    cells = allocate("DO", FunType(TY::INTEGER, 8), 16, 8);
+    cells = allocate("DO", FunType(TY::INTEGER, 8), 16);
   s::size_t exit = 0;
   if (type.type == TY::INTEGER)
     exit = emit_jump(
@@ -1401,7 +1418,7 @@ void Compiler::loop_end(const ASTNode* node) {
 // cell, by which the copy returns to it.
 void Compiler::open_terminal_copy(int label, Terminal& terminal) {
   if (mUnit.return_cell == NO_CELLS)
-    mUnit.return_cell = allocate("RETURN", FunType(TY::INTEGER, 4), 4, 4);
+    mUnit.return_cell = allocate("RETURN", FunType(TY::INTEGER, 4), 4);
   mCopy = TerminalCopy{label, 0, emit_jump(Op::JUMP), terminal.depth,
                        terminal.block};
   s::vector<s::size_t> jumps;

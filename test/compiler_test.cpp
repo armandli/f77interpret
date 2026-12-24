@@ -151,13 +151,10 @@ TEST(Compiler, UnsupportedFeaturesAreErrorsBeforeAnythingRuns) {
   for (const Unsupported& c : std::initializer_list<Unsupported>{
            {{"PRINT *, 1", "X = SQRT(2.0)", "END"},
             "line 2: a reference to the function 'SQRT' is not supported yet"},
-           {{"DATA I/3/", "END"},
-            "line 1: initialization by DATA or in a type statement is not "
-            "supported yet"},
-           {{"COMMON /A/ I", "END"},
-            "line 1: the COMMON statement is not supported yet"},
            {{"EQUIVALENCE (I, J)", "END"},
             "line 1: the EQUIVALENCE statement is not supported yet"},
+           {{"COMMON /A/ I", "EQUIVALENCE (I, J)", "DATA K /1/", "END"},
+            "line 2: the EQUIVALENCE statement is not supported yet"},
            {{"READ *, I", "END"},
             "line 1: the READ statement is not supported yet"},
            {{"PRINT 10, I", "   10 FORMAT (I5)", "END"},

@@ -18,6 +18,8 @@
       L=1HA
       I1=2HAB
       PRINT *,L,I1
+      L=4HBCDE
+      PRINT *,L
       PRINT *,2HAB
       PRINT *,(2HAB)
       PRINT *,4HABCD

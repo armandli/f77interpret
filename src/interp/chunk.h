@@ -308,6 +308,8 @@ struct ArrayDesc {
   s::uint64_t count;    // elements
   FunType type;         // of an element; varlen: the length is the ref's
   s::uint32_t base;
+  s::uint32_t extent;   // bytes from base to the end of the array, or of its
+                        // COMMON block: what a procedure may reach
   s::uint32_t ref;      // or NO_REF
   s::uint32_t adjustable;   // bit i: the bounds of dims[i] are not constant
   bool automatic;
@@ -332,13 +334,28 @@ struct FunctionDesc {
   s::uint32_t entry;
 };
 
-// A scalar's or array's storage: its name in the disassembly; CHARACTER
-// storage starts as blanks, all other as zero bytes.
+// The storage of a scalar, an array or a COMMON block (/NAME/, of type
+// UNKNOWN): its name in the disassembly; CHARACTER storage starts as blanks,
+// all other as zero bytes.
 struct Variable {
   s::string name;
   s::uint64_t size;     // bytes
   FunType type;
   s::uint32_t offset;
+};
+
+// Values that storage has when the program starts (DATA), over the zeros and
+// blanks: count copies of size bytes, the first at offset, each stride bytes
+// after the one before. They are values of element bytes each. Later ones
+// overwrite earlier ones.
+struct InitialData {
+  s::uint32_t offset;
+  s::uint32_t data;     // index into Chunk::data
+  s::uint32_t size;
+  s::uint32_t count;
+  s::uint32_t stride;
+  s::uint32_t element;
+  TY type;
 };
 
 // Where an assigned GO TO goes for a label. Statement bodies are numbered
@@ -376,6 +393,8 @@ struct Chunk {
   s::string text;                  // characters of CHARACTER constants
   s::vector<ArrayDesc> arrays;
   s::vector<Variable> variables;   // by increasing offset
+  s::vector<InitialData> initials;
+  s::string data;                  // their bytes
   s::vector<s::string> names;      // of substring targets, for messages
   s::vector<UnitDesc> units;       // those the main program may reach
   s::vector<FunctionDesc> functions;

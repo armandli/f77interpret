@@ -58,6 +58,14 @@ protected:
   enum class PK : int { FIXED, COMPUTED, REF };
   // what is done on entry to a unit: SET_LENGTH; SHAPE or BIND; ALLOCATE
   enum class EN : int { LENGTH, ARRAY, TEXT };
+  // a step of a DATA list: the start or the end of an implied DO, a whole
+  // array, or a variable, element or substring
+  enum class DK : int { LOOP, NEXT, ARRAY, ELEMENT };
+  // a CHARACTER variable or another one of a unit that runs, or a CHARACTER
+  // element that DATA gives a value only in part
+  enum class EG : int { TEXT, OTHER, PARTIAL };
+  // an operation of an IndexOp
+  enum class IK : int { CONSTANT, LOOP, NEGATE, ADD, SUB, MUL, DIV, POW };
   // kind of statement task
   enum class SK : int {
     BLOCK, BRANCH, LOOP_END, TERMINAL_COPY_END, ITEMS, IMPLIED_END, IO_END,
@@ -149,6 +157,8 @@ protected:
   struct Cell {
     FunType type;             // of an element
     s::uint32_t offset;       // unless it has a ref
+    s::uint32_t extent;       // bytes from there to the end of the variable
+                              // or array, or of its COMMON block
     s::uint32_t array;        // index into Chunk::arrays, or SCALAR
     s::uint32_t ref;          // or NO_REF
   };
@@ -192,13 +202,117 @@ protected:
   using KeyMap = s::unordered_map<s::string, T, SymbolTable::KeyHash,
                                   s::equal_to<>>;
 
-  // A unit that may be called.
+  // A unit of the file.
   struct Source {
     const ASTNode* node;
     const CmpStmt* body;
     const SymbolTable* symbols;
-    const s::vector<s::string_view>* parameters;  // nullptr: main program
+    // nullptr: a main program or BLOCK DATA
+    const s::vector<s::string_view>* parameters;
     const Function* function;                     // nullptr: no function
+    s::string_view name;      // empty for a main program
+    bool commons;             // it has COMMON statements
+  };
+
+  // Values DATA gives to one variable: count copies of bytes, each stride
+  // bytes after the one before.
+  struct Run {
+    bool same_data(const Run& other) const {
+      return offset == other.offset and count == other.count and
+             stride == other.stride and type == other.type and
+             bytes == other.bytes;
+    }
+
+    s::string bytes;
+    s::uint32_t offset;
+    s::uint32_t count;
+    s::uint32_t stride;
+    s::uint32_t element;      // bytes of a value
+    s::uint32_t repeated;     // equal values at the end of bytes
+    s::uint32_t area;         // or NO_AREA
+    TY type;
+    int line;
+    bool fresh;               // nothing had a value where it begins or
+                              // after that before it
+    bool redundant;           // zeros where the storage is zero already
+  };
+
+  // Where a range of a block begins (change 1) or ends (-1) that decides
+  // whether its bytes start as blanks.
+  struct Edge {
+    s::uint32_t offset;
+    int change;
+    EG kind;
+  };
+
+  // Storage that several names share: a COMMON block, one for all units. (An
+  // EQUIVALENCE group will be one of its unit, or a part of a block.)
+  struct Area {
+    s::string name;           // "/B/"
+    s::uint64_t size;         // the largest of all units
+    s::uint32_t offset;       // NO_CELLS until a unit that runs uses it
+    s::vector<Run> runs;      // its initial data
+    s::vector<Edge> edges;
+  };
+  static constexpr s::uint32_t NO_AREA = UINT32_MAX;
+
+  // the place of a name in an area
+  struct Member {
+    s::uint32_t area;
+    s::uint32_t offset;
+  };
+
+  // A step of the INTEGER expressions in a DATA list, in postfix order.
+  struct IndexOp {
+    s::int64_t value;         // CONSTANT; LOOP: the number of open implied
+                              // DOs outside the one whose variable it is
+    IK kind;
+  };
+
+  // what DATA has written of a variable
+  struct Written {
+    s::size_t last = SIZE_MAX;        // its last run
+    s::uint64_t end = 0;      // after the last byte that is not redundant
+    s::uint32_t area = NO_AREA;
+  };
+
+  struct DataItem {
+    const ASTNode* node;
+    Cell cell;
+    Written* written;         // nullptr: nothing needs the variable
+    s::uint64_t count;        // ARRAY: of elements
+    // index of its expressions in DataList::ends: first, last and step of a
+    // LOOP, the subscripts of an ELEMENT and then its substring bounds
+    s::uint32_t index;
+    s::uint32_t link;         // of a LOOP its NEXT and the other way round
+    DK kind;
+  };
+
+  struct DataLoop {
+    s::int64_t value;         // of its variable
+    s::int64_t step;
+    s::uint64_t left;         // trips after this one
+  };
+
+  // One nlist/clist/ of a DATA statement while its values are assigned.
+  struct DataList {
+    s::vector<DataItem> items;
+    s::vector<IndexOp> ops;
+    s::vector<s::size_t> ends;        // of the expressions, in ops
+    s::vector<DataLoop> loops;
+    // while the list is read, the variables and items of the implied DOs
+    // around the next item
+    s::vector<s::pair<s::string_view, s::uint32_t>> open;
+    s::vector<s::int64_t> stack;
+    const s::vector<ASTNode*>* values = nullptr;
+    s::size_t next = 0;       // of values
+    s::size_t text = 0;       // size of Chunk::text without the values
+    // the value in use, how often it is still to be assigned, and its bytes
+    // as a value of type type
+    const ASTNode* value = nullptr;
+    s::uint64_t left = 0;
+    s::string bytes;
+    FunType type{TY::UNKNOWN};
   };
 
   // What the code on entry to the unit does for one name, after the step at
@@ -235,6 +349,9 @@ protected:
     Source source{};
     s::size_t index = 0;              // into Chunk::units
     KeyMap<Cell> cells;
+    // the names in COMMON and the unit's own size of its blocks, once needed
+    KeyMap<Member> members;
+    umap<s::uint32_t, s::uint64_t> area_sizes;        // by index into mAreas
     KeyMap<s::optional<ParamValue>> params;   // nullopt: value not supported
     KeyMap<s::uint32_t> refs;   // of the dummies and a CHARACTER result
     KeyMap<Declaration> declarations;
@@ -263,6 +380,8 @@ protected:
     s::vector<int> assigned_labels;
     // which loop's branch a terminal copy serves; one cell for all of them
     s::uint32_t return_cell = NO_CELLS;
+    bool laid_out = false;            // members and area_sizes are set
+    bool runs = false;                // its code is compiled
   };
 
   [[noreturn]] void error(s::string_view message) const {
@@ -329,6 +448,7 @@ protected:
 
   // units and what is done on entry (compiler_call.cpp)
   void collect_units(const TransUnit& file);
+  void open_unit(const Source& source);
   s::uint32_t add_unit(const Source& source);
   s::uint32_t unit_index(s::string_view name);
   void compile_unit(s::size_t index);
@@ -374,11 +494,12 @@ protected:
 
   // storage
   void check_type(FunType type) const;
-  s::uint32_t allocate(
-      s::string_view name,
-      FunType type,
-      s::uint64_t size,
-      s::uint64_t align);
+  static s::uint64_t alignment(FunType type) {
+    if (type.type == TY::CHARACTER) return 1;
+    if (type.type == TY::UNKNOWN) return 8;
+    return type.type == TY::COMPLEX ? type.size / 2 : type.size;
+  }
+  s::uint32_t allocate(s::string_view name, FunType type, s::uint64_t size);
   bool is_function_dummy(s::string_view name) const {
     return not mFunctionCells.empty() and
            mFunctionCells.contains(SymbolTable::key(name));
@@ -389,18 +510,63 @@ protected:
     return Place{cell.type, cell.ref == NO_REF ? PK::FIXED : PK::REF,
                  cell.offset, cell.ref};
   }
-  s::uint32_t add_array(
+  s::uint32_t add_array(ArrayDesc desc) {
+    mChunk.arrays.push_back(s::move(desc));
+    return static_cast<s::uint32_t>(mChunk.arrays.size() - 1);
+  }
+  ArrayDesc array_shape(
+      s::string_view name,
+      FunType type,
+      const s::vector<ASTNode*>& dims);
+  ArrayDesc ref_array(
       s::string_view name,
       FunType type,
       const s::vector<ASTNode*>& dims,
       s::uint32_t ref);
-  s::uint32_t add_ref_array(ArrayDesc desc, const s::vector<ASTNode*>& dims);
   bool is_constant(const ASTNode* bound) const;
   Int128 bound_value(const ASTNode* bound, s::string_view array);
   bool is_array(const ASTNode* node) const {
     auto* v = dynamic_cast<const Var*>(node);
     return v != nullptr and mUnit.symbols->is_array(v->name);
   }
+
+  // COMMON and DATA (compiler_data.cpp)
+  void measure_areas();
+  void lay_out_commons();
+  void lay_out_common(const Common& node);
+  s::optional<Member> common_member(s::string_view name);
+  s::uint32_t area_offset(s::uint32_t index);
+  void initialize_unit();
+  void initialize_others();
+  bool initializes_common(const s::vector<const Data*>& lists);
+  static s::vector<const Data*> data_lists(const CmpStmt& body);
+  void initialize(const Data& node);
+  void open_list(const Data& node);
+  void add_item(const ASTNode* node);
+  void add_index(const ASTNode* node, s::int64_t missing);
+  IndexOp index_leaf(const ASTNode* node) const;
+  s::int64_t index_value(s::size_t index);
+  bool enter_loop(const DataItem& item, s::size_t at);
+  void assign_element(const DataItem& item);
+  void assign(
+      const DataItem& item,
+      s::uint64_t offset,
+      FunType type,
+      s::uint64_t count);
+  bool next_value();
+  void convert_value(FunType type);
+  Operand data_value(const ASTNode* node);
+  Constant in_range(const Operand& operand, FunType type) const;
+  void blank_element(
+      const DataItem& item,
+      s::uint64_t offset,
+      s::uint64_t size);
+  void add_values(Written& written, s::uint64_t offset, s::uint64_t count);
+  void count_record();
+  void keep_runs();
+  void store_run(const Run& run);
+  s::vector<s::pair<s::uint32_t, s::uint32_t>> store_blanks(Area& area);
+  void store_areas();
 
   // expressions
   Operand compile_expr(const ASTNode* node);
@@ -447,7 +613,14 @@ protected:
   void visit(const ASTNode* node);
   void visit_binary(const BinaryOp& node);
   void visit_concat(const BinaryOp& node);
-  void visit_literal(const Lit& node);
+  Operand literal(const Lit& node);
+  void visit_literal(const Lit& node) {
+    if (is_boz(&node)) unsupported("a BOZ constant");
+    Operand value = literal(node);
+    push_constant(value.value, value.type);
+    mOperands.back().hollerith = value.hollerith;
+  }
+  const ParamValue& param_value(s::string_view name) const;
   void visit_variable(const Var& node);
   void visit_substring(const Substring& node);
   void convert_top(FunType to);
@@ -556,8 +729,17 @@ private:
   const SourceMap* mMap;  // nullptr: no included lines
   Chunk mChunk;
   UnitState mUnit;
+  s::vector<Source> mFile;          // all units of the file
   // FUNCTIONs and SUBROUTINEs of the file, index into Chunk::units once used
   KeyMap<s::pair<Source, s::optional<s::uint32_t>>> mProcedures;
+  KeyMap<s::uint32_t> mAreaNames;           // index into mAreas
+  s::vector<Area> mAreas;
+  DataList mData;
+  s::vector<Run> mRuns;             // of the unit
+  umap<s::uint32_t, Written> mWritten;      // by offset of the variable
+  // of the program's DATA so far
+  s::uint64_t mDataSteps = 0;       // of implied DOs
+  s::uint64_t mRecords = 0;
   s::vector<Source> mSources;       // of Chunk::units
   // the dummies of the statement function being compiled
   KeyMap<Cell> mFunctionCells;
