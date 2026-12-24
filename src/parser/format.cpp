@@ -94,9 +94,11 @@ protected:
   [[noreturn]] void fail(s::string msg) const {
     throw FormatError{s::move(msg)};
   }
-  // next character that is not a blank, '\0' at the end
+  // next character that is not a blank (a form feed is one too, as in
+  // the code field), '\0' at the end
   char next() {
-    while (mPos < mText.size() and (mText[mPos] == ' ' or mText[mPos] == '\t'))
+    while (mPos < mText.size() and
+           (mText[mPos] == ' ' or mText[mPos] == '\t' or mText[mPos] == '\f'))
       ++mPos;
     return mPos < mText.size() ? mText[mPos] : '\0';
   }
@@ -160,7 +162,7 @@ s::optional<s::int32_t> FormatParser::number() {
   while (is_digit(next())) {
     if (__builtin_mul_overflow(value, 10, &value) or
         __builtin_add_overflow(value, mText[mPos] - '0', &value))
-      fail("number too large in the format");
+      fail("number too large in the format (the limit is 2147483647)");
     ++mPos;
   }
   return value;
@@ -192,7 +194,12 @@ Prev FormatParser::parse_item(Prev prev) {
     if (count) fail("repeat count before a character constant in the format");
     parse_text(item);
     after = Prev::SEPARATOR;
-  } else if (count and upper(c) == 'H') {
+  } else if (upper(c) == 'H') {
+    // gfortran -std=legacy accepts some H without a count, inconsistently
+    // (ADR-032)
+    if (not count)
+      fail("H edit descriptor without a count is not supported in the "
+           "format");
     ++mPos;
     parse_hollerith(item, *count);
     count.reset();

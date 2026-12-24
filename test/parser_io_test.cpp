@@ -42,6 +42,7 @@ const char* spec_name(IOS kind) {
     "UNIT", "FMT", "REC", "IOSTAT", "ERR", "END", "FILE", "STATUS",
     "ACCESS", "FORM", "RECL", "BLANK", "EXIST", "OPENED", "NUMBER", "NAMED",
     "NAME", "SEQUENTIAL", "DIRECT", "FORMATTED", "UNFORMATTED", "NEXTREC",
+    "ACTION", "POSITION",
   };
   return names[static_cast<int>(kind)];
 }
@@ -362,6 +363,71 @@ TEST_F(ParserIoTest, ConstantCharacterFormatsAreParsed) {
   });
 }
 
+// A substring of a constant format (Fortran 90, gfortran -std=legacy) is
+// folded and parsed like the constant; out-of-range constant bounds are
+// errors, as for any substring of a fixed length (gfortran: Substring end
+// index exceeds the string length).
+TEST_F(ParserIoTest, SubstringOfConstantFormat) {
+  const IoStmt* p = &io("PRINT '(I5)X'(1:4), 1");
+  ASSERT_NE(p->format, nullptr);
+  EXPECT_EQ(p->format->text, "(I5)");
+  EXPECT_EQ(sexpr(p->spec(IOS::FMT)->value), "'(I5)X'{1:4}");
+  p = &io("WRITE (6, FMT='((I5))X'(2:K)) 1",
+          {"PARAMETER (K = 5)"});
+  ASSERT_NE(p->format, nullptr);
+  EXPECT_EQ(p->format->text, "(I5)");
+  p = &io("PRINT F(:4), 1", {"CHARACTER*6 F", "PARAMETER (F = '(I5)XY')"});
+  ASSERT_NE(p->format, nullptr);
+  EXPECT_EQ(p->format->text, "(I5)");
+  p = &io("PRINT G, 1", {"CHARACTER*(*) G",
+                         "PARAMETER (G = '(I5,I3)'(1:3) // ')')"});
+  ASSERT_NE(p->format, nullptr);
+  EXPECT_EQ(p->format->text, "(I5)");
+  p = &io("PRINT '(I5' // ')X'(1:1), 1");
+  ASSERT_NE(p->format, nullptr);
+  EXPECT_EQ(p->format->text, "(I5)");
+  // non-constant bounds leave the format to the interpreter
+  p = &io("PRINT '(I5)'(I:4), 1");
+  EXPECT_EQ(p->format, nullptr);
+  expect_errors({
+    {{"CHARACTER*4 C", "C = 'ABC'(2:3)", "PRINT *, 'ABC'(2:), C(1:4)",
+      "OPEN (1, FILE='ABC'(1:2))"}, ""},
+    // zero-length substrings need no bounds in range
+    {{"CHARACTER*4 C", "C = 'ABC'(9:2)", "C = C(10:2)"}, ""},
+    {{"PRINT '(I5,I3)'(1:4), 1"},
+     "line 1: unexpected end of the format (missing ')')"},
+    {{"PRINT '(I5)'(4:1), 1"}, "line 1: a format must start with '('"},
+    {{"PRINT '(I5)'(1:9), 1"},
+     "line 1: substring end index 9 exceeds the length 4 of the string"},
+    {{"PRINT '(I5)'(0:4), 1"},
+     "line 1: substring start index 0 is less than one"},
+    {{"CHARACTER*4 C", "C = 'ABC'(2:4)"},
+     "line 2: substring end index 4 exceeds the length 3 of the string"},
+    {{"CHARACTER*9 C", "X = LEN(C(1:10))"},
+     "line 2: substring end index 10 exceeds the length 9 of the string"},
+    {{"CHARACTER*9 C(2)", "C(1)(0:) = 'A'"},
+     "line 2: substring start index 0 is less than one"},
+    {{"CHARACTER*(*) F", "PARAMETER (F = '(I5)')", "PRINT F(2:6), 1"},
+     "line 3: substring end index 6 exceeds the length 4 of the string"},
+    {{"PRINT '(I5)X'(1:4.0), 1"},
+     "line 1: substring end index must be INTEGER, not REAL"},
+    {{"CHARACTER*9 C", "C = C(.TRUE.:2)"},
+     "line 2: substring start index must be INTEGER, not LOGICAL"},
+    {{"CHARACTER*9 C", "INTEGER*2 K", "C = C(K:K+1)"}, ""},
+    {{"READ ('ABC'(1:2), *) I"},
+     "line 1: an internal file must be a CHARACTER variable, array element, "
+     "substring or array"},
+    {{"READ *, 'ABC'(1:2)"},
+     "line 1: READ item must be a variable, array element, substring, array "
+     "or implied DO list"},
+    // gfortran: Expected comma in I/O list
+    {{"PRINT ('(I5)')(1:4), 1"},
+     "line 1: expected ',' after the format of PRINT"},
+    {{"PRINT '(I5)'(1:4)(1:4), 1"},
+     "line 1: expected ',' after the format of PRINT"},
+  });
+}
+
 // ============================================================
 // I/O lists
 // ============================================================
@@ -460,7 +526,9 @@ TEST_F(ParserIoTest, ImpliedDoRules) {
     {{"WRITE (6, *) (I, I=1,2,0)"},
      "line 1: step of an implied DO cannot be zero"},
     {{"IMPLICIT NONE", "WRITE (6, *) (1, I=1,2)"},
-     "line 2: implied DO variable 'I' must be INTEGER, REAL or DOUBLE "
+     "line 2: symbol 'I' has no IMPLICIT type"},
+    {{"LOGICAL L", "WRITE (6, *) (1, L=1,2)"},
+     "line 2: implied DO variable 'L' must be INTEGER, REAL or DOUBLE "
      "PRECISION"},
   });
 }
@@ -528,19 +596,19 @@ TEST_F(ParserIoTest, OpenAndClose) {
     {{"OPEN (10, 'x')"}, "line 1: too many positional specifiers in OPEN"},
     {{"OPEN (10, FILE='x', STATUS='FOO')"},
      "line 1: STATUS= value 'FOO' in OPEN is not one of OLD, NEW, SCRATCH, "
-     "UNKNOWN"},
+     "REPLACE, UNKNOWN"},
     {{"OPEN (10, FILE='x', STATUS=' OLD')"},
      "line 1: STATUS= value ' OLD' in OPEN is not one of OLD, NEW, SCRATCH, "
-     "UNKNOWN"},
+     "REPLACE, UNKNOWN"},
     {{"CHARACTER*3 S", "PARAMETER (S='FOO')", "OPEN (10, STATUS=S)"},
      "line 3: STATUS= value 'FOO' in OPEN is not one of OLD, NEW, SCRATCH, "
-     "UNKNOWN"},
+     "REPLACE, UNKNOWN"},
     {{"OPEN (10, FILE='x', STATUS='SCRATCH')"},
      "line 1: OPEN with STATUS='SCRATCH' cannot have FILE="},
     {{"OPEN (10, STATUS='NEW')"}, "line 1: OPEN with STATUS='NEW' needs FILE="},
     {{"OPEN (10, ACCESS='RANDOM')"},
      "line 1: ACCESS= value 'RANDOM' in OPEN is not one of SEQUENTIAL, "
-     "DIRECT"},
+     "DIRECT, APPEND"},
     {{"OPEN (10, FORM='BINARY')"},
      "line 1: FORM= value 'BINARY' in OPEN is not one of FORMATTED, "
      "UNFORMATTED"},
@@ -559,8 +627,8 @@ TEST_F(ParserIoTest, OpenAndClose) {
      "line 2: FILE= must be scalar, not the array 'F'"},
     {{"OPEN (10, FILE='x', FILE='y')"}, "line 1: duplicate FILE= specifier"},
     {{"OPEN (10, NAME='x')"}, "line 1: NAME= is not allowed in OPEN"},
-    {{"OPEN (10, FILE='x', POSITION='APPEND')"},
-     "line 1: specifier 'POSITION' (Fortran 90 or later) is not supported "
+    {{"OPEN (10, FILE='x', DELIM='NONE')"},
+     "line 1: specifier 'DELIM' (Fortran 90 or later) is not supported "
      "in OPEN"},
     {{"OPEN 10"}, "line 1: OPEN needs a control list in parentheses"},
     {{"CLOSE (10, STATUS='OLD')"},
@@ -568,6 +636,103 @@ TEST_F(ParserIoTest, OpenAndClose) {
     {{"CLOSE (STATUS='KEEP')"}, "line 1: CLOSE needs a UNIT= specifier"},
     {{"CLOSE (10, FILE='x')"}, "line 1: FILE= is not allowed in CLOSE"},
     {{"CLOSE 10"}, "line 1: CLOSE needs a control list in parentheses"},
+  });
+}
+
+// Legacy VAX and g77 code opens files with ACCESS='APPEND' and
+// STATUS='REPLACE', and Fortran 90 ACTION= and POSITION=; gfortran
+// -std=legacy accepts and checks them as here (ADR-030).
+TEST_F(ParserIoTest, OpenLegacyAndActionPosition) {
+  const IoStmt* o = &io("OPEN (10, FILE='log', ACCESS='APPEND',\n"
+                        "     +  ACTION='WRITE', POSITION='APPEND')");
+  EXPECT_EQ(specs(*o), "UNIT:10 FILE:'log' ACCESS:'APPEND' "
+            "ACTION:'WRITE' POSITION:'APPEND'");
+  EXPECT_EQ(sexpr(o->spec(IOS::ACTION)->value), "'WRITE'");
+  o = &io("OPEN (UNIT=11, FILE=F, STATUS='REPLACE', POSITION=P)",
+          {"CHARACTER*8 F, P"});
+  EXPECT_EQ(specs(*o), "UNIT:11 FILE:F STATUS:'REPLACE' POSITION:P");
+  expect_errors({
+    {{"CHARACTER*9 C", "OPEN (10, FILE='x', ACCESS='append  ')",
+      "OPEN (11, FILE='x', ACCESS='APPEND', RECL=80)",
+      "OPEN (12, FILE='x', STATUS='replace', FORM='UNFORMATTED')",
+      "OPEN (13, FILE='x', ACTION='READ')",
+      "OPEN (14, FILE='x', ACTION='readwrite')",
+      "OPEN (15, STATUS='SCRATCH', ACTION='WRITE')",
+      "OPEN (16, FILE='x', POSITION='ASIS')",
+      "OPEN (17, POSITION='rewind', ACCESS='SEQUENTIAL')",
+      "OPEN (18, FILE='x', ACTION=C, POSITION=C)"}, ""},
+    {{"OPEN (10, STATUS='REPLACE')"},
+     "line 1: OPEN with STATUS='REPLACE' needs FILE="},
+    {{"OPEN (10, FILE='x', ACTION='RW')"},
+     "line 1: ACTION= value 'RW' in OPEN is not one of READ, WRITE, "
+     "READWRITE"},
+    {{"OPEN (10, FILE='x', POSITION='END')"},
+     "line 1: POSITION= value 'END' in OPEN is not one of ASIS, REWIND, "
+     "APPEND"},
+    {{"OPEN (10, POSITION='APPEND', ACCESS='DIRECT', RECL=4)"},
+     "line 1: POSITION= is not allowed with ACCESS='DIRECT'"},
+    // gfortran's run time: Conflicting ACCESS and POSITION flags
+    {{"OPEN (10, FILE='x', ACCESS='APPEND', POSITION='REWIND')"},
+     "line 1: ACCESS='APPEND' conflicts with POSITION='REWIND'"},
+    {{"OPEN (10, FILE='x', ACCESS='APPEND', POSITION='APPEND')"}, ""},
+    {{"OPEN (10, FILE='x', ACTION=1)"},
+     "line 1: ACTION= must be CHARACTER, not INTEGER"},
+    {{"OPEN (10, FILE='x', POSITION=2HAB)"},
+     "line 1: POSITION= must be CHARACTER, not a Hollerith constant"},
+    {{"OPEN (10, FILE='x', ACTION='READ', ACTION='READ')"},
+     "line 1: duplicate ACTION= specifier"},
+    {{"CHARACTER*5 F", "PARAMETER (F = 'READX')",
+      "OPEN (10, FILE='x', ACTION=F)"},
+     "line 3: ACTION= value 'READX' in OPEN is not one of READ, WRITE, "
+     "READWRITE"},
+    {{"CLOSE (10, STATUS='REPLACE')"},
+     "line 1: STATUS= value 'REPLACE' in CLOSE is not one of KEEP, DELETE"},
+    {{"CLOSE (10, ACTION='READ')"}, "line 1: ACTION= is not allowed in CLOSE"},
+    {{"WRITE (10, *, POSITION='APPEND') 1"},
+     "line 1: POSITION= is not allowed in WRITE"},
+    {{"CHARACTER*9 C", "INQUIRE (10, ACTION=C, POSITION=C)"}, ""},
+    {{"INQUIRE (10, ACTION='READ')"},
+     "line 1: ACTION= must be a variable, array element or substring"},
+    {{"INQUIRE (10, POSITION=I)"},
+     "line 1: POSITION= must be CHARACTER, not INTEGER"},
+  });
+}
+
+// Kept rejected by decision (ADR-030): other Fortran 90 and later
+// specifiers and ACCESS='STREAM', all of which gfortran accepts.
+TEST_F(ParserIoTest, LaterStandardSpecifiersAreNotSupported) {
+  expect_errors({
+    {{"OPEN (10, ACCESS='STREAM')"},
+     "line 1: ACCESS='STREAM' (Fortran 2003) is not supported in OPEN"},
+    {{"OPEN (10, FILE='x', ACCESS='stream ')"},
+     "line 1: ACCESS='STREAM' (Fortran 2003) is not supported in OPEN"},
+    {{"INQUIRE (IOLENGTH=I) X"},
+     "line 1: specifier 'IOLENGTH' (Fortran 90 or later) is not supported "
+     "in INQUIRE"},
+    {{"WRITE (6, '(I5)', ADVANCE='NO') 1"},
+     "line 1: specifier 'ADVANCE' (Fortran 90 or later) is not supported in "
+     "WRITE"},
+    {{"OPEN (10, FILE='x', PAD='YES')"},
+     "line 1: specifier 'PAD' (Fortran 90 or later) is not supported in "
+     "OPEN"},
+    {{"OPEN (NEWUNIT=N, FILE='x')"},
+     "line 1: specifier 'NEWUNIT' (Fortran 90 or later) is not supported in "
+     "OPEN"},
+    {{"CHARACTER*9 C", "INQUIRE (10, READ=C)"},
+     "line 2: specifier 'READ' (Fortran 90 or later) is not supported in "
+     "INQUIRE"},
+    {{"CHARACTER*9 C", "INQUIRE (10, WRITE=C)"},
+     "line 2: specifier 'WRITE' (Fortran 90 or later) is not supported in "
+     "INQUIRE"},
+    {{"CHARACTER*9 C", "INQUIRE (10, READWRITE=C)"},
+     "line 2: specifier 'READWRITE' (Fortran 90 or later) is not supported "
+     "in INQUIRE"},
+    {{"READ (5, '(DT)') X"},
+     "line 1: Fortran 2003 edit descriptor 'DT' is not supported"},
+    {{"PRINT '(*(I5))', 1"},
+     "line 1: unlimited format repeat '*' (Fortran 2008) is not supported"},
+    {{"   10 FORMAT (RZ, F8.2)"},
+     "line 1: Fortran 2003 edit descriptor 'RZ' is not supported"},
   });
 }
 
@@ -830,12 +995,13 @@ TEST_F(ParserIoTest, PathologicalIoParsesFast) {
   for (int i = 0; i < 1000; ++i)
     list += "     +,X,X,X,X,X,X,X,X,X,X\n";
   list += "      END\n";
-  // implied DOs nested 1000 deep, read and written
+  // implied DOs nested 240 deep (Parser::MAX_NESTING is 256), read and
+  // written
   std::string nest;
-  for (int i = 0; i < 50; ++i)
+  for (int i = 0; i < 12; ++i)
     nest += "     +((((((((((((((((((((\n";
   nest += "     +A(I)\n";
-  for (int i = 0; i < 1000; ++i)
+  for (int i = 0; i < 240; ++i)
     nest += "     +,I=1,2)\n";
   std::string ido = "      DIMENSION A(2)\n      WRITE (6, *)\n" + nest +
                     "      READ (5, *)\n" + nest + "      END\n";
@@ -868,7 +1034,7 @@ TEST_F(ParserIoTest, PathologicalIoParsesFast) {
   auto start = std::chrono::steady_clock::now();
   // the empty chain folds to '', which is not a STATUS value
   EXPECT_EQ(error_of(uses), "line 2125: STATUS= value '' in OPEN is not one "
-            "of OLD, NEW, SCRATCH, UNKNOWN");
+            "of OLD, NEW, SCRATCH, REPLACE, UNKNOWN");
   std::chrono::duration<double> elapsed =
       std::chrono::steady_clock::now() - start;
   EXPECT_LT(elapsed.count(), 2.0);
@@ -878,6 +1044,7 @@ TEST_F(ParserIoTest, DebugPrinterShowsIoNodes) {
   mTree = parse(source({
     "CHARACTER*8 C", "LOGICAL L", "   10 READ (5, 100, END=99, IOSTAT=IOS) I",
     "WRITE (6, '(I5)') (I, I = 1, 3)", "INQUIRE (FILE=C, EXIST=L)",
+    "OPEN (1, FILE=C, ACTION='READ', POSITION='ASIS')",
     "  100 FORMAT (I5, 2(F8.2, 1X))", "   99 END",
   }));
   std::string text = printed();
@@ -892,6 +1059,9 @@ TEST_F(ParserIoTest, DebugPrinterShowsIoNodes) {
                       "        items:\n"
                       "          ImpliedDo\n"), std::string::npos) << text;
   EXPECT_NE(text.find("Inquire\n        FILE:\n"), std::string::npos);
+  EXPECT_NE(text.find("        ACTION:\n"
+                      "          Lit { type=CHARACTER*4, value=\"'READ'\" }\n"
+                      "        POSITION:\n"), std::string::npos) << text;
   EXPECT_NE(text.find("Format { text=\"(I5, 2(F8.2, 1X))\", "
                       "items=[I5,2(F8.2,1X)], label=100 }"),
             std::string::npos) << text;

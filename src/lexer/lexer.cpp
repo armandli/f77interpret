@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <optional>
+#include <string>
 #include <utility>
 
 #include <exception.h>
@@ -116,7 +118,7 @@ int codepointCount(s::string_view sv, Codepoint cp) {
 }
 
 bool isUnknownStart(char c) {
-  if (c == ' ' or c == '\t' or c == '!' or
+  if (c == ' ' or c == '\t' or c == '\f' or c == '!' or
       c == '\'' or c == '"' or c == '(' or c == ')' or
       c == ',' or c == ':' or c == ';' or c == '=' or
       c == '+' or c == '-' or c == '*' or c == '/')
@@ -454,6 +456,34 @@ s::size_t hollerith_digits(s::string_view text) {
   return k;
 }
 
+// The start of a STOP or PAUSE statement with a Hollerith code, as
+// squeezed text: STOP2HA.  h is the index of the H.
+struct StopHollerith {
+  s::string_view stmt;  // "STOP" or "PAUSE"
+  s::size_t h;
+  s::size_t count;
+};
+
+s::optional<StopHollerith> stop_hollerith(s::string_view text) {
+  s::string_view stmt = starts_with_word(text, "stop") ? "STOP"
+                      : starts_with_word(text, "pause") ? "PAUSE"
+                      : "";
+  if (stmt.empty()) return s::nullopt;
+  s::size_t h = stmt.size();
+  while (h < text.size() and is_digit(text[h])) h++;
+  if (h == stmt.size() or h == text.size() or lower(text[h]) != 'h')
+    return s::nullopt;
+  return StopHollerith{stmt, h, hollerith_count(text, stmt.size(), h)};
+}
+
+// gfortran: "STOP code at (1) must be either INTEGER or CHARACTER type"
+// for a quote among the Hollerith characters, "Syntax error in STOP
+// statement" for one after them.
+s::string stop_code_error(const StopHollerith& sh, bool inside) {
+  return inside ? s::string(sh.stmt) + " code must be INTEGER or CHARACTER"
+                : "syntax error in " + s::string(sh.stmt) + " statement";
+}
+
 } // anonymous namespace
 
 s::size_t Lexer::tryParseSignedNumber(s::string_view code, s::size_t i) const {
@@ -643,19 +673,90 @@ void Lexer::check_boz(s::string_view text, int lno) const {
         " has no digits"));
 }
 
-// The character constant literal, ending just before code[i], followed by
-// a lone B, O, Z or X is the postfix BOZ form '1F'X, which gfortran
-// -std=legacy rejects.
+// The BOZ letter code[i] after the character constant that st ends with,
+// also past blanks or a line end ('1F' X, '1F' + $X), is the postfix BOZ
+// form '1F'X, which gfortran -std=legacy rejects; a name char after the
+// letter makes it a name. INCLUDE 'k.inc' X is no expression (gfortran:
+// Unclassifiable statement).
 void Lexer::check_postfix_boz(
-    s::string_view literal,
+    const Squeezed& st,
     s::string_view code,
     s::size_t i,
     int lno) const
 {
-  if (i >= code.size() or not is_boz_letter(code[i])) return;
-  if (i + 1 < code.size() and is_name_char(code[i + 1])) return;
-  throw syntax_error(line_msg(lno, "BOZ constant " + s::string(literal) +
-      code[i] + " uses the nonstandard postfix form"));
+  if (not is_boz_letter(code[i]) or st.text.empty() or
+      st.text.back() != ' ' or st.lits.empty() or
+      st.lits.back().type != TT::CHR_LITERAL or
+      is_word(s::string_view(st.text).substr(0, st.text.size() - 1),
+              "include"))
+    return;
+  s::size_t k = code.find_first_not_of(" \t", i + 1);
+  if (k != s::string_view::npos and is_name_char(code[k])) return;
+  throw syntax_error(line_msg(lno, "BOZ constant " +
+      s::string(st.lits.back().value) + code[i] +
+      " uses the nonstandard postfix form"));
+}
+
+// The first quote of a statement, at code[i]: in one that starts like a
+// Hollerith STOP or PAUSE code (STOP 2HA', STOP 2HA 'X') st records its
+// line and whether it is among the Hollerith characters, counted as
+// written, blanks included, and nothing follows them; one whose H ends an
+// earlier line took that line's pad blanks, so the quote comes after it.
+void Lexer::note_stop_quote(
+    Squeezed& st,
+    s::string_view code,
+    s::size_t i,
+    int lno) const
+{
+  if (st.quote_seen) return;
+  st.quote_seen = true;
+  s::optional<StopHollerith> sh = stop_hollerith(st.text);
+  if (not sh) return;
+  st.stop_quote_lno = lno;
+  if (st.lnos[sh->h] != lno) return;
+  // the H in code: as many non-blanks before it as st.text has from this
+  // line (letters and digits only)
+  s::size_t before = static_cast<s::size_t>(
+      s::count(st.lnos.begin(), st.lnos.begin() + sh->h, lno));
+  s::size_t h = code.find_first_not_of(" \t");
+  for (; before > 0; before--)
+    h = code.find_first_not_of(" \t", h + 1);
+  s::size_t chars = static_cast<s::size_t>(codepointCount(
+      code.substr(h + 1, i - h - 1), mConf.codepoint));
+  // more after the Hollerith characters (STOP 2HA'B') is a syntax error
+  s::size_t end = hollerith_end(code, h, sh->count, mConf.codepoint);
+  st.stop_quote_inside = chars < sh->count and
+      (end == s::string_view::npos or
+       code.find_first_not_of(" \t", end) == s::string_view::npos);
+}
+
+// At the end of a statement that starts like a Hollerith STOP or PAUSE code
+// and has a quote: without a top-level '=' it is no assignment
+// (STOP2HA(ICHAR('A')) = 'X' is one), so never valid; both reject it, the
+// message is gfortran's.  An assignment ending in an unterminated
+// character constant (STOP 3HA=') gets it too, counted on the squeezed
+// text.
+void Lexer::check_stop_code(
+    const Squeezed& st,
+    const OpenLiteral& open) const
+{
+  if (st.stop_quote_lno < 0) return;
+  s::optional<StopHollerith> sh = stop_hollerith(st.text);
+  int depth = 0;
+  bool assignment = false;
+  for (char c : st.text) {
+    if (c == '(') depth++;
+    else if (c == ')') depth--;
+    else if (c == '=' and depth == 0) assignment = true;
+  }
+  if (not assignment)
+    throw syntax_error(line_msg(st.stop_quote_lno,
+        stop_code_error(*sh, st.stop_quote_inside)));
+  if (open.type != TT::CHR_LITERAL or
+      char_constant_end(open.text, 0) != s::string_view::npos)
+    return;
+  bool inside = st.text.size() - sh->h - 1 < sh->count;
+  throw syntax_error(line_msg(open.lno, stop_code_error(*sh, inside)));
 }
 
 // Reads one code-field fragment into st, its blanks dropped outside
@@ -678,14 +779,13 @@ s::size_t Lexer::squeeze(
     i = resume_literal(st.lits, code, open);
     place(st);
     if (open.type != TT::UNKNOWN) return n;
-    if (st.lits.back().type == TT::CHR_LITERAL)
-      check_postfix_boz(st.lits.back().value, code, i, lno);
   }
 
   while (i < n) {
     char c = code[i];
 
-    if (c == ' ' or c == '\t') {
+    // a form feed is a blank in the code field (gfortran)
+    if (c == ' ' or c == '\t' or c == '\f') {
       i++;
       continue;
     }
@@ -709,6 +809,7 @@ s::size_t Lexer::squeeze(
     // string literals; one open at the end of the line, or closed by its
     // last column, may go on on a continuation line
     if (c == '\'' or c == '"') {
+      note_stop_quote(st, code, i, lno);
       s::size_t j = char_constant_end(code, i);
       if (j == s::string_view::npos or (j == n and padding(code) == 0)) {
         open = OpenLiteral{s::string(code.substr(i)), n - i, 0,
@@ -720,7 +821,6 @@ s::size_t Lexer::squeeze(
       st.lits.push_back(Token{
           TT::CHR_LITERAL, lno, llno, code.substr(i, j - i)});
       place(st);
-      check_postfix_boz(st.lits.back().value, code, j, lno);
       i = j;
       continue;
     }
@@ -735,6 +835,7 @@ s::size_t Lexer::squeeze(
       }
     }
 
+    check_postfix_boz(st, code, i, lno);
     s::size_t size = s::min(codepointSize(static_cast<unsigned char>(c),
                                           mConf.codepoint), n - i);
     st.text.append(code.substr(i, size));
@@ -994,6 +1095,9 @@ void Lexer::flush(s::vector<Token>& tokens, Squeezed& st) {
   st.lits.clear();
   st.lnos.clear();
   st.placed = 0;
+  st.stop_quote_lno = -1;
+  st.quote_seen = false;
+  st.stop_quote_inside = false;
 }
 
 // Token at becomes its first length bytes, of type type; what followed is
@@ -1042,18 +1146,32 @@ void Lexer::split_statement(
     const Squeezed& st,
     s::string_view text) const
 {
-  if (first >= tokens.size()) return;
+  // the statement of a logical IF is split in turn, in a loop: IF (A)
+  // IF (B) ... may repeat many times
+  for (s::size_t at = first; at < tokens.size();)
+    at = split_keywords(tokens, at, st, text);
+}
+
+// Splits the keywords of the statement whose tokens start at first;
+// returns where the statement of a logical IF starts, to be split next, or
+// tokens.size().
+s::size_t Lexer::split_keywords(
+    s::vector<Token>& tokens,
+    s::size_t first,
+    const Squeezed& st,
+    s::string_view text) const
+{
   // DO label var: the label is digits only (DO10D1=1,2)
   if (is_do_loop(tokens, first)) {
     if (tokens[first].value.size() > 2)
       split(tokens, first, 2, TT::DO, st, text, true);
-    return;
+    return tokens.size();
   }
-  if (is_assignment(tokens, first)) return;
+  if (is_assignment(tokens, first)) return tokens.size();
   TT type = tokens[first].type;
   if (type == TT::IDENTIFIER) {
     auto [word, kw] = keyword_prefix(tokens[first].value, STATEMENT_KEYWORDS);
-    if (kw == TT::UNKNOWN) return;
+    if (kw == TT::UNKNOWN) return tokens.size();
     split(tokens, first, word.size(), kw, st, text, kw == TT::DO);
     type = kw;
   }
@@ -1075,10 +1193,10 @@ void Lexer::split_statement(
 
   } else if (type == TT::IF) {
     // the statement of a logical IF
-    if (next >= tokens.size() or tokens[next].type != TT::LPAREN) return;
+    if (next >= tokens.size() or tokens[next].type != TT::LPAREN)
+      return tokens.size();
     s::size_t stmt = matching_paren(tokens, next) + 1;
-    if (stmt < tokens.size() and tokens[stmt].type != TT::THEN)
-      split_statement(tokens, stmt, st, text);
+    if (stmt < tokens.size() and tokens[stmt].type != TT::THEN) return stmt;
 
   } else if (type == TT::ASSIGN) {
     // ASSIGN 10 TO I
@@ -1104,6 +1222,7 @@ void Lexer::split_statement(
     auto [word, kw] = keyword_prefix(tokens[next].value, END_KEYWORDS);
     if (kw != TT::UNKNOWN) split(tokens, next, word.size(), kw, st, text);
   }
+  return tokens.size();
 }
 
 // STOP 4HABCD: squeeze cannot take 4H as a Hollerith count, the statement
@@ -1243,7 +1362,9 @@ FormatScan Lexer::tokenize_format_spec(
 
   while (true) {
     if (start == s::string_view::npos) {
-      while (i < n and (code[i] == ' ' or code[i] == '\t')) i++;
+      while (i < n and (code[i] == ' ' or code[i] == '\t' or
+                        code[i] == '\f'))
+        i++;
       if (i >= n or code[i] == '!') return fs;
       if (fs.depth < 0)
         throw syntax_error(line_msg(lno,
@@ -1252,7 +1373,7 @@ FormatScan Lexer::tokenize_format_spec(
     }
     while (i < n and fs.depth >= 0 and code[i] != '!') {
       char ch = code[i];
-      if (ch == ' ' or ch == '\t') {
+      if (ch == ' ' or ch == '\t' or ch == '\f') {
         i++;
         continue;
       }
@@ -1311,6 +1432,28 @@ bool Lexer::isCommentLine(s::string_view line) const {
   return c == 'C' or c == 'c' or c == '*';
 }
 
+// A line of blanks, or blanks and a '!' comment not in column 6, is a
+// comment line (F77 3.2.1, gfortran): it neither continues nor ends the
+// statement before it. A '!' after a label-field TAB is in the code field
+// of a tab-format line, so always a comment. A form feed (a page break) is
+// a blank here, a vertical tab is not (gfortran).
+bool Lexer::is_blank_line(s::string_view line) const {
+  s::size_t i = line.find_first_not_of(" \t\f");
+  return i == s::string_view::npos or
+         (line[i] == '!' and
+          (i != static_cast<s::size_t>(mConf.SCSrcCol - 1) or
+           label_tab_pos(line) != s::string_view::npos));
+}
+
+// A non-tab line with '!' in column 6: after a statement a continuation
+// line; before any statement an initial line with no code, which later
+// continuation lines continue (gfortran).
+bool Lexer::stray_comment(s::string_view line) const {
+  if (label_tab_pos(line) != s::string_view::npos) return false;
+  s::size_t b = byteOffsetOfCol(line, mConf.SCSrcCol - 1, mConf.codepoint);
+  return b < line.size() and line[b] == '!';
+}
+
 // Byte offset of a TAB inside the label field (a tab-format line), or npos.
 s::size_t Lexer::label_tab_pos(s::string_view line) const {
   s::size_t b = 0;
@@ -1344,7 +1487,7 @@ bool Lexer::isContinuationLine(s::string_view line) const {
 s::optional<s::string> Lexer::include_name(s::string_view line) const {
   if (not line.empty() and line.back() == '\r') line.remove_suffix(1);
   if (isCommentLine(line)) return s::nullopt;
-  if (label_tab_pos(line) == s::string_view::npos)
+  if (label_tab_pos(line) == s::string_view::npos and mConf.line_limit)
     line = line.substr(0, s::min(line.size(),
         byteOffsetOfCol(line, mConf.SCMaxCol + 1, mConf.codepoint)));
   s::size_t i = 0;
@@ -1394,13 +1537,13 @@ int Lexer::count_logical_lines(s::string_view source_code) const {
   for (int idx = 0; idx < n; idx++) {
     s::string_view line = lines[idx];
     if (line.empty()) continue;
-    if (isCommentLine(line)) continue;
+    if (isCommentLine(line) or is_blank_line(line)) continue;
 
     bool next_is_cont = false;
     for (int j = idx + 1; j < n; j++) {
       s::string_view next_line = lines[j];
       if (next_line.empty()) continue;
-      if (isCommentLine(next_line)) continue;
+      if (isCommentLine(next_line) or is_blank_line(next_line)) continue;
       next_is_cont = isContinuationLine(next_line);
       break;
     }
@@ -1430,6 +1573,9 @@ s::vector<Token> Lexer::tokenize(
   OpenLiteral open;  // a constant going on on the next line
   Squeezed st;       // the statement being read
   st.unit_start = unit_start;
+  bool started = false;  // a code line came before this one
+  // the line before is an initial line with no code (stray_comment)
+  bool after_stray = false;
 
   for (int idx = 0; idx < n; idx++) {
     s::string_view line = lines[idx];
@@ -1437,16 +1583,51 @@ s::vector<Token> Lexer::tokenize(
 
     if (line.empty()) continue;
 
-    // Comment line: skip entirely
-    if (isCommentLine(line)) continue;
+    // Comment line, also blanks or a '!' comment only: skip entirely
+    if (isCommentLine(line) or is_blank_line(line)) continue;
 
     // Tab format (DEC/Sun): a TAB in the label field ends it; the code
     // field starts after the TAB (or after a continuation digit) and is not
     // limited by SCMaxCol.
     s::size_t tab = label_tab_pos(line);
 
-    // OOB check: count codepoints in this line; error if > max_col+1
-    if (tab == s::string_view::npos) {
+    bool cont = isContinuationLine(line);
+    // gfortran: "Bad continuation line", "Statement label without
+    // statement"; the label field ends at a tab-format TAB
+    if (cont and
+        line.substr(0, tab != s::string_view::npos
+                           ? tab : byteOffsetOfCol(line, label_end, cp))
+                .find_first_not_of(' ') != s::string_view::npos)
+      throw syntax_error(line_msg(lno, "continuation line with a label"));
+    // A '!' in column 6 before any statement starts an initial line with
+    // no code (stray_comment); otherwise a continuation line needs one
+    // before it, also in an interactive block, which is tokenized alone
+    // (gfortran: "Bad continuation line").
+    bool empty_initial = cont and not started and stray_comment(line);
+    if (empty_initial) cont = false;
+    // gfortran also rejects code in column 7 of the first continuation
+    // line after it whose column 7 is not a '!'
+    s::size_t code_start = tab != s::string_view::npos
+        ? tab + (cont ? 2 : 1) : byteOffsetOfCol(line, src_col, cp);
+    bool col7 = code_start < line.size() and line[code_start] != ' ' and
+                line[code_start] != '\t' and line[code_start] != '!';
+    if (cont and (not started or (after_stray and col7)))
+      throw syntax_error(line_msg(lno, "continuation line without a "
+                                       "statement to continue"));
+    started = true;
+    after_stray = empty_initial or
+                  (after_stray and cont and code_start < line.size() and
+                   line[code_start] == '!');
+
+    // OOB check: count codepoints in this line; error if > max_col+1.  A
+    // '!' comment filling the code field of an initial line may run past
+    // it.
+    s::size_t first_code = line.find_first_not_of(" \t\f", code_start);
+    bool comment_only = empty_initial or
+        (not cont and first_code != s::string_view::npos and
+         line[first_code] == '!');
+    if (tab == s::string_view::npos and mConf.line_limit and
+        not comment_only) {
       int cp_count = codepointCount(line, cp);
       if (cp_count > max_col + 1) {
         // Check if content beyond max_col is non-space
@@ -1464,8 +1645,6 @@ s::vector<Token> Lexer::tokenize(
         }
       }
     }
-
-    bool cont = isContinuationLine(line);
 
     // Label field: only for non-continuation lines
     if (not cont) {
@@ -1492,13 +1671,15 @@ s::vector<Token> Lexer::tokenize(
     if (tab != s::string_view::npos) {
       byte_src = tab + (cont ? 2 : 1);
       byte_max = line.size();
+    } else if (not mConf.line_limit) {
+      byte_max = line.size();
     }
     byte_max = s::min(byte_max, line.size());
 
     // Inline '!' comments end tokenization inside squeeze and
     // tokenize_format_spec, which skip over quoted and Hollerith text.  A
     // constant open on the previous line goes on even in an empty field.
-    s::string_view code = byte_src < byte_max
+    s::string_view code = byte_src < byte_max and not empty_initial
         ? line.substr(byte_src, byte_max - byte_src) : s::string_view();
     st.llno = llno;
     if (not code.empty() or open.type != TT::UNKNOWN) {
@@ -1516,12 +1697,13 @@ s::vector<Token> Lexer::tokenize(
     for (int j = idx + 1; j < n; j++) {
       s::string_view next_line = lines[j];
       if (next_line.empty()) continue;
-      if (isCommentLine(next_line)) continue;
+      if (isCommentLine(next_line) or is_blank_line(next_line)) continue;
       next_is_cont = isContinuationLine(next_line);
       break;
     }
 
     if (not next_is_cont) {
+      check_stop_code(st, open);
       if (open.type != TT::UNKNOWN) {
         close_literal(st.lits, open);
         place(st);

@@ -56,6 +56,15 @@ TEST(FormatTest, BlanksAndCaseAreInsignificant) {
   // digits join across blanks, as fixed-form gfortran reads them
   EXPECT_EQ(canonical("(2 2(I5))"), "22(I5)");
   EXPECT_EQ(canonical("(1 0I5)"), "10I5");
+  // a form feed is a blank too (gfortran), except in Hollerith text
+  EXPECT_EQ(canonical("(1X,\fI3)"), "1X,I3");
+  EXPECT_EQ(canonical("(\f1X)"), "1X");
+  EXPECT_EQ(canonical("(1X\f)"), "1X");
+  std::string holl = "(3Ha\fb)";
+  auto items = parse_format(holl, false);
+  ASSERT_TRUE(items.has_value()) << items.error();
+  ASSERT_EQ(items->size(), 1u);
+  EXPECT_EQ(holl.substr((*items)[0].offset, (*items)[0].length), "a\fb");
 }
 
 TEST(FormatTest, CommasAreOptionalBetweenItems) {
@@ -125,7 +134,6 @@ TEST(FormatTest, RejectedFormats) {
     {"(Q)", "unexpected 'Q' in the format"},
     {"(K5)", "unexpected 'K' in the format"},
     {"(I5,\\)", "unexpected '\\' in the format"},
-    {"(H)", "unexpected 'H' in the format"},
     {"(2 3Habc)", "Hollerith text shorter than its count in the format"},
     {"(0Habc)", "Hollerith count must be positive in the format"},
     {"('abc)", "unterminated character constant in the format"},
@@ -133,7 +141,6 @@ TEST(FormatTest, RejectedFormats) {
     {"(I5,(I3)", "unexpected end of the format (missing ')')"},
     {"I5", "a format must start with '('"},
     {"", "a format must start with '('"},
-    {"(I99999999999)", "number too large in the format"},
   };
   for (const auto& c : cases)
     EXPECT_EQ(canonical(c[0]), std::string("error: ") + c[1]) << c[0];
@@ -150,6 +157,29 @@ TEST(FormatTest, LaterStandardsAreNotSupported) {
   EXPECT_EQ(canonical("(*(I5))"),
             "error: unlimited format repeat '*' (Fortran 2008) is not "
             "supported");
+  EXPECT_EQ(canonical("(DP,F10.2)"),
+            "error: Fortran 2003 edit descriptor 'DP' is not supported");
+  EXPECT_EQ(canonical("(RP,F10.2)"),
+            "error: Fortran 2003 edit descriptor 'RP' is not supported");
+}
+
+// gfortran -std=legacy accepts H without a count inconsistently ((H, I3)
+// and (I3,H,I2) parse, (1X,H) does not; at run time it is 1H) and widths
+// above INT32_MAX, which its run time misreads: both rejected (ADR-032).
+TEST(FormatTest, BareHollerithAndHugeNumbersAreRejected) {
+  for (const char* spec : {"(H)", "(H, I3)", "(I3,H,I2)", "(H I3)",
+                           "(I3,h,)", "(1PH,)"})
+    EXPECT_EQ(canonical(spec),
+              "error: H edit descriptor without a count is not supported in "
+              "the format") << spec;
+  for (const char* spec : {"(I2147483648)", "(2147483648I3)",
+                           "(I99999999999)", "(F2147483648.2)",
+                           "(2147483648X)"})
+    EXPECT_EQ(canonical(spec),
+              "error: number too large in the format (the limit is "
+              "2147483647)") << spec;
+  EXPECT_EQ(canonical("(I2147483647)"), "I2147483647");
+  EXPECT_EQ(canonical("(2HAB,I3)"), "2HAB,I3");
 }
 
 TEST(FormatTest, CharacterAndHollerithText) {

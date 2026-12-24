@@ -79,6 +79,28 @@ inline unsigned long long boz_bits(s::string_view text) {
   return bits;
 }
 
+// The first size characters of the Hollerith constant text (nH...) as a
+// little-endian value, blank padded: 2HAB is 538985025 as INTEGER
+// (gfortran); size is at most 8.
+inline unsigned long long hollerith_bits(s::string_view text, s::size_t size) {
+  s::string_view chars = text.substr(text.find_first_of("Hh") + 1);
+  unsigned long long bits = 0;
+  for (s::size_t i = size; i-- > 0;)
+    bits = bits << 8 |
+           static_cast<unsigned char>(i < chars.size() ? chars[i] : ' ');
+  return bits;
+}
+
+// The low 8 * size bits of bits as a signed value: INT(Z'FFFF', 2) is -1.
+inline long long sign_extended(unsigned long long bits, s::size_t size) {
+  s::size_t width = 8 * size;
+  if (width < 64) {
+    bits &= (1ULL << width) - 1;
+    if (bits >> (width - 1) != 0) bits |= ~0ULL << width;
+  }
+  return static_cast<long long>(bits);
+}
+
 // Value of the leading digit run: a length, or the n of an nH constant;
 // SIZE_MAX when it does not fit, which every caller rejects as too big.
 inline s::size_t leading_number(s::string_view text) {
@@ -173,7 +195,7 @@ inline s::vector<ASTNode*> release_all(s::vector<Expr> exprs) {
 inline Expr make_unary(UOP op, Expr operand, FunType type) {
   auto node = s::make_unique<UnaryOp>(op, operand.node.get(), type);
   operand.node.release();
-  return Expr{s::move(node), type};
+  return Expr{s::move(node), type, operand.depth + 1};
 }
 
 inline Expr make_var(s::string_view name, FunType type) {
@@ -182,6 +204,37 @@ inline Expr make_var(s::string_view name, FunType type) {
 
 inline s::string quoted(s::string_view name) {
   return "'" + s::string(name) + "'";
+}
+
+// Folds node, a chain of binary operations, in a loop: a long sum is a
+// tree as deep as it is long, too deep to recurse along (ADR-045).
+// follow(op) tells whether the chain goes on through op; the operand where
+// it ends, the left operand of its innermost operation, is folded by leaf,
+// then each operation from the innermost out by step(op, the value of its
+// left operand), which folds the right operand itself. A single operation
+// allocates nothing.
+template <typename Follow, typename Leaf, typename Step>
+auto fold_left_chain(
+    const ASTNode* node,
+    Follow follow,
+    Leaf leaf,
+    Step step)
+{
+  auto link = [&](const ASTNode* n) {
+    auto* op = dynamic_cast<const BinaryOp*>(n);
+    return op != nullptr and follow(*op) ? op : nullptr;
+  };
+  const BinaryOp* outer = link(node);
+  if (outer == nullptr) return leaf(node);
+  const BinaryOp* below = link(outer->left);
+  if (below == nullptr) return step(*outer, leaf(outer->left));
+  s::vector<const BinaryOp*> chain{outer};
+  for (; below != nullptr; below = link(below->left))
+    chain.push_back(below);
+  auto value = leaf(chain.back()->left);
+  for (s::size_t i = chain.size(); i-- > 0;)
+    value = step(*chain[i], s::move(value));
+  return value;
 }
 
 // Subscript and substring expressions of a DATA or EQUIVALENCE item.

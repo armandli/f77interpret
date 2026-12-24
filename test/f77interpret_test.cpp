@@ -869,8 +869,9 @@ TEST_F(LexerTest, MultipleStatementsLlnoIncrements) {
 
 TEST_F(LexerTest, LabelOnNonContinuationOnly) {
   Lexer lex(cfg);
-  // Continuation line has digits in cols 0-4 but must NOT emit LABEL
-  std::string src = fmtLabel("10", "X =") + "99999+2\n";
+  // a continuation line has a blank label field (gfortran: Bad
+  // continuation line); only the initial line's label is a LABEL
+  std::string src = fmtLabel("10", "X =") + "     +2\n";
   auto toks = lex.tokenize(src);
   int label_count = 0;
   for (auto& t : toks)
@@ -878,6 +879,8 @@ TEST_F(LexerTest, LabelOnNonContinuationOnly) {
   EXPECT_EQ(label_count, 1);
   EXPECT_EQ(toks[0].type, TT::LABEL);
   EXPECT_EQ(toks[0].value, "10");
+  EXPECT_THROW(lex.tokenize(fmtLabel("10", "X =") + "99999+2\n"),
+               syntax_error);
 }
 
 TEST_F(LexerTest, IntLiteralDisambiguationFromDotOp) {
@@ -1732,6 +1735,140 @@ TEST_F(LexerTest, ContinuedCharConstantNotContinuedThrows) {
             "line 1: unterminated character constant");
 }
 
+// gfortran: "Bad continuation line"; a blank line before it is a comment
+TEST_F(LexerTest, ContinuationLineWithoutStatementThrows) {
+  Lexer lex(cfg);
+  EXPECT_EQ(lex_error(lex, "     +X = 1\n" + fmtLine("END")),
+            "line 1: continuation line without a statement to continue");
+  EXPECT_EQ(lex_error(lex, "C comment\n      \n     +X = 1\n"),
+            "line 3: continuation line without a statement to continue");
+  EXPECT_EQ(lex_error(lex, fmtLine("X = 1") + "C comment\n     ++ 2\n"),
+            "");
+  // a '!' in column 6 with no statement before it starts an initial line
+  // with no code, which continuation lines continue (gfortran); so does a
+  // '0' there; the first continuation line after the '!' one must not have
+  // code in column 7 (gfortran: Bad continuation line)
+  {
+    Lexer first(cfg);
+    auto values = [&](const std::string& src) {
+      std::string out;
+      for (const Token& t : first.tokenize(src))
+        out += t.type == TT::NEWLINE ? std::string("|")
+                                     : std::string(t.value) + " ";
+      return out;
+    };
+    EXPECT_EQ(values("     ! c\n" + fmtLine("X = 1")), "|X = 1 |");
+    EXPECT_EQ(values("     !\n"), "|");
+    EXPECT_EQ(values("     ! c\n     + X = 1\n"), "X = 1 |");
+    EXPECT_EQ(values("     0\n     + X = 1\n"), "X = 1 |");
+    EXPECT_EQ(values("     0! c\n     +X = 1\n"), "X = 1 |");
+    // the second '!' line continues the first with the code c
+    EXPECT_EQ(values("     ! c\n     ! c\n" + fmtLine("X = 1")),
+              "c |X = 1 |");
+    EXPECT_EQ(lex_error(first, "     ! c\n     +X = 1\n"),
+              "line 2: continuation line without a statement to continue");
+    EXPECT_EQ(values("     ! c\n     +! x\n" + fmtLine("X = 1")),
+              "|X = 1 |");
+    // the rule holds across continuation lines whose column 7 is a '!'
+    EXPECT_EQ(lex_error(first, "     ! c\n     +! x\n     +X=2\n"),
+              "line 3: continuation line without a statement to continue");
+    EXPECT_EQ(lex_error(first, "     ! c\n     !!x\n     +X=2\n"),
+              "line 3: continuation line without a statement to continue");
+    // and ends at one whose column 7 is blank
+    EXPECT_EQ(values("     ! c\n     + ! x\n     +X=2\n"), "X = 2 |");
+    EXPECT_EQ(first.count_logical_lines("     ! c\n" + fmtLine("X = 1")), 2);
+    // its '!' comment, or the one filling an initial line's code field,
+    // may run past column 72
+    EXPECT_EQ(values("     !" + std::string(90, 'x') + "\n" +
+                     fmtLine("X = 1")), "|X = 1 |");
+    EXPECT_EQ(values("     0!" + std::string(90, 'x') + "\n" +
+                     fmtLine("X = 1")), "|X = 1 |");
+  }
+  // a continuation line has no label (gfortran: Bad continuation line,
+  // Statement label without statement), also before a tab-format TAB
+  EXPECT_EQ(lex_error(lex, fmtLine("X = 1 +") + "1    + 2\n"),
+            "line 2: continuation line with a label");
+  EXPECT_EQ(lex_error(lex, fmtLine("X = 1 +") + "1\t1 2\n"),
+            "line 2: continuation line with a label");
+  EXPECT_EQ(lex_error(lex, "1    ! c\n" + fmtLine("X = 1")),
+            "line 1: continuation line with a label");
+  // a line holding only a '!' comment is a comment line too: it neither
+  // starts a statement nor ends the one a continuation line goes on with
+  EXPECT_EQ(lex_error(lex, "      ! c\n     + X = 1\n"),
+            "line 2: continuation line without a statement to continue");
+  std::vector<Token> toks = lex.tokenize(fmtLine("X = 1 +") + "      ! c\n"
+                                         "      \n     + 2\n");
+  ASSERT_EQ(toks.size(), 6u);
+  EXPECT_EQ(toks[4].value, "2");
+  EXPECT_EQ(toks[5].type, TT::NEWLINE);
+}
+
+// A line of blanks and a '!' comment is a comment line wherever the '!'
+// stands, except in column 6, where it marks a continuation line (gfortran)
+TEST_F(LexerTest, BangCommentLinesAreCommentLines) {
+  auto values = [&](const std::string& src) {
+    Lexer lex(cfg);
+    std::string out;
+    for (const Token& t : lex.tokenize(src))
+      out += t.type == TT::NEWLINE ? std::string("|")
+                                   : std::string(t.value) + " ";
+    return out;
+  };
+  // b1: '!' in column 4 after a statement
+  EXPECT_EQ(values(fmtLine("X = 1") + "   ! comment\n" + fmtLine("END")),
+            "X = 1 |END |");
+  // b3: between a line and its continuation line
+  EXPECT_EQ(values(fmtLine("X = 1 +") + "  !  comment\n     + 2\n"),
+            "X = 1 + 2 |");
+  // b4: in column 1 as the first line
+  EXPECT_EQ(values("!comment\n" + fmtLine("X = 1")), "X = 1 |");
+  // b6: in column 5 (not a label field)
+  EXPECT_EQ(values("    ! comment\n" + fmtLine("X = 1")), "X = 1 |");
+  // in column 6 it continues the line before
+  EXPECT_EQ(values(fmtLine("X = 1") + "     !+ 2\n"), "X = 1 + 2 |");
+  // but after a label-field TAB it is in the code field: a comment
+  EXPECT_EQ(values(fmtLine("X = 1 +") + "\t    ! c\n     + 2\n"),
+            "X = 1 + 2 |");
+  EXPECT_EQ(values(fmtLine("X = 1 +") + "    \t! c\n     + 2\n"),
+            "X = 1 + 2 |");
+  // inside a constant continued across it: the constant pads to column 72
+  // and goes on with the continuation line
+  EXPECT_EQ(values(fmtLine("C = 'AB") + "   ! x\n     +CD'\n"),
+            "C = 'AB" + std::string(59, ' ') + "CD' |");
+  Lexer lex(cfg);
+  std::string spec;
+  for (const Token& t : lex.tokenize("   10 FORMAT ('AB\n   ! x\n"
+                                     "     +CD')\n"))
+    if (t.type == TT::FORMAT_SPEC) spec += t.value;
+  EXPECT_EQ(spec, "('AB" + std::string(55, ' ') + "CD')");
+}
+
+// A form feed (a page break of old sources) is a blank: a line of blanks
+// and form feeds is a comment line, also between a statement and its
+// continuation and inside a continued constant; in the code field it
+// separates nothing; in a constant it stays.  A vertical tab is not blank
+// (gfortran -std=legacy).
+TEST_F(LexerTest, FormFeedIsBlank) {
+  Lexer lex(cfg);
+  auto values = [&](const std::string& src) {
+    std::string out;
+    for (const Token& t : lex.tokenize(src))
+      out += t.type == TT::NEWLINE ? std::string("|")
+                                   : std::string(t.value) + " ";
+    return out;
+  };
+  EXPECT_EQ(values(fmtLine("X = 1") + "\f\n" + fmtLine("END")),
+            "X = 1 |END |");
+  EXPECT_EQ(values("  \f\f\n" + fmtLine("X = 1")), "X = 1 |");
+  EXPECT_EQ(values(fmtLine("X = 1 +") + "\f\n     + 2\n"), "X = 1 + 2 |");
+  EXPECT_EQ(values(fmtLine("X = 1 \f+ 2")), "X = 1 + 2 |");
+  EXPECT_EQ(values(fmtLine("C = 'A\fB'")), "C = 'A\fB' |");
+  EXPECT_EQ(values(fmtLine("C = 'AB") + "\f\n     +CD'\n"),
+            "C = 'AB" + std::string(59, ' ') + "CD' |");
+  // a vertical tab line is a label field the parser rejects
+  EXPECT_EQ(lex.tokenize("\v\n" + fmtLine("X = 1")).at(0).type, TT::LABEL);
+}
+
 TEST_F(LexerTest, ContinuedHollerith) {
   Lexer lex(cfg);
   // 5 characters, the padding to column 72, then 5 from the next line
@@ -1829,6 +1966,26 @@ TEST_F(LexerTest, BozErrors) {
             "line 1: BOZ constant '1F'X uses the nonstandard postfix form");
   EXPECT_EQ(lex_error(lex, fmtLine("DATA I /'17'o/")),
             "line 1: BOZ constant '17'o uses the nonstandard postfix form");
+}
+
+// parser-type-followups: gfortran -std=legacy reports the postfix form also
+// with blanks or a line end between the constant and its letter (before:
+// expected '/', found 'X'); a name after a constant is no BOZ letter.
+TEST_F(LexerTest, PostfixBozAfterBlanksOrLineEnd) {
+  Lexer lex(cfg);
+  const char* postfix =
+      "BOZ constant '1F'X uses the nonstandard postfix form";
+  EXPECT_EQ(lex_error(lex, fmtLine("DATA I /'1F' X/")),
+            std::string("line 1: ") + postfix);
+  EXPECT_EQ(lex_error(lex, fmtLine("DATA I /'1F'") + "     $X/\n"),
+            std::string("line 2: ") + postfix);
+  EXPECT_EQ(lex_error(lex, fmtLine("DATA I /'1F'") + "     $  X /\n"),
+            std::string("line 2: ") + postfix);
+  EXPECT_EQ(lex_error(lex, fmtLine("DATA I /'1F' Z'1'/")),
+            "line 1: BOZ constant '1F'Z uses the nonstandard postfix form");
+  auto toks = lex.tokenize(fmtLine("DATA C /'1F'/ X /1/") +
+                           fmtLine("C = 'A'") + "     $//X\n");
+  EXPECT_FALSE(hasType(toks, TT::BOZ_LITERAL));
 }
 
 TEST_F(LexerTest, BozLettersStayNames) {

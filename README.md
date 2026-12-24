@@ -45,6 +45,13 @@ Executing a program is not implemented yet: a file given without
 `--debug-parser` is parsed, syntax errors are reported, and the run ends with
 exit code 1. The REPL starts only when no file is given.
 
+Expressions and implied DO lists may nest 256 levels deep (parentheses,
+arguments, subscripts); deeper input is reported as `expression nested too
+deeply (limit 256)`. Statement blocks and operator chains (a sum of any
+number of terms) have no limit. In the `--debug-parser` output, lines
+nested deeper than 100 levels keep the indentation of level 100 and start
+with their depth, as in `[150] DoWhile`.
+
 An `INCLUDE 'name'` line is replaced by the lines of the named file, looked
 up in the main file's directory and then in each `-I` (`--include-path`)
 directory in order, as gfortran does. Errors in included lines name the
@@ -55,7 +62,21 @@ parsed as more statements of one session main program (or, when it starts
 with `SUBROUTINE`, `FUNCTION` or `BLOCK DATA`, as whole units) and its AST
 is printed; a block with an error is reported and discarded, and the
 session goes on. A line starting with 1 to 5 digits and a blank is a
-labelled statement (`10 CONTINUE`).
+labelled statement (`10 CONTINUE`). Column 6 works as in a fixed-form
+file, counting the columns of the input line, not of the prompt: a line
+with five blanks and then a character other than a blank or `0` continues
+the line before it, as does a TAB followed by a digit 1-9:
+
+```
+Y = 1 +
+     $ 2
+```
+
+So do not indent a statement by exactly five blanks (`     X = 1` is a
+continuation line); any other indentation is fine. Lines have no length
+limit. A `GO TO` may branch back to a label of an
+earlier block, but a label it references must be defined by the end of its
+own block.
 
 ## Running Tests
 

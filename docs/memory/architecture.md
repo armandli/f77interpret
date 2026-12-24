@@ -13,6 +13,7 @@ classDiagram
             +Codepoint codepoint
             +int SCSrcCol
             +int SCMaxCol
+            +bool line_limit
             +bool debug_tokenizer
             +bool debug_parser
         }
@@ -60,7 +61,10 @@ classDiagram
             +vector~int~ lnos
             +size_t placed
             +int llno
+            +int stop_quote_lno
             +bool unit_start
+            +bool quote_seen
+            +bool stop_quote_inside
         }
         class FormatScan {
             +size_t count
@@ -80,6 +84,8 @@ classDiagram
             +append_eof(tokens vector~Token~) void
             +take_texts() list~string~
             #isCommentLine(line string) bool
+            #is_blank_line(line string_view) bool
+            #stray_comment(line string_view) bool
             #isContinuationLine(line string) bool
             #label_tab_pos(line string) size_t
             #squeeze(st Squeezed, code string_view, lno int, open OpenLiteral) size_t
@@ -88,6 +94,7 @@ classDiagram
             #flush(tokens vector~Token~, st Squeezed) void
             #scan(tokens vector~Token~, st Squeezed, text string_view, from size_t, int_only bool) void
             #split_statement(tokens vector~Token~, first size_t, st Squeezed, text string_view) void
+            #split_keywords(tokens vector~Token~, first size_t, st Squeezed, text string_view) size_t
             #split_type(tokens vector~Token~, first size_t, st Squeezed, text string_view) void
             #split(tokens vector~Token~, at size_t, length size_t, type TT, st Squeezed, text string_view, int_only bool) void
             #rescan(tokens vector~Token~, at size_t, st Squeezed, text string_view) void
@@ -96,7 +103,9 @@ classDiagram
             #resume_literal(tokens vector~Token~, code string_view, open OpenLiteral) size_t
             #close_literal(tokens vector~Token~, open OpenLiteral) void
             #check_boz(text string_view, lno int) void
-            #check_postfix_boz(literal string_view, code string_view, i size_t, lno int) void
+            #check_postfix_boz(st Squeezed, code string_view, i size_t, lno int) void
+            #note_stop_quote(st Squeezed, code string_view, i size_t, lno int) void
+            #check_stop_code(st Squeezed, open OpenLiteral) void
             #padding(code string_view) size_t
             #keep(text string) string_view
             #emit(tokens vector~Token~, open OpenLiteral) void
@@ -135,7 +144,7 @@ classDiagram
             +content() string
             +source_map() const SourceMap&
             -tokenize()
-            -splice(file path, index uint32_t, open vector~path~) void
+            -splice() void
             -find_include(name string) path
         }
         class TY {
@@ -160,12 +169,17 @@ classDiagram
             +ASTNode()
             +ASTNode(label int)
             +~ASTNode() virtual
+            +take_children(out vector~ASTNode*~) void virtual
+            #delete_children() void
+            #take(out vector~ASTNode*~, child T*)$ void
+            #take_all(out vector~ASTNode*~, list vector~ASTNode*~)$ void
         }
         class CmpStmt {
             +vector~ASTNode*~ stmts
             +CmpStmt()
             +CmpStmt(other CmpStmt)
             +~CmpStmt() override
+            +take_children(out vector~ASTNode*~) void
         }
         class Sub {
             +string_view name
@@ -435,7 +449,7 @@ classDiagram
             <<enumeration>>
             UNIT FMT REC IOSTAT ERR END FILE STATUS ACCESS FORM RECL BLANK
             EXIST OPENED NUMBER NAMED NAME SEQUENTIAL DIRECT FORMATTED
-            UNFORMATTED NEXTREC
+            UNFORMATTED NEXTREC ACTION POSITION
         }
         class IoSpec {
             +ASTNode* value
@@ -504,6 +518,7 @@ classDiagram
             +FunType type
             +string_view name
             +IndexList* sizes
+            +ASTNode* length
             +Decl(type FunType, name string_view, sizes IndexList*, label int)
             +~Decl() override
         }
@@ -555,6 +570,7 @@ classDiagram
             +bool saved
             +bool initialized
             +bool used
+            +bool exec_used
             +bool called
         }
         class SymbolTable {
@@ -575,6 +591,7 @@ classDiagram
         class Expr {
             +unique_ptr~ASTNode~ node
             +FunType type
+            +int depth
         }
         class NameInfo {
             +FunType type
@@ -591,6 +608,8 @@ classDiagram
         }
         class DataRun {
             +long long count
+            +const ASTNode* value
+            +size_t size
             +TY type
             +bool hollerith
             +bool boz
@@ -598,7 +617,7 @@ classDiagram
         class DK {
             <<enumeration>>
             BOUND_VAR ASSUMED_LENGTH SAVED_BLOCK ASSIGNED_GOTO ASSIGNED_FORMAT
-            BLOCK_DATA_COMMON
+            BLOCK_DATA_COMMON LENGTH_VAR AUTOMATIC
         }
         class LR {
             <<enumeration>>
@@ -631,6 +650,12 @@ classDiagram
             +const Token* at
             +FunType type
             +bool call
+            +bool gnu_intrinsic
+        }
+        class GlobalName {
+            +string_view name
+            +const Token* at
+            +const char* kind
         }
         class UK {
             <<enumeration>>
@@ -658,6 +683,10 @@ classDiagram
             +const Token* at
             +Entry* node
         }
+        class PendingEquivalence {
+            +Token at
+            +Equivalence* node
+        }
         class Deferred {
             +const Token* at
             +string_view name
@@ -669,7 +698,7 @@ classDiagram
             +vector~PendingEntry~ entries
             +vector~Block~ blocks
             +vector~LabelRef~ label_refs
-            +vector~Equivalence*~ equivalences
+            +vector~PendingEquivalence~ equivalences
             +vector~string_view~ implicit_params
             +uset~string~ common_blocks
             +uset~string~ entry_names
@@ -677,6 +706,7 @@ classDiagram
             +uset~string~ do_vars
             +umap~int,int~ do_terminals
             +umap~int,LabelDef~ labels
+            +umap~string,const StmtFunc*~ stmt_funcs
             +string_view name
             +string_view function
             +CmpStmt* body
@@ -688,6 +718,7 @@ classDiagram
             +bool implicit_open
             +bool implicit_none
             +bool interface
+            +bool storage_changed
         }
         class typing_h {
             <<free functions>>
@@ -701,6 +732,10 @@ classDiagram
             +sized_type(type TY, len size_t) optional~FunType~
             +real_of_size(size size_t) FunType
             +find_intrinsic(name string_view) optional~reference_wrapper~const IntrinsicInfo~~
+            +is_gnu_intrinsic(name string_view) bool
+            +is_gnu_intrinsic_subroutine(name string_view) bool
+            +intrinsic_accepts(info IntrinsicInfo, type FunType) bool
+            +intrinsic_domain_text(info IntrinsicInfo) string
             +same_type_args(info IntrinsicInfo, args span~const FunType~) bool
             +intrinsic_result(info IntrinsicInfo, args span~const FunType~) FunType
         }
@@ -712,6 +747,12 @@ classDiagram
             +FunType fixed
             +IR rule
             +uint8_t domain
+            +uint8_t min_args
+            +uint8_t max_args
+            +uint8_t kind_index
+            +uint8_t arg_size
+            +uint8_t checked
+            +bool same_kind
         }
         class parser_util_h {
             <<free functions>>
@@ -732,10 +773,19 @@ classDiagram
             +is_hollerith(node ASTNode*) bool
             +is_boz(node ASTNode*) bool
             +boz_bits(text string_view) unsigned long long
+            +hollerith_bits(text string_view, size size_t) unsigned long long
+            +sign_extended(bits unsigned long long, size size_t) long long
             +boz_arguments(name string_view) size_t
             +node_type(node ASTNode*) FunType
+            +fold_left_chain(node ASTNode*, follow Follow, leaf Leaf, step Step) auto
+        }
+        class NestingGuard {
+            +Parser& parser
+            +NestingGuard(parser Parser, at Token, what string_view)
+            +~NestingGuard()
         }
         class Parser {
+            +MAX_NESTING$ int
             -vector~Token~& mTokens
             -const SourceMap* mMap
             -SymbolTable* mSymbols
@@ -745,6 +795,7 @@ classDiagram
             -UnitState mSessionState
             -vector~string_view~ mStmtArgs
             -vector~GlobalRef~ mGlobalRefs
+            -vector~GlobalName~ mGlobalNames
             -vector~size_t~ mMatch
             -umap~const Param*, optional~string~~ mParamChars
             -string_view mStmtName
@@ -752,9 +803,13 @@ classDiagram
             -size_t mPos
             -size_t mEnd
             -Token mEof
+            -size_t mExprDepth
             -long long mDataBudget
+            -size_t mLengthAt
             -int mLabel
+            -int mNesting
             -bool mInterface
+            -bool mExecStmt
             -bool mDirectArg
             +Parser(tokens const vector~Token~&, map const SourceMap*)
             +Parser(tokens vector~Token~&&, map const SourceMap*) deleted
@@ -800,13 +855,20 @@ classDiagram
             #finish_entries() void
             #retype_equivalenced() void
             #equivalent_to_common() uset~string~
+            #check_storage() void
+            #storage_size(name string_view, at Token) optional~long long~
+            #storage_offset(item ASTNode*, at Token) optional~long long~
             #at_unit_header() bool
             #check_unit_name(name Token, what string_view) void
             #check_order(start Token) void
             #note_use(name string_view) void
+            #note_arg_use(name string_view) void
             #note_call(name Token) void
             #add_global_ref(name Token, type FunType, call bool) void
             #check_global_refs(root TransUnit) void
+            #add_global_name(name string_view, at Token, kind const char*) void
+            #check_global_names() void
+            #check_typed(name Token, type FunType, function bool) void
             #parse_unit() unique_ptr~ASTNode~
             #parse_program() unique_ptr~ASTNode~
             #parse_subroutine() unique_ptr~ASTNode~
@@ -816,7 +878,8 @@ classDiagram
             #parse_session_units() vector~const ASTNode*~
             #parse_session_statements() vector~const ASTNode*~
             #parse_body(body CmpStmt, header bool) void
-            #interface_end() bool
+            #at_end_statement() bool
+            #check_end_statement() void
             #parse_dummy_args(alt_returns bool) vector~string_view~
             #is_function_header() bool
             #type_keyword_end(i size_t) size_t
@@ -830,8 +893,9 @@ classDiagram
             #parse_stmt_func(name string_view, type FunType) unique_ptr~ASTNode~
             #parse_specification(body CmpStmt) bool
             #parse_type_decl(body CmpStmt) void
-            #parse_type_spec() FunType
-            #parse_length(type TY) FunType
+            #parse_type_spec(auto_length bool) FunType
+            #parse_length(type TY, auto_length bool) FunType
+            #reparse_length(first size_t) unique_ptr~ASTNode~
             #parse_bounds(name Token, common bool) vector~unique_ptr~ASTNode~~
             #check_bound(bound ASTNode*, name Token, common bool) void
             #set_dims(name Token, dims vector~ASTNode*~) void
@@ -855,12 +919,17 @@ classDiagram
             #non_constant(node ASTNode*, env ConstEnv) ASTNode*
             #non_constant_reason(node ASTNode*) string
             #const_int(node ASTNode*, at Token, env ConstEnv) optional~long long~
+            #int_operation(op BinaryOp, l optional~long long~, r optional~long long~, at Token) optional~long long~
             #const_real(node ASTNode*, at Token) optional~double~
+            #real_operation(op BinaryOp, l optional~double~, r optional~double~, at Token) optional~double~
             #fold_intrinsic(call Call, at Token, env ConstEnv) optional~long long~
             #array_size(sym Symbol, at Token) optional~long long~
             #check_data_item(item ASTNode*, active ConstEnv, at Token) void
             #check_data_element(element Indexing, env ConstEnv, at Token) void
             #check_const_division(node ASTNode*, at Token) void
+            #zero_complex(node ASTNode*, at Token) bool
+            #scan_division(node ASTNode*, at Token) bool
+            #check_const_range(value ASTNode*, target FunType, at Token, what string_view) void
             #check_data_bounds(item ASTNode*, env ConstEnv, at Token, corners bool) void
             #data_runs(item ASTNode*, env ConstEnv, at Token) optional~vector~DataRun~~
             #check_data_lists(variables vector~unique_ptr~ASTNode~~, values vector~unique_ptr~ASTNode~~, at Token) void
@@ -914,6 +983,7 @@ classDiagram
             #parse_not() Expr
             #logical_operands(op_tok Token, op BOP, left Expr, right Expr) FunType
             #parse_relational() Expr
+            #check_comparison(op_tok Token, op BOP, left Expr, right Expr) void
             #parse_concat() Expr
             #parse_additive() Expr
             #parse_signed_term() Expr
@@ -926,12 +996,32 @@ classDiagram
             #parse_array_element(name string_view, type FunType) Expr
             #parse_substring(target Expr) Expr
             #parse_arg_list(alt_returns bool, boz size_t) vector~Expr~
+            #check_stmt_func_args(name Token, args vector~Expr~) void
             #call_type(name Token, info NameInfo, intrinsic optional~reference_wrapper~const IntrinsicInfo~~, args vector~Expr~) FunType
-            #integer_kind_result(name Token, kind Expr) FunType
+            #check_intrinsic_args(name Token, in IntrinsicInfo, args vector~Expr~, typed size_t) void
+            #kind_result(name Token, kind Expr, type TY, result FunType) FunType
         }
         class ASTPrinter {
             +print(out ostream, root ASTNode*) ostream
             +print(out ostream, stmt CmpStmt) ostream
+            #run(out ostream, first Task) ostream
+            #indent(out ostream, depth int) ostream
+            #print_node(out ostream, node ASTNode*, depth int) Tasks
+            #print_cmpstmt(out ostream, stmt CmpStmt, depth int) Tasks
+            #node_task(node ASTNode*, depth int)$ Task
+            #block_task(block CmpStmt, depth int)$ Task
+            #line_task(text string, depth int)$ Task
+        }
+        class Task {
+            +string text
+            +const ASTNode* node
+            +const CmpStmt* block
+            +int depth
+            +PK kind
+        }
+        class PK {
+            <<enumeration>>
+            NODE BLOCK LINE
         }
         class TokenDebugPrinter {
             +print(token Token) void
@@ -969,6 +1059,7 @@ classDiagram
     LabelDef --> LK : kind
     LabelRef --> LR : kind
     Parser --> GlobalRef : checked after parse
+    Parser --> GlobalName : checked after parse
     Interface --> ASTNode : owns bodies
     Parser --> Token : consumes
     Parser --> TransUnit : produces
@@ -978,6 +1069,9 @@ classDiagram
     Parser --> UnitState : owns
     Parser --> typing_h : types expressions and intrinsics
     Parser --> parser_util_h : uses
+    Parser --> NestingGuard : one per nesting level (MAX_NESTING)
+    ASTPrinter --> Task : stack of tasks
+    Task --> PK : kind
     UnitState --> Deferred : queues END checks
     UnitState --> Construct : open IF and DO stack
     UnitState --> PendingEntry : ENTRY checks at END
@@ -986,6 +1080,8 @@ classDiagram
     Parser --> IOK : I/O statement kind
     Construct --> CmpStmt : appends to (non-owning)
     PendingEntry ..> Entry : non-owning
+    UnitState --> PendingEquivalence : storage checks at END
+    PendingEquivalence ..> Equivalence : non-owning
     Parser --> ConstEnv : implied-DO scope
     Parser --> DataRun : checks DATA lists
     Deferred --> DK : kind
@@ -1123,6 +1219,7 @@ classDiagram
     Decl --|> ASTNode : extends
     Decl --> FunType : type
     Decl --> IndexList : sizes (of Bound)
+    Decl --> ASTNode : length (non-constant CHARACTER length)
     FunType --> TY : uses
     FunType --> fun_type_h : size from default_size
     FunType --> VT : uses

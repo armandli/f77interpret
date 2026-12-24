@@ -14,8 +14,6 @@
 #include <fun_type.h>
 #include <symbol_table.h>
 
-#define DELETE_IF(ptr) do { if ((ptr) != nullptr) delete (ptr); } while (false)
-
 namespace f77i {
 
 enum class BOP : int {
@@ -28,12 +26,48 @@ enum class UOP : int {
 
 static constexpr int kInvalidLabel = -1;
 
+// A node owns the nodes its pointers (and CmpStmt bodies) point to. A tree
+// is freed without recursion, since deep ones (300000 nested DO WHILE
+// loops, a sum of 100000 terms) would overflow the stack: a node's
+// destructor detaches its children (take_children) and deletes them from a
+// worklist, detaching theirs first, so each child's own destructor finds
+// nothing left to delete.
 struct ASTNode {
   ASTNode() : label(kInvalidLabel) {}
   explicit ASTNode(int label) : label(label) {}
   virtual ~ASTNode() = default;
 
+  // Moves the pointers to the nodes this node owns to out and leaves none
+  // behind.
+  virtual void take_children(s::vector<ASTNode*>& /*out*/) {}
+
   int label;
+
+protected:
+  // In the destructor of a node that owns others.
+  void delete_children() {
+    s::vector<ASTNode*> nodes;
+    take_children(nodes);
+    while (not nodes.empty()) {
+      ASTNode* node = nodes.back();
+      nodes.pop_back();
+      node->take_children(nodes);
+      delete node;
+    }
+  }
+  template <typename T>
+  static void take(s::vector<ASTNode*>& out, T*& child) {
+    if (child != nullptr) out.push_back(child);
+    child = nullptr;
+  }
+  static void take_all(
+      s::vector<ASTNode*>& out,
+      s::vector<ASTNode*>& list)
+  {
+    for (ASTNode* node : list)
+      if (node != nullptr) out.push_back(node);
+    list.clear();
+  }
 };
 
 struct CmpStmt : ASTNode {
@@ -41,10 +75,9 @@ struct CmpStmt : ASTNode {
 
   CmpStmt() = default;
   CmpStmt(CmpStmt&& other) : ASTNode(other.label), stmts(s::move(other.stmts)) {}
-  ~CmpStmt() override {
-    for (ASTNode* node : stmts) {
-      DELETE_IF(node);
-    }
+  ~CmpStmt() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take_all(out, stmts);
   }
 };
 
@@ -82,10 +115,11 @@ struct If : ASTNode {
     conditions.push_back(condition);
     blocks.emplace_back();
   }
-  ~If() override {
-    for (ASTNode* node : conditions) {
-      DELETE_IF(node);
-    }
+  ~If() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take_all(out, conditions);
+    for (CmpStmt& block : blocks)
+      take_all(out, block.stmts);
   }
 };
 
@@ -109,11 +143,13 @@ struct Do : ASTNode {
       int label = kInvalidLabel)
     : ASTNode(label), variable(variable), first(first), last(last),
       step(step), body(), terminal(terminal) {}
-  ~Do() override {
-    DELETE_IF(variable);
-    DELETE_IF(first);
-    DELETE_IF(last);
-    DELETE_IF(step);
+  ~Do() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, variable);
+    take(out, first);
+    take(out, last);
+    take(out, step);
+    take_all(out, body.stmts);
   }
 };
 
@@ -126,8 +162,10 @@ struct DoWhile : ASTNode {
 
   DoWhile(ASTNode* condition, int terminal, int label = kInvalidLabel)
     : ASTNode(label), condition(condition), body(), terminal(terminal) {}
-  ~DoWhile() override {
-    DELETE_IF(condition);
+  ~DoWhile() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, condition);
+    take_all(out, body.stmts);
   }
 };
 
@@ -149,9 +187,10 @@ struct Assign : ASTNode {
 
   Assign(ASTNode* variable, ASTNode* expr, int label = kInvalidLabel)
     : ASTNode(label), variable(variable), expr(expr) {}
-  ~Assign() override {
-    DELETE_IF(variable);
-    DELETE_IF(expr);
+  ~Assign() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, variable);
+    take(out, expr);
   }
 };
 
@@ -165,9 +204,10 @@ struct BinaryOp : ASTNode {
     : ASTNode(label), op(op), left(left), right(right), rtype(rtype) {
     assert(op != BOP::UNKNOWN);
   }
-  ~BinaryOp() override {
-    DELETE_IF(left);
-    DELETE_IF(right);
+  ~BinaryOp() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, left);
+    take(out, right);
   }
 };
 
@@ -180,8 +220,9 @@ struct UnaryOp : ASTNode {
     : ASTNode(label), op(op), expr(expr), rtype(rtype) {
     assert(op != UOP::UNKNOWN);
   }
-  ~UnaryOp() override {
-    DELETE_IF(expr);
+  ~UnaryOp() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, expr);
   }
 };
 
@@ -227,8 +268,9 @@ struct Goto : ASTNode {
 
   Goto(ASTNode* var, s::vector<int> labels, int label = kInvalidLabel)
     : ASTNode(label), var(var), labels(s::move(labels)) {}
-  ~Goto() override {
-    DELETE_IF(var);
+  ~Goto() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, var);
   }
 };
 
@@ -243,8 +285,9 @@ struct ComputedGoto : ASTNode {
       ASTNode* index,
       int label = kInvalidLabel)
     : ASTNode(label), labels(s::move(labels)), index(index) {}
-  ~ComputedGoto() override {
-    DELETE_IF(index);
+  ~ComputedGoto() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, index);
   }
 };
 
@@ -255,8 +298,9 @@ struct ArithIf : ASTNode {
 
   ArithIf(ASTNode* expr, s::array<int, 3> labels, int label = kInvalidLabel)
     : ASTNode(label), expr(expr), labels(labels) {}
-  ~ArithIf() override {
-    DELETE_IF(expr);
+  ~ArithIf() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, expr);
   }
 };
 
@@ -267,8 +311,9 @@ struct AssignLabel : ASTNode {
 
   AssignLabel(ASTNode* variable, int target, int label = kInvalidLabel)
     : ASTNode(label), variable(variable), target(target) {}
-  ~AssignLabel() override {
-    DELETE_IF(variable);
+  ~AssignLabel() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, variable);
   }
 };
 
@@ -309,13 +354,10 @@ struct Data : ASTNode {
       s::vector<ASTNode*> values,
       int label = kInvalidLabel)
     : ASTNode(label), variables(s::move(variables)), values(s::move(values)) {}
-  ~Data() override {
-    for (ASTNode* node : variables) {
-      DELETE_IF(node);
-    }
-    for (ASTNode* node : values) {
-      DELETE_IF(node);
-    }
+  ~Data() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take_all(out, variables);
+    take_all(out, values);
   }
 };
 
@@ -326,9 +368,10 @@ struct Repeat : ASTNode {
 
   Repeat(ASTNode* count, ASTNode* value, int label = kInvalidLabel)
     : ASTNode(label), count(count), value(value) {}
-  ~Repeat() override {
-    DELETE_IF(count);
-    DELETE_IF(value);
+  ~Repeat() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, count);
+    take(out, value);
   }
 };
 
@@ -350,14 +393,13 @@ struct ImpliedDo : ASTNode {
       int label = kInvalidLabel)
     : ASTNode(label), items(s::move(items)), variable(variable),
       first(first), last(last), step(step) {}
-  ~ImpliedDo() override {
-    for (ASTNode* node : items) {
-      DELETE_IF(node);
-    }
-    DELETE_IF(variable);
-    DELETE_IF(first);
-    DELETE_IF(last);
-    DELETE_IF(step);
+  ~ImpliedDo() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take_all(out, items);
+    take(out, variable);
+    take(out, first);
+    take(out, last);
+    take(out, step);
   }
 };
 
@@ -369,9 +411,10 @@ struct Bound : ASTNode {
 
   Bound(ASTNode* lower, ASTNode* upper, int label = kInvalidLabel)
     : ASTNode(label), lower(lower), upper(upper) {}
-  ~Bound() override {
-    DELETE_IF(lower);
-    DELETE_IF(upper);
+  ~Bound() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, lower);
+    take(out, upper);
   }
 };
 
@@ -402,10 +445,9 @@ struct Dimension : ASTNode {
 
   Dimension(s::string_view variable = {}, s::vector<ASTNode*> dimensions = {}, int label = kInvalidLabel)
     : ASTNode(label), variable(variable), dimensions(s::move(dimensions)) {}
-  ~Dimension() override {
-    for (ASTNode* node : dimensions) {
-      DELETE_IF(node);
-    }
+  ~Dimension() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take_all(out, dimensions);
   }
 };
 
@@ -416,8 +458,9 @@ struct Stop : ASTNode {
 
   Stop(ASTNode* message = nullptr, int label = kInvalidLabel)
     : ASTNode(label), message(message) {}
-  ~Stop() override {
-    DELETE_IF(message);
+  ~Stop() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, message);
   }
 };
 
@@ -427,8 +470,9 @@ struct Pause : ASTNode {
 
   Pause(ASTNode* message = nullptr, int label = kInvalidLabel)
     : ASTNode(label), message(message) {}
-  ~Pause() override {
-    DELETE_IF(message);
+  ~Pause() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, message);
   }
 };
 
@@ -459,10 +503,9 @@ struct Interface : ASTNode {
 
   explicit Interface(s::string_view name, int label = kInvalidLabel)
     : ASTNode(label), name(name), bodies() {}
-  ~Interface() override {
-    for (ASTNode* node : bodies) {
-      DELETE_IF(node);
-    }
+  ~Interface() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take_all(out, bodies);
   }
 };
 
@@ -473,10 +516,9 @@ struct Equivalence : ASTNode {
 
   Equivalence(s::vector<ASTNode*> items, int label = kInvalidLabel)
     : ASTNode(label), items(s::move(items)) {}
-  ~Equivalence() override {
-    for (ASTNode* node : items) {
-      DELETE_IF(node);
-    }
+  ~Equivalence() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take_all(out, items);
   }
 };
 
@@ -506,8 +548,9 @@ struct Param : ASTNode {
       int label = kInvalidLabel)
     : ASTNode(label), name(name), value(value), int_value(), real_value(),
       type(type) {}
-  ~Param() override {
-    DELETE_IF(value);
+  ~Param() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, value);
   }
 };
 
@@ -524,11 +567,12 @@ struct Save : ASTNode {
   ~Save() override = default;
 };
 
-// I/O specifier names (F77 12.8, 12.10).
+// I/O specifier names (F77 12.8, 12.10), plus the Fortran 90 ACTION and
+// POSITION of OPEN and INQUIRE that legacy code uses (ADR-030).
 enum class IOS : int {
   UNIT, FMT, REC, IOSTAT, ERR, END, FILE, STATUS, ACCESS, FORM, RECL, BLANK,
   EXIST, OPENED, NUMBER, NAMED, NAME, SEQUENTIAL, DIRECT, FORMATTED,
-  UNFORMATTED, NEXTREC,
+  UNFORMATTED, NEXTREC, ACTION, POSITION,
 };
 
 // One specifier of an I/O statement. value is an expression, a variable the
@@ -551,14 +595,12 @@ struct IoStmt : ASTNode {
 
   explicit IoStmt(int label = kInvalidLabel)
     : ASTNode(label), specs(), items(), format(nullptr) {}
-  ~IoStmt() override {
-    for (IoSpec& spec : specs) {
-      DELETE_IF(spec.value);
-    }
-    for (ASTNode* node : items) {
-      DELETE_IF(node);
-    }
-    DELETE_IF(format);
+  ~IoStmt() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    for (IoSpec& spec : specs)
+      take(out, spec.value);
+    take_all(out, items);
+    take(out, format);
   }
 
   // the specifier of kind, nullptr when absent
@@ -618,8 +660,9 @@ struct Return : ASTNode {
 
   Return(ASTNode* expr, int label = kInvalidLabel)
     : ASTNode(label), expr(expr), rtype(TY::UNKNOWN) {}
-  ~Return() override {
-    DELETE_IF(expr);
+  ~Return() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, expr);
   }
 };
 
@@ -630,10 +673,9 @@ struct Call : ASTNode {
 
   Call(s::string_view name, s::vector<ASTNode*>&& arguments, FunType rtype, int label = kInvalidLabel)
     : ASTNode(label), name(name), arguments(s::move(arguments)), rtype(rtype) {}
-  ~Call() override {
-    for (ASTNode* node : arguments) {
-      DELETE_IF(node);
-    }
+  ~Call() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take_all(out, arguments);
   }
 };
 
@@ -651,10 +693,9 @@ struct IndexList : ASTNode {
 
   IndexList(s::vector<ASTNode*>&& indexes, int label = kInvalidLabel)
     : ASTNode(label), indexes(s::move(indexes)) {}
-  ~IndexList() override {
-    for (ASTNode* node : indexes) {
-      DELETE_IF(node);
-    }
+  ~IndexList() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take_all(out, indexes);
   }
 };
 
@@ -665,23 +706,29 @@ struct Indexing : ASTNode {
 
   Indexing(Var* variable, IndexList* indexes, FunType rtype, int label = kInvalidLabel)
     : ASTNode(label), variable(variable), indexes(indexes), rtype(rtype) {}
-  ~Indexing() override {
-    DELETE_IF(variable);
-    DELETE_IF(indexes);
+  ~Indexing() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, variable);
+    take(out, indexes);
   }
 };
 
 // One entity of a type statement; sizes holds its Bound nodes, nullptr for
-// a scalar.
+// a scalar. length is the INTEGER expression of a CHARACTER*(expr) length
+// that is not constant (a dummy's or an automatic object's, evaluated on
+// entry to the subprogram; type is then CHARACTER*(*)), else nullptr.
 struct Decl : ASTNode {
   FunType type;
   s::string_view name;
   IndexList* sizes;
+  ASTNode* length = nullptr;
 
   Decl(FunType type, s::string_view name, IndexList* sizes, int label = kInvalidLabel)
     : ASTNode(label), type(type), name(name), sizes(sizes) {}
-  ~Decl() override {
-    DELETE_IF(sizes);
+  ~Decl() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, sizes);
+    take(out, length);
   }
 };
 
@@ -691,10 +738,9 @@ struct TransUnit : ASTNode {
   s::vector<ASTNode*> units;
 
   TransUnit() = default;
-  ~TransUnit() override {
-    for (ASTNode* node : units) {
-      DELETE_IF(node);
-    }
+  ~TransUnit() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take_all(out, units);
   }
 };
 
@@ -708,8 +754,9 @@ struct BlockData : ASTNode {
   ~BlockData() override = default;
 };
 
-// variable(first:last); target is a Var or an Indexing, first and last are
-// nullptr when omitted.
+// variable(first:last); target is a Var, an Indexing or a character
+// constant Lit ('(I5)X'(1:4), Fortran 90, accepted by gfortran -std=legacy);
+// first and last are nullptr when omitted.
 struct Substring : ASTNode {
   ASTNode* target;
   ASTNode* first;
@@ -723,10 +770,11 @@ struct Substring : ASTNode {
       FunType rtype,
       int label = kInvalidLabel)
     : ASTNode(label), target(target), first(first), last(last), rtype(rtype) {}
-  ~Substring() override {
-    DELETE_IF(target);
-    DELETE_IF(first);
-    DELETE_IF(last);
+  ~Substring() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, target);
+    take(out, first);
+    take(out, last);
   }
 };
 
@@ -744,13 +792,12 @@ struct StmtFunc : ASTNode {
       int label = kInvalidLabel)
     : ASTNode(label), name(name), parameters(s::move(parameters)),
       expr(expr), rtype(rtype) {}
-  ~StmtFunc() override {
-    DELETE_IF(expr);
+  ~StmtFunc() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, expr);
   }
 };
 
 } // namespace f77i
-
-#undef DELETE_IF
 
 #endif // F77INTERPRET_PARSER_AST_H

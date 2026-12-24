@@ -32,6 +32,13 @@ bool header_without_end(const s::vector<Token>& tokens) {
   return function;
 }
 
+// Interactive lines have no length limit (ADR-037).
+Config interactive(const Config& conf) {
+  Config copy = conf;
+  copy.line_limit = false;
+  return copy;
+}
+
 } // anonymous namespace
 
 InteractiveSourceFile::InteractiveSourceFile(const Config& conf)
@@ -43,7 +50,8 @@ void InteractiveSourceFile::append(s::string_view text) {
   s::erase(block, '\r');
   if (block.empty() || block.back() != '\n')
     block += '\n';
-  Lexer lexer(mConf);
+  Config conf = interactive(mConf);
+  Lexer lexer(conf);
   // the block's lines are counted even when it fails, so that later
   // blocks keep naming their input lines
   int start = mNextLno;
@@ -53,7 +61,7 @@ void InteractiveSourceFile::append(s::string_view text) {
   const s::string& stable_ref = mLines.back();
   s::vector<Token> new_tokens = lexer.tokenize(stable_ref, start);
   if (header_without_end(new_tokens)) {
-    lexer = Lexer(mConf);
+    lexer = Lexer(conf);
     new_tokens = lexer.tokenize(stable_ref, start, false);
   }
   for (auto& tok : new_tokens)
@@ -67,7 +75,7 @@ void InteractiveSourceFile::append(s::string_view text) {
 void InteractiveSourceFile::reject_include(
     s::string_view text, int start) const
 {
-  Lexer lexer(mConf);
+  Lexer lexer(interactive(mConf));
   int lno = start;
   for (s::size_t pos = 0; pos < text.size(); ++lno) {
     s::size_t nl = s::min(text.find('\n', pos), text.size());

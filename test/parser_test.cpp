@@ -1,7 +1,10 @@
+#include <cstddef>
+
 #include <filesystem>
 #include <initializer_list>
 #include <memory>
 #include <sstream>
+#include <streambuf>
 #include <string>
 #include <vector>
 
@@ -31,6 +34,51 @@ std::string target(TY type) {
   return type == TY::LOGICAL ? "LOGICAL"
        : type == TY::CHARACTER ? "CHARACTER*64" : "REAL";
 }
+
+// One fixed-form statement over as many continuation lines as it needs,
+// 60 characters of code each: line k (from 0) holds code[60 k, 60 k + 60).
+std::string continued(const std::string& code) {
+  std::string out;
+  for (std::size_t i = 0; i < code.size(); i += 60)
+    out += (i == 0 ? "      " : "     +") + code.substr(i, 60) + "\n";
+  return out;
+}
+
+std::string repeated(const std::string& text, int n) {
+  std::string out;
+  for (int i = 0; i < n; ++i)
+    out += text;
+  return out;
+}
+
+// Counts what is written to it, so that a large printout needs no memory.
+struct CountingBuf : std::streambuf {
+  std::size_t bytes = 0;
+  std::size_t lines = 0;
+  std::string last_line;  // the last line written, without its newline
+  std::string line;
+
+protected:
+  int_type overflow(int_type c) override {
+    if (c != traits_type::eof()) put(traits_type::to_char_type(c));
+    return c;
+  }
+  std::streamsize xsputn(const char* text, std::streamsize n) override {
+    for (std::streamsize i = 0; i < n; ++i)
+      put(text[i]);
+    return n;
+  }
+  void put(char c) {
+    ++bytes;
+    if (c != '\n') {
+      line += c;
+      return;
+    }
+    ++lines;
+    last_line = line;
+    line.clear();
+  }
+};
 
 } // namespace
 
@@ -740,6 +788,149 @@ TEST_F(ParserTest, AssignmentConversions) {
   EXPECT_EQ(error_of(decls + source({"X = L + I", "END"})), "");
 }
 
+// ============================================================
+// parser-type-followups (gfortran -std=legacy probes)
+// ============================================================
+
+// Numeric operands compare with each other, COMPLEX only by .EQ. and .NE.
+// ("COMPLEX quantities cannot be compared at (1)"); CHARACTER with
+// CHARACTER; LOGICALs not at all ("Logicals at (1) must be compared with
+// .eqv. instead of .eq.", .neqv. for every other operator); any other pair
+// is "Operands of comparison operator '.eq.' at (1) are
+// CHARACTER(2)/INTEGER(4)".
+TEST_F(ParserTest, RelationalOperandTypes) {
+  const std::string decls = source({
+    "CHARACTER*2 C", "LOGICAL L, M", "LOGICAL*1 L1", "INTEGER*2 I2",
+    "DOUBLE PRECISION D", "COMPLEX Z",
+  });
+  struct Case { const char* expr; const char* error; };
+  const Case cases[] = {
+    {"C .EQ. 1", "operands of comparison operator '.EQ.' are "
+                 "CHARACTER*2/INTEGER"},
+    {"1 .EQ. C", "operands of comparison operator '.EQ.' are "
+                 "INTEGER/CHARACTER*2"},
+    {"C .LT. 1.0", "operands of comparison operator '.LT.' are "
+                   "CHARACTER*2/REAL"},
+    {"I2 .NE. C(1:1)", "operands of comparison operator '.NE.' are "
+                       "INTEGER*2/CHARACTER*(*)"},
+    {"C .EQ. L", "operands of comparison operator '.EQ.' are "
+                 "CHARACTER*2/LOGICAL"},
+    {"C .GE. Z", "operands of comparison operator '.GE.' are "
+                 "CHARACTER*2/COMPLEX"},
+    {"L .LT. 1", "operands of comparison operator '.LT.' are "
+                 "LOGICAL/INTEGER"},
+    {"L .EQ. 1", "operands of comparison operator '.EQ.' are "
+                 "LOGICAL/INTEGER"},
+    {"D .GT. L1", "operands of comparison operator '.GT.' are "
+                  "DOUBLE PRECISION/LOGICAL*1"},
+    {"L .EQ. Z", "operands of comparison operator '.EQ.' are "
+                 "LOGICAL/COMPLEX"},
+    {"L .EQ. M", "LOGICAL operands must be compared with .EQV. instead of "
+                 ".EQ."},
+    {"L .NE. .TRUE.", "LOGICAL operands must be compared with .NEQV. "
+                      "instead of .NE."},
+    {"L1 .LT. M", "LOGICAL operands must be compared with .NEQV. instead "
+                  "of .LT."},
+    {"(X .LT. 1) .EQ. (X .GT. 2)", "LOGICAL operands must be compared "
+                                   "with .EQV. instead of .EQ."},
+    {"Z .LT. 1", "COMPLEX operands cannot be compared with .LT."},
+    {"2.0 .GE. Z", "COMPLEX operands cannot be compared with .GE."},
+    {"D .LE. Z", "COMPLEX operands cannot be compared with .LE."},
+  };
+  for (const Case& c : cases)
+    EXPECT_EQ(error_of(decls + source({std::string("L = ") + c.expr})),
+              std::string("line 7: ") + c.error)
+        << c.expr;
+  EXPECT_EQ(error_of(decls + source({
+                "L = C .LT. 'AB'", "L = C(1:1) .GE. C", "L = Z .EQ. 1",
+                "L = Z .NE. D", "L = I2 .LT. D", "L = X .GT. 1",
+                "L = L .EQV. M", "END"})),
+            "");
+  // UNKNOWN operands stay silent: LOGICAL + INTEGER
+  EXPECT_EQ(error_of(decls + source({"L = L + 1 .EQ. C", "END"})), "");
+}
+
+// gfortran -std=legacy converts a statement function value to its type as
+// in an assignment: "Cannot convert LOGICAL(4) to REAL(4)".
+TEST_F(ParserTest, StatementFunctionConversions) {
+  struct Case { std::vector<std::string> lines; const char* error; };
+  const std::vector<Case> cases = {
+    {{"REAL F", "F(X) = .TRUE."}, "line 2: cannot convert LOGICAL to REAL"},
+    {{"LOGICAL L", "F(L) = L"}, "line 2: cannot convert LOGICAL to REAL"},
+    {{"CHARACTER*2 C", "C(X) = 1"},
+     "line 2: cannot convert INTEGER to CHARACTER*2"},
+    {{"INTEGER F", "F(X) = 'AB'"},
+     "line 2: cannot convert CHARACTER*2 to INTEGER"},
+    {{"DOUBLE PRECISION F", "LOGICAL*1 L", "F(L) = L"},
+     "line 3: cannot convert LOGICAL*1 to DOUBLE PRECISION"},
+  };
+  for (const Case& c : cases) {
+    std::string text;
+    for (const std::string& line : c.lines) text += source({line});
+    EXPECT_EQ(error_of(text + source({"END"})), c.error) << text;
+  }
+  EXPECT_EQ(error_of(source({"LOGICAL F", "CHARACTER*4 G", "F(I) = I",
+                             "H(X) = 2HAB", "G(X) = 'AB'", "K(X) = X",
+                             "END"})),
+            "");
+}
+
+// A statement function reference passes as many arguments as it has
+// dummies, each of the dummy's type and kind (gfortran: "Type mismatch in
+// argument 'x' at (1); passed INTEGER(4) to REAL(4)", "Missing actual
+// argument for argument 'y'", "More actual than formal arguments"); a
+// Hollerith constant fits any dummy, CHARACTER of any length a CHARACTER
+// one (a shorter one is a gfortran warning).
+TEST_F(ParserTest, StatementFunctionArguments) {
+  const std::string decls = source({
+    "LOGICAL L, M", "LOGICAL*1 L1", "INTEGER*2 I2", "CHARACTER*4 C",
+    "F(X) = X + 1", "G(X, Y) = X + Y", "N(I) = I", "L(M) = M",
+    "K(C) = 1", "M1(L1) = 1",
+  });
+  struct Case { const char* stmt; const char* error; };
+  const Case cases[] = {
+    {"Y = F(1)", "type mismatch in argument 'X' of statement function 'F': "
+                 "passed INTEGER to REAL"},
+    {"Y = F(1.0D0)", "type mismatch in argument 'X' of statement function "
+                     "'F': passed DOUBLE PRECISION to REAL"},
+    {"Y = F(.TRUE.)", "type mismatch in argument 'X' of statement function "
+                      "'F': passed LOGICAL to REAL"},
+    {"Y = F('AB')", "type mismatch in argument 'X' of statement function "
+                    "'F': passed CHARACTER*2 to REAL"},
+    {"Y = N(I2)", "type mismatch in argument 'I' of statement function "
+                  "'N': passed INTEGER*2 to INTEGER"},
+    {"Y = M1(.TRUE.)", "type mismatch in argument 'L1' of statement "
+                       "function 'M1': passed LOGICAL to LOGICAL*1"},
+    {"Y = K(1)", "type mismatch in argument 'C' of statement function "
+                 "'K': passed INTEGER to CHARACTER*4"},
+    {"Y = G(1.0)", "missing actual argument for argument 'Y' of statement "
+                   "function 'G'"},
+    {"Y = F()", "missing actual argument for argument 'X' of statement "
+                "function 'F'"},
+    {"Y = F(1.0, 2.0)", "more actual than formal arguments in reference to "
+                        "statement function 'F'"},
+    {"H(Z) = F(Z) + F(I)", "type mismatch in argument 'X' of statement "
+                           "function 'F': passed INTEGER to REAL"},
+  };
+  for (const Case& c : cases)
+    EXPECT_EQ(error_of(decls + source({c.stmt})),
+              std::string("line 11: ") + c.error)
+        << c.stmt;
+  EXPECT_EQ(error_of(decls + source({
+                "Y = F(2.0) + G(X, F(X)) + N(3) + K('AB') + K('ABCDEF')",
+                "Y = F(2HAB) + N(4HABCD)", "IF (L(X .GT. 1)) STOP",
+                "Y = M1(L1) + F(Q) + F(Y + X)", "END"})),
+            "");
+  // gfortran: "Rank mismatch in argument 'x' at (1) (scalar and rank-1)"
+  EXPECT_EQ(error_of(source({"DIMENSION A(3)", "F(X) = X", "R = F(A)",
+                             "END"})),
+            "line 3: rank mismatch in argument 'X' of statement function "
+            "'F': passed the array 'A' to a scalar");
+  EXPECT_EQ(error_of(source({"DIMENSION A(3)", "F(X) = X", "R = F(A(1))",
+                             "END"})),
+            "");
+}
+
 TEST_F(ParserTest, Literals) {
   struct Case { const char* expr; TY type; std::size_t size; };
   const Case cases[] = {
@@ -788,7 +979,7 @@ TEST_F(ParserTest, ResultTypes) {
     {"DBLE(I)", TY::DOUBLE},
     {"CMPLX(R, R)", TY::COMPLEX},
     {"CHAR(65)", TY::CHARACTER},
-    {"ICHAR(C)", TY::INTEGER},
+    {"ICHAR(C(1:1))", TY::INTEGER},
     {"LGE(C, C)", TY::LOGICAL},
     {"REAL(I)", TY::REAL},
     {"DINT(D)", TY::DOUBLE},
@@ -893,6 +1084,235 @@ TEST_F(ParserTest, DebugPrinterShowsTree) {
             std::string::npos);
   EXPECT_NE(text.find("Substring { rtype=CHARACTER*(*) }"),
             std::string::npos);
+}
+
+// ============================================================
+// Deep nesting (ADR-045): no input overflows the stack
+// ============================================================
+
+// The tree is freed with a worklist: 300000 nested DO WHILE loops (built
+// directly, parsing them would take seconds in a Debug build) and a sum of
+// 300000 terms overflowed the stack in the recursive destructors.
+TEST(AstTeardownTest, DeepTreesAreFreedWithoutRecursion) {
+  auto root = std::make_unique<TransUnit>();
+  auto* prog = new Prog("P", CmpStmt());
+  root->units.push_back(prog);
+  CmpStmt* body = &prog->body;
+  for (int i = 0; i < 300000; ++i) {
+    auto* loop = new DoWhile(new Lit(FunType(TY::LOGICAL), ".TRUE."),
+                             kInvalidLabel);
+    body->stmts.push_back(loop);
+    body = &loop->body;
+  }
+  ASTNode* sum = new Lit(FunType(TY::INTEGER), "1");
+  for (int i = 0; i < 300000; ++i)
+    sum = new BinaryOp(BOP::ADD, sum, new Lit(FunType(TY::INTEGER), "1"),
+                       FunType(TY::INTEGER));
+  body->stmts.push_back(new Assign(new Var("X", FunType(TY::INTEGER)), sum));
+  // an IF block nest, and a power tower nested to the right
+  auto* outer = new If(new Lit(FunType(TY::LOGICAL), ".TRUE."));
+  prog->body.stmts.push_back(outer);
+  CmpStmt* block = &outer->blocks[0];
+  for (int i = 0; i < 300000; ++i) {
+    auto* inner = new If(new Lit(FunType(TY::LOGICAL), ".TRUE."));
+    block->stmts.push_back(inner);
+    block = &inner->blocks[0];
+  }
+  ASTNode* tower = new Lit(FunType(TY::INTEGER), "1");
+  for (int i = 0; i < 300000; ++i)
+    tower = new BinaryOp(BOP::POW, new Lit(FunType(TY::INTEGER), "1"), tower,
+                         FunType(TY::INTEGER));
+  block->stmts.push_back(new Assign(new Var("X", FunType(TY::INTEGER)),
+                                    tower));
+  root.reset();
+  SUCCEED();
+}
+
+// The printer keeps its work on a stack, and lines deeper than 100 levels
+// are indented as at level 100 with their depth in brackets: 20000 nested
+// DO WHILE loops, or DO loops sharing a terminal, crashed after 30-60 s of
+// output that grew with the square of the depth.
+TEST_F(ParserTest, DeepStatementNestsPrintLinearly) {
+  const int n = 20000;
+  std::string text = "      LOGICAL L\n" +
+                     repeated("      DO WHILE (L)\n", n) + "      X = 1\n" +
+                     repeated("      END DO\n", n);
+  for (int i = 0; i < n; ++i)
+    text += "      DO 10 I" + std::to_string(i) + " = 1, 2\n";
+  text += "   10 CONTINUE\n      END\n";
+  mTree = parse(text);
+  CountingBuf buf;
+  std::ostream out(&buf);
+  ASTPrinter().print(out, mTree.get());
+  // TransUnit, Prog, CmpStmt [ ]; Decl; per DO WHILE: DoWhile,
+  // condition:, Var, body:, CmpStmt [ ]; the assignment's 5 lines; per DO:
+  // Do, variable:, Var, first:, Lit, last:, Lit, body:, CmpStmt [ ];
+  // Continue
+  EXPECT_EQ(buf.lines, 5u + 6u * n + 5u + 10u * n + 1u);
+  EXPECT_LT(buf.bytes, 300u * buf.lines);
+  EXPECT_EQ(buf.last_line, "    ]");
+  std::ostringstream shallow;
+  ASTPrinter().print(shallow, parse(source({
+    "DO WHILE (.TRUE.)", "DO WHILE (.TRUE.)", "END DO", "END DO", "END",
+  })).get());
+  EXPECT_EQ(shallow.str(),
+            "TransUnit\n"
+            "  Prog { name=\"\" }\n"
+            "    CmpStmt [\n"
+            "      DoWhile\n"
+            "        condition:\n"
+            "          Lit { type=LOGICAL, value=\".TRUE.\" }\n"
+            "        body:\n"
+            "          CmpStmt [\n"
+            "            DoWhile\n"
+            "              condition:\n"
+            "                Lit { type=LOGICAL, value=\".TRUE.\" }\n"
+            "              body:\n"
+            "                CmpStmt [\n"
+            "                ]\n"
+            "          ]\n"
+            "    ]\n");
+  // 34 nested loops: the first lines past depth 100
+  std::ostringstream deep;
+  ASTPrinter().print(deep, parse(repeated("      DO WHILE (.TRUE.)\n", 34) +
+                                 repeated("      END DO\n", 34) +
+                                 "      END\n").get());
+  std::string blanks(200, ' ');
+  EXPECT_NE(deep.str().find("\n" + blanks + "body:\n" + blanks +
+                            "[101] CmpStmt [\n" + blanks + "[102] DoWhile\n" +
+                            blanks + "[103] condition:\n"),
+            std::string::npos);
+}
+
+// Chains of binary operations nest to the left as deep as they are long;
+// the parser builds them in a loop, and folding, the checks, the printer
+// and the destructors follow them in a loop too.
+TEST_F(ParserTest, LongOperatorChains) {
+  const int n = 20000;
+  mTree = parse("      LOGICAL L\n" +
+                continued("PARAMETER (N = 1" + repeated("+1", n) + ")") +
+                continued("X = 1.0" + repeated("/1.0", n)) +
+                continued("L = .TRUE." + repeated(".AND..TRUE.", n / 10)) +
+                continued("WRITE (6, '(I5'" + repeated("//',I5'", n / 10) +
+                          "//')') 1") +
+                "      END\n");
+  const CmpStmt& stmts = body(*mTree);
+  EXPECT_EQ(dynamic_cast<const Param*>(stmts.stmts.at(1))->int_value,
+            n + 1);
+  const auto* write = dynamic_cast<const Write*>(stmts.stmts.back());
+  ASSERT_NE(write, nullptr);
+  ASSERT_NE(write->format, nullptr);
+  EXPECT_EQ(write->format->items.size(), n / 10 + 1u);
+  CountingBuf buf;
+  std::ostream out(&buf);
+  ASTPrinter().print(out, mTree.get());
+  EXPECT_GT(buf.lines, 5u * n);
+  EXPECT_EQ(error_of(continued("X = 1.0" + repeated("+1.0", n) + "/0.0") +
+                     "      END\n"),
+            "line 1: division by zero in a constant expression");
+  expect_linear_parse([](int m) {
+    return continued("PARAMETER (N = 1" + repeated("+1", m) + ")") +
+           "      END\n";
+  }, 5000);
+}
+
+// Parenthesized expressions, arguments, subscripts, signs and exponents
+// after an operator, and implied DO lists nest through the parser's
+// recursion: past Parser::MAX_NESTING levels inside a statement's
+// expression it reports an error; 5000 levels overflowed the stack.
+TEST_F(ParserTest, NestingPastTheLimitIsAnError) {
+  const int max = Parser::MAX_NESTING;
+  ASSERT_EQ(max, 256);
+  // "line L" for the token at index pos of the statement in line 2
+  auto line_of = [](std::size_t pos) {
+    return "line " + std::to_string(2 + pos / 60) + ": ";
+  };
+  auto parens = [](int k) {
+    return "X = " + repeated("(", k) + "1" + repeated(")", k);
+  };
+  EXPECT_EQ(error_of("      PROGRAM P\n" + continued(parens(max)) +
+                     "      END\n"), "");
+  // the 1 after the parentheses is level 258
+  EXPECT_EQ(error_of("      PROGRAM P\n" + continued(parens(max + 1)) +
+                     "      END\n"),
+            line_of(4 + max + 1) + "expression nested too deeply (limit 256)");
+  EXPECT_EQ(error_of("      PROGRAM P\n" + continued(parens(50000)) +
+                     "      END\n"),
+            line_of(4 + max + 1) + "expression nested too deeply (limit 256)");
+  // nested references fold through every level
+  auto calls = [](int k) {
+    return "PARAMETER (N = " + repeated("IABS(", k) + "7" +
+           repeated(")", k) + ")";
+  };
+  mTree = parse("      PROGRAM P\n" + continued(calls(max)) + "      END\n");
+  EXPECT_EQ(dynamic_cast<const Param*>(body(*mTree).stmts.at(0))->int_value,
+            7);
+  EXPECT_EQ(error_of("      PROGRAM P\n" + continued(calls(max + 1)) +
+                     "      END\n"),
+            line_of(15 + 5 * (max + 1)) +
+            "expression nested too deeply (limit 256)");
+  // array elements, a power tower, signs after operators
+  EXPECT_EQ(error_of("      PROGRAM P\n      DIMENSION A(2)\n" +
+                     continued("X = " + repeated("A(", 300) + "1" +
+                               repeated(")", 300)) + "      END\n"),
+            "line " + std::to_string(3 + (4 + 2 * 257) / 60) +
+            ": expression nested too deeply (limit 256)");
+  EXPECT_NE(error_of("      PROGRAM P\n" +
+                     continued("X = 2" + repeated("**2", 50000)) +
+                     "      END\n").find("expression nested too deeply"),
+            std::string::npos);
+  EXPECT_NE(error_of("      PROGRAM P\n" +
+                     continued("X = 1" + repeated("*(-1", 50000) +
+                               repeated(")", 50000)) +
+                     "      END\n").find("expression nested too deeply"),
+            std::string::npos);
+  // an implied DO list counts as a level, its items' expressions too
+  auto implied = [](int k) {
+    std::string items = repeated("(", k) + "A(I)";
+    for (int i = 0; i < k; ++i)
+      items += ",I=1,2)";
+    return "WRITE (6, *) " + items;
+  };
+  std::string decl = "      PROGRAM P\n      DIMENSION A(2)\n";
+  // the subscript I of the item is a level too
+  EXPECT_EQ(error_of(decl + continued(implied(max - 1)) + "      END\n"),
+            "");
+  EXPECT_EQ(error_of(decl + continued(implied(max + 1)) + "      END\n"),
+            "line " + std::to_string(3 + (13 + max + 1) / 60) +
+            ": expression nested too deeply (limit 256)");
+  EXPECT_EQ(error_of(decl + continued(implied(max + 2)) + "      END\n"),
+            "line " + std::to_string(3 + (13 + max + 1) / 60) +
+            ": implied DO list nested too deeply (limit 256)");
+  EXPECT_NE(error_of(decl + continued(implied(50000)) + "      END\n")
+                .find("implied DO list nested too deeply (limit 256)"),
+            std::string::npos);
+  EXPECT_NE(error_of(decl + continued("DATA " + repeated("(", 300) +
+                                      "A(I0)" + repeated(",I0=1,2)", 300) +
+                                      " /2*1.0/") + "      END\n")
+                .find("implied DO list nested too deeply (limit 256)"),
+            std::string::npos);
+}
+
+// A logical IF chained 50000 times was split by a recursion per IF in the
+// lexer; CHARACTER PARAMETERs naming each other were folded by one per
+// link at their first use, now when each is defined.
+TEST_F(ParserTest, LongChainsOfStatementsParts) {
+  EXPECT_EQ(error_of("      LOGICAL L\n" +
+                     continued(repeated("IF(L)", 50000) + "X=1") +
+                     "      END\n"),
+            "line 2: logical IF statement not allowed in a logical IF");
+  const int n = 50000;
+  std::string text = "      CHARACTER*4 P0\n      PARAMETER (P0 = '(I5)')\n";
+  for (int i = 1; i < n; ++i)
+    text += "      CHARACTER*4 P" + std::to_string(i) + "\n"
+            "      PARAMETER (P" + std::to_string(i) + " = P" +
+            std::to_string(i - 1) + ")\n";
+  text += "      WRITE (6, P" + std::to_string(n - 1) + ") 1\n      END\n";
+  mTree = parse(text);
+  const auto* write = dynamic_cast<const Write*>(body(*mTree).stmts.back());
+  ASSERT_NE(write, nullptr);
+  ASSERT_NE(write->format, nullptr);
+  EXPECT_EQ(write->format->text, "(I5)");
 }
 
 // ============================================================

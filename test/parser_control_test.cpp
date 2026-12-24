@@ -1,6 +1,5 @@
 #include <cstddef>
 
-#include <chrono>
 #include <initializer_list>
 #include <sstream>
 #include <stdexcept>
@@ -71,15 +70,6 @@ protected:
     std::ostringstream out;
     ASTPrinter().print(out, mTree.get());
     return out.str();
-  }
-
-  // seconds to parse text
-  double parse_seconds(const std::string& text) {
-    auto start = std::chrono::steady_clock::now();
-    mTree = parse(text);
-    std::chrono::duration<double> elapsed =
-        std::chrono::steady_clock::now() - start;
-    return elapsed.count();
   }
 };
 
@@ -623,6 +613,49 @@ TEST_F(ParserControlTest, StopAndPauseCodes) {
   });
 }
 
+// parser-type-followups, gfortran -std=legacy messages: a Hollerith code
+// with more after it is "Syntax error in STOP statement", a quote among
+// its characters is part of it ("STOP code at (1) must be either INTEGER
+// or CHARACTER type"; before: unterminated character constant).
+TEST_F(ParserControlTest, MalformedHollerithStopCodes) {
+  expect_errors({
+    {{"STOP 2HABCD"}, "line 1: syntax error in STOP statement"},
+    {{"STOP 1HA, 2"}, "line 1: syntax error in STOP statement"},
+    {{"PAUSE 2HABCD"}, "line 1: syntax error in PAUSE statement"},
+    {{"STOP 2HA'"}, "line 1: STOP code must be INTEGER or CHARACTER"},
+    {{"STOP 3H'AB"}, "line 1: STOP code must be INTEGER or CHARACTER"},
+    {{"PAUSE 2HA'"}, "line 1: PAUSE code must be INTEGER or CHARACTER"},
+    {{"STOP 2HAB"}, "line 1: STOP code must be INTEGER or CHARACTER"},
+    {{"STOP (2HAB)"}, "line 1: STOP code must be INTEGER or CHARACTER"},
+    // the Hollerith characters are counted as written, blanks included
+    {{"STOP 2HA 'X'"}, "line 1: syntax error in STOP statement"},
+    {{"STOP 2HA 'X"}, "line 1: syntax error in STOP statement"},
+    {{"STOP 4HA'B'"}, "line 1: STOP code must be INTEGER or CHARACTER"},
+    {{"STOP 3HA='"}, "line 1: STOP code must be INTEGER or CHARACTER"},
+    // more after the Hollerith characters that took the quote
+    {{"STOP 2HA'B'"}, "line 1: syntax error in STOP statement"},
+    {{"PAUSE 1H'X"}, "line 1: syntax error in PAUSE statement"},
+    {{"STOP 3HA'B "}, "line 1: STOP code must be INTEGER or CHARACTER"},
+  });
+  // an H ending a line takes its pad blanks: the quote comes after them
+  EXPECT_EQ(error_of(source({"STOP 2H"}) + "     $A'\n" + source({"END"})),
+            "line 2: syntax error in STOP statement");
+  // names that start like a Hollerith STOP code
+  EXPECT_EQ(error_of(source({"CHARACTER*1 STOP2H, STOP9H(2)",
+                             "STOP2H = 'X'", "STOP9H(1) = 'Y'", "END"})),
+            "");
+  // a quote before the '=' of an assignment (gfortran accepts these)
+  EXPECT_EQ(error_of(source({
+                "CHARACTER*4 STOP2HA(100), STOP2HB", "INTEGER PAUSE1HA(5)",
+                "STOP2HA(ICHAR('A')) = 'X'", "PAUSE1HA(INDEX('AB','B')) = 1",
+                "STOP2HB(1:LEN('AB')) = 'X'", "STOP2HA(ICHAR("}) +
+                "     $'A')) = 'Y'\n" + source({"END"})),
+            "");
+  std::string tabs = "\tCHARACTER*4 STOP3H(100)\n\tSTOP3H(ICHAR(\n"
+                     "\t1'A')) = 'X'\n\tEND\n";
+  EXPECT_EQ(error_of(tabs), "");
+}
+
 // ============================================================
 // Alternate returns
 // ============================================================
@@ -689,8 +722,9 @@ TEST_F(ParserControlTest, EntryStatements) {
     "REAL FUNCTION F(X)", "INTEGER G", "DOUBLE PRECISION H", "F = X",
     "ENTRY G(X)", "G = 1", "ENTRY H(Y)", "H = Y", "ENTRY IK", "IK = 2",
     "END",
-    "CHARACTER*4 FUNCTION C(X)", "CHARACTER*5 D", "CHARACTER*(*) E",
-    "C = 'A'", "ENTRY D(X)", "ENTRY E(X)", "END",
+    // E4, not E: two ENTRY E of one file share a global name (gfortran)
+    "CHARACTER*4 FUNCTION C(X)", "CHARACTER*5 D", "CHARACTER*(*) E4",
+    "C = 'A'", "ENTRY D(X)", "ENTRY E4(X)", "END",
   }));
   const auto* sub = as<Sub>(mTree->units.at(0));
   const Entry* e = as<Entry>(sub->body.stmts.at(0));
@@ -715,6 +749,51 @@ TEST_F(ParserControlTest, EntryStatements) {
   const auto* chr = as<Function>(mTree->units.at(2));
   EXPECT_EQ(as<Entry>(chr->body.stmts.at(3))->rtype.size, 5u);
   EXPECT_TRUE(as<Entry>(chr->body.stmts.at(4))->rtype.varlen);
+}
+
+// gfortran -std=legacy: "Variable 'b' is used at (1) before the ENTRY
+// statement in which it is a parameter"; statement function bodies,
+// procedures and dummies of the header or an earlier ENTRY are not.
+TEST_F(ParserControlTest, EntryDummyUsedBeforeItsEntry) {
+  expect_errors({
+    {{"SUBROUTINE S(A)", "X = B", "RETURN", "ENTRY E(B)"},
+     "line 4: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"SUBROUTINE S(A)", "B = 1.0", "RETURN", "ENTRY E(B)"},
+     "line 4: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"SUBROUTINE S(A)", "DIMENSION B(3)", "X = B(1)", "RETURN",
+      "ENTRY E(B)"}, "line 5: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"SUBROUTINE S(A)", "CHARACTER*(*) B", "PRINT *, LEN(B)", "RETURN",
+      "ENTRY E(B)"}, "line 5: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"SUBROUTINE S(A)", "READ *, B", "RETURN", "ENTRY E(B)"},
+     "line 4: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"SUBROUTINE S(A)", "IF (B .GT. 0) X = 1", "RETURN", "ENTRY E(B)"},
+     "line 4: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"SUBROUTINE S(A)", "DO 10 B = 1, 2", "   10 CONTINUE", "RETURN",
+      "ENTRY E(B)"}, "line 5: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"SUBROUTINE S(A)", "CALL T(B)", "RETURN", "ENTRY E(B)"},
+     "line 4: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"FUNCTION F(A)", "F = ABS(B)", "RETURN", "ENTRY E(B)"},
+     "line 4: variable 'B' is used before the ENTRY "
+     "statement in which it is a dummy argument"},
+    {{"SUBROUTINE S(A)", "REAL B", "X = A", "RETURN", "ENTRY E(B)",
+      "X = B"}, ""},
+    {{"SUBROUTINE S(A)", "X = A", "RETURN", "ENTRY E(A, B)", "X = B"}, ""},
+    {{"SUBROUTINE S(A)", "X(Y) = Y + B", "RETURN", "ENTRY E(B)"}, ""},
+    {{"SUBROUTINE S(A)", "CALL B", "RETURN", "ENTRY E(B)"}, ""},
+    {{"FUNCTION F(A)", "F = G(1.0)", "RETURN", "ENTRY E(G)"}, ""},
+    {{"SUBROUTINE S(A)", "X = 1", "ENTRY E(B)", "X = B", "ENTRY E2(C)",
+      "Y = C + B"}, ""},
+    // an adjustable bound in the specification part is no use
+    {{"SUBROUTINE S(A)", "DIMENSION Z(N)", "RETURN", "ENTRY E(Z, N)"}, ""},
+  });
 }
 
 TEST_F(ParserControlTest, EntryErrors) {
@@ -813,33 +892,41 @@ TEST_F(ParserControlTest, EntryResultTypes) {
 // Constructs are kept on a stack with hashed DO variables and terminal
 // labels, so each statement costs O(1) whatever the nesting depth.
 TEST_F(ParserControlTest, PathologicalNestingParsesFast) {
-  const int depth = 2000;
-  std::string dos;
-  std::string shared;
-  std::string ifs = "      LOGICAL L\n";
-  std::string chain = "      LOGICAL L\n      IF (L) THEN\n";
-  for (int i = 0; i < depth; ++i) {
-    std::string var = "I" + std::to_string(i);
-    dos += "      DO " + std::to_string(10000 + i) + " " + var + " = 1, 2\n";
-    shared += "      DO 10 " + var + " = 1, 2\n";
-    ifs += "      IF (L) THEN\n      DO WHILE (L)\n";
-  }
-  for (int i = 0; i < 20000; ++i) {
-    dos += "      X = I0 + 1\n";
-    chain += "      X = 1\n      ELSE IF (L) THEN\n";
-  }
-  for (int i = depth; i-- > 0;) {
-    dos += std::to_string(10000 + i) + " CONTINUE\n";
-    ifs += "      END DO\n      END IF\n";
-  }
-  shared += "   10 CONTINUE\n      END\n";
-  dos += "      END\n";
-  ifs += "      END\n";
-  chain += "      END IF\n      END\n";
-  EXPECT_LT(parse_seconds(dos), 1.0);
-  EXPECT_LT(parse_seconds(shared), 1.0);
-  EXPECT_LT(parse_seconds(ifs), 1.0);
-  EXPECT_LT(parse_seconds(chain), 1.0);
+  // n labelled DO loops nested, with 10 n statements inside
+  expect_linear_parse([](int n) {
+    std::string text;
+    for (int i = 0; i < n; ++i)
+      text += "      DO " + std::to_string(10000 + i) + " I" +
+              std::to_string(i) + " = 1, 2\n";
+    for (int i = 0; i < 10 * n; ++i)
+      text += "      X = I0 + 1\n";
+    for (int i = n; i-- > 0;)
+      text += std::to_string(10000 + i) + " CONTINUE\n";
+    return text + "      END\n";
+  }, 500);
+  // n nested DO loops sharing one terminal statement
+  expect_linear_parse([](int n) {
+    std::string text;
+    for (int i = 0; i < n; ++i)
+      text += "      DO 10 I" + std::to_string(i) + " = 1, 2\n";
+    return text + "   10 CONTINUE\n      END\n";
+  }, 2000);
+  // IF blocks and DO WHILE loops alternating, 2 n deep
+  expect_linear_parse([](int n) {
+    std::string text = "      LOGICAL L\n";
+    for (int i = 0; i < n; ++i)
+      text += "      IF (L) THEN\n      DO WHILE (L)\n";
+    for (int i = 0; i < n; ++i)
+      text += "      END DO\n      END IF\n";
+    return text + "      END\n";
+  }, 500);
+  // an IF block with n ELSE IF branches
+  expect_linear_parse([](int n) {
+    std::string text = "      LOGICAL L\n      IF (L) THEN\n";
+    for (int i = 0; i < n; ++i)
+      text += "      X = 1\n      ELSE IF (L) THEN\n";
+    return text + "      END IF\n      END\n";
+  }, 5000);
   EXPECT_EQ(as<If>(body(*mTree).stmts.at(1))->conditions.size(), 20001u);
 }
 
