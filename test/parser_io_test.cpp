@@ -994,7 +994,7 @@ TEST_F(ParserIoTest, PathologicalIoParsesFast) {
            items + "      END\n";
   }, 250);
   EXPECT_EQ(as<Read>(body(*mTree).stmts.at(0))->items.size(), 10001u);
-  // implied DOs nested 20 n deep (Parser::MAX_NESTING is 256), read and
+  // implied DOs nested 20 n deep (Parser::MAX_NESTING is 512), read and
   // written
   expect_linear_parse([](int n) {
     std::string nest = times("     +" + times("(", 20) + "\n", n) +

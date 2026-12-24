@@ -46,33 +46,6 @@ bool constant_convertible(TY from, TY to) {
   return true;
 }
 
-// The operands of an expression node, in source order: walks over a
-// long sum, a deep tree, take them from a stack rather than recursing.
-s::vector<const ASTNode*> operands(const ASTNode* node) {
-  if (auto* u = dynamic_cast<const UnaryOp*>(node)) return {u->expr};
-  if (auto* b = dynamic_cast<const BinaryOp*>(node))
-    return {b->left, b->right};
-  if (auto* c = dynamic_cast<const Call*>(node))
-    return {c->arguments.begin(), c->arguments.end()};
-  if (auto* i = dynamic_cast<const Indexing*>(node))
-    return {i->indexes->indexes.begin(), i->indexes->indexes.end()};
-  if (auto* s = dynamic_cast<const Substring*>(node))
-    return {s->target, s->first, s->last};
-  return {};
-}
-
-// Functions whose value does not depend on their arguments' values: a bound
-// may inquire about any variable (gfortran).
-bool is_inquiry(s::string_view name) {
-  for (s::string_view inquiry : {
-           "BIT_SIZE", "DIGITS", "EPSILON", "HUGE", "KIND", "LBOUND", "LEN",
-           "MAXEXPONENT", "MINEXPONENT", "PRECISION", "RADIX", "RANGE",
-           "RANK", "SHAPE", "SIZE", "SIZEOF", "STORAGE_SIZE", "TINY",
-           "UBOUND"})
-    if (same_name(name, inquiry)) return true;
-  return false;
-}
-
 } // namespace
 
 // Statements that declare several entities append their own nodes; true
@@ -355,6 +328,7 @@ void Parser::check_bound(
   if (non_constant(bound) == nullptr) {
     // folding reports division by zero (gfortran: "Division by zero")
     check_constants(bound, name, true);
+    bound_value(bound, name);
     return;
   }
   if (common)
@@ -386,11 +360,12 @@ void Parser::check_spec_expr(
     } else if (auto* i = dynamic_cast<const Indexing*>(node)) {
       var = i->variable->name;
     } else if (auto* c = dynamic_cast<const Call*>(node)) {
-      if (not any_intrinsic_of(c->name, resolve(c->name)))
+      auto intrinsic = any_intrinsic_of(c->name, resolve(c->name));
+      if (not intrinsic)
         error(at, (own == DK::BOUND_VAR ? "array bound: "
                                         : "CHARACTER length: ") +
               quoted(c->name) + " is not an intrinsic function");
-      if (is_inquiry(c->name)) continue;
+      if (intrinsic->get().inquiry) continue;
       kind = argument;
     }
     if (auto sym = mSymbols->find(var);
@@ -417,6 +392,8 @@ void Parser::set_dims(const Token& name, const s::vector<ASTNode*>& dims) {
   if (sym.external or sym.intrinsic)
     error(name, "procedure " + quoted(name.value) + " cannot be an array");
   sym.dims = &dims;
+  if (mBoundScalars.erase(SymbolTable::key(name.value)) != 0)
+    mBoundValues.clear();
   note_storage(sym);
   note_untyped(name, name.value);
 }
@@ -616,7 +593,7 @@ void Parser::parse_common(CmpStmt& body) {
         error(name_tok, "saved variable " + quoted(name) +
               " cannot be in COMMON");
       sym.in_common = true;
-      note_untyped(name_tok, name);
+      note_specified(name_tok, name);
       names.push_back(name);
     } while (accept(TT::COMMA) and not at(TT::SLASH) and not at(TT::DSLASH));
     append(body.stmts, s::make_unique<Common>(block, s::move(names), label));
@@ -778,7 +755,7 @@ Expr Parser::parse_designator(bool data) {
   }
   if (at(TT::LPAREN)) target = parse_substring(s::move(target), not data);
   Symbol& sym = mSymbols->declare(name);
-  note_untyped(name_tok, name);
+  note_specified(name_tok, name);
   if (not data) sym.equivalenced = true;
   if (data) {
     sym.initialized = true;
@@ -935,7 +912,7 @@ s::unique_ptr<ASTNode> Parser::parse_save() {
                          : sym.is_param() ? "PARAMETER " : "procedure ") +
               quoted(name) + " cannot be saved");
       sym.saved = true;
-      note_untyped(name_tok, name);
+      note_specified(name_tok, name);
       variables.push_back(name);
     }
   } while (accept(TT::COMMA));
@@ -1102,9 +1079,12 @@ s::unique_ptr<ASTNode> Parser::parse_data_constant() {
     ++mPos;
   } else {
     // gfortran: "Syntax error in DATA statement"
-    if (sign and at(TT::BOZ_LITERAL))
-      error(t, "sign before a BOZ constant in a DATA value list");
-    value = parse_literal();
+    if (sign and (at(TT::BOZ_LITERAL) or at(TT::CMPX_LITERAL)))
+      error(t, s::string("sign before a ") +
+            (at(TT::BOZ_LITERAL) ? "BOZ" : "COMPLEX") +
+            " constant in a DATA value list");
+    // gfortran accepts -2147483648 here, not in an expression
+    value = parse_literal(sign == UOP::NEG);
     // 'ABC'(1:2), Fortran 90 (gfortran -std=legacy accepts it)
     if (t.type == TT::CHR_LITERAL and at(TT::LPAREN) and
         group_has_colon(mPos)) {

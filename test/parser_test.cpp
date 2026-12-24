@@ -1299,7 +1299,7 @@ TEST_F(ParserTest, LongOperatorChains) {
 // expression it reports an error; 5000 levels overflowed the stack.
 TEST_F(ParserTest, NestingPastTheLimitIsAnError) {
   const int max = Parser::MAX_NESTING;
-  ASSERT_EQ(max, 256);
+  ASSERT_EQ(max, 512);
   // "line L" for the token at index pos of the statement in line 2
   auto line_of = [](std::size_t pos) {
     return "line " + std::to_string(2 + pos / 60) + ": ";
@@ -1309,13 +1309,13 @@ TEST_F(ParserTest, NestingPastTheLimitIsAnError) {
   };
   EXPECT_EQ(error_of("      PROGRAM P\n" + continued(parens(max)) +
                      "      END\n"), "");
-  // the 1 after the parentheses is level 258
+  // the 1 after the parentheses is level 514
   EXPECT_EQ(error_of("      PROGRAM P\n" + continued(parens(max + 1)) +
                      "      END\n"),
-            line_of(4 + max + 1) + "expression nested too deeply (limit 256)");
+            line_of(4 + max + 1) + "expression nested too deeply (limit 512)");
   EXPECT_EQ(error_of("      PROGRAM P\n" + continued(parens(50000)) +
                      "      END\n"),
-            line_of(4 + max + 1) + "expression nested too deeply (limit 256)");
+            line_of(4 + max + 1) + "expression nested too deeply (limit 512)");
   // nested references fold through every level
   auto calls = [](int k) {
     return "PARAMETER (N = " + repeated("IABS(", k) + "7" +
@@ -1327,13 +1327,13 @@ TEST_F(ParserTest, NestingPastTheLimitIsAnError) {
   EXPECT_EQ(error_of("      PROGRAM P\n" + continued(calls(max + 1)) +
                      "      END\n"),
             line_of(15 + 5 * (max + 1)) +
-            "expression nested too deeply (limit 256)");
+            "expression nested too deeply (limit 512)");
   // array elements, a power tower, signs after operators
   EXPECT_EQ(error_of("      PROGRAM P\n      DIMENSION A(2)\n" +
-                     continued("X = " + repeated("A(", 300) + "1" +
-                               repeated(")", 300)) + "      END\n"),
-            "line " + std::to_string(3 + (4 + 2 * 257) / 60) +
-            ": expression nested too deeply (limit 256)");
+                     continued("X = " + repeated("A(", 2 * max) + "1" +
+                               repeated(")", 2 * max)) + "      END\n"),
+            "line " + std::to_string(3 + (4 + 2 * (max + 1)) / 60) +
+            ": expression nested too deeply (limit 512)");
   EXPECT_NE(error_of("      PROGRAM P\n" +
                      continued("X = 2" + repeated("**2", 50000)) +
                      "      END\n").find("expression nested too deeply"),
@@ -1356,18 +1356,133 @@ TEST_F(ParserTest, NestingPastTheLimitIsAnError) {
             "");
   EXPECT_EQ(error_of(decl + continued(implied(max + 1)) + "      END\n"),
             "line " + std::to_string(3 + (13 + max + 1) / 60) +
-            ": expression nested too deeply (limit 256)");
+            ": expression nested too deeply (limit 512)");
   EXPECT_EQ(error_of(decl + continued(implied(max + 2)) + "      END\n"),
             "line " + std::to_string(3 + (13 + max + 1) / 60) +
-            ": implied DO list nested too deeply (limit 256)");
+            ": implied DO list nested too deeply (limit 512)");
   EXPECT_NE(error_of(decl + continued(implied(50000)) + "      END\n")
-                .find("implied DO list nested too deeply (limit 256)"),
+                .find("implied DO list nested too deeply (limit 512)"),
             std::string::npos);
-  EXPECT_NE(error_of(decl + continued("DATA " + repeated("(", 300) +
-                                      "A(I0)" + repeated(",I0=1,2)", 300) +
+  EXPECT_NE(error_of(decl + continued("DATA " + repeated("(", 2 * max) +
+                                      "A(I0)" + repeated(",I0=1,2)", 2 * max) +
                                       " /2*1.0/") + "      END\n")
-                .find("implied DO list nested too deeply (limit 256)"),
+                .find("implied DO list nested too deeply (limit 512)"),
             std::string::npos);
+}
+
+// At the limit every way to nest folds, prints and frees within the stack;
+// an expression nested deep in another one, both long operator chains.
+TEST_F(ParserTest, DeepestExpressions) {
+  const int max = Parser::MAX_NESTING;
+  auto nest = [](const std::string& open, const std::string& inner,
+                 const std::string& close, int k) {
+    return repeated(open, k) + inner + repeated(close, k);
+  };
+  const std::string cases[] = {
+    "X = " + nest("SIN(", "1.0", ")", max),
+    "X = " + nest("1.0*-(", "1.0", ")", max / 2 - 1),
+    "X = " + nest("A+1*(B-2*(", "1", "))", max / 4 - 1),
+    "X = 1" + repeated("**1", max),
+    "I = " + nest("NINT(REAL(", "1", "))", max / 2),
+    "I = " + nest("ICHAR(CHAR(", "65", "))", max / 2),
+    "I = " + nest("LEN(C(", "1", ":))", max / 2 - 1),
+    "I = " + nest("SIZE(V,", "1", ")", max),
+    "Z = " + nest("(1.0,1.0)/(", "(1.0,1.0)", ")", max - 1),
+    "L = " + nest(".NOT.(", "L", ")", max - 1),
+    "PARAMETER (Q = " + nest("SIN(", "1.0", ")", max) + ")",
+    "PARAMETER (N = " + nest("NINT(REAL(", "1", "))", max / 2) + ")",
+    "PARAMETER (Q = 1.0" + repeated("**1.0", max) + ")",
+    "PARAMETER (N = " + nest("ICHAR(CHAR(", "65", "))", max / 2) + ")",
+    "PARAMETER (N = " + nest("SIZE(V,", "1", ")", max) + ")",
+    "DIMENSION W(" + nest("IABS(", "7", ")", max) + ")",
+    "WRITE (6, " + nest("'('//(", "'I5'", ")//')'", max - 1) + ") 1",
+  };
+  for (const std::string& text : cases) {
+    EXPECT_EQ(error_of("      LOGICAL L\n      COMPLEX Z\n"
+                       "      CHARACTER*3 C\n      DIMENSION V(1)\n" +
+                       continued(text) +
+                       "      END\n"), "") << text.substr(0, 40);
+    std::ostringstream out;
+    ASTPrinter().print(out, mTree.get());
+  }
+}
+
+// DIMENSION B(SIZE(A)), C(SIZE(B)), ...: a bound is folded once, when it is
+// parsed (Parser::bound_value). Each folded all those before it again, once
+// per reference, and a chain of 4000 arrays overflowed the stack. A chain of
+// arrays dimensioned in reverse is folded in parts of MAX_BOUND_CHAIN levels,
+// however long it is and however deep each bound.
+TEST_F(ParserTest, ChainsOfArrayBounds) {
+  auto chain = [](int n) {
+    std::string text = "      DIMENSION A0(3)\n";
+    for (int i = 1; i < n; ++i) {
+      std::string size = "SIZE(A" + std::to_string(i - 1) + ")";
+      text += "      DIMENSION A" + std::to_string(i) + "(" + size + "+" +
+              size + "-3)\n";
+    }
+    return text + "      PARAMETER (N = SIZE(A" + std::to_string(n - 1) +
+           "))\n      END\n";
+  };
+  expect_linear_parse(chain, 1000);
+  EXPECT_EQ(dynamic_cast<const Param*>(body(*mTree).stmts.back())->int_value,
+            3);
+  auto reverse = [](int n) {
+    std::string text = "      SUBROUTINE S(X)\n";
+    for (int i = 1; i <= n; ++i) {
+      std::string size = "SIZE(A" + std::to_string(i) + ")";
+      text += "      DIMENSION A" + std::to_string(i - 1) + "(" + size +
+              "+" + size + "-3)\n";
+    }
+    return text + "      DIMENSION A" + std::to_string(n) + "(3)\n";
+  };
+  mTree = parse(reverse(50) + "      PARAMETER (N = SIZE(A0))\n      END\n");
+  EXPECT_EQ(dynamic_cast<const Param*>(body(*mTree).stmts.back())->int_value,
+            3);
+  mTree = parse(reverse(3000) +
+                "      PARAMETER (N = SIZE(A0))\n      END\n");
+  EXPECT_EQ(dynamic_cast<const Param*>(body(*mTree).stmts.back())->int_value,
+            3);
+  EXPECT_EQ(error_of(reverse(3000) + "      DATA A0 /3*1.0/\n      END\n"),
+            "");
+  // a cycle has no value
+  EXPECT_EQ(error_of("      SUBROUTINE S(X)\n      DIMENSION A(SIZE(B))\n"
+                     "      DIMENSION B(SIZE(A))\n      I = SIZE(A)\n"
+                     "      END\n"), "");
+  // both bounds name the next array: folding both of an unknown array took
+  // time exponential in the length of the chain
+  EXPECT_EQ(error_of("      SUBROUTINE S(X)\n"
+                     "      DIMENSION A(SIZE(B):SIZE(B))\n"
+                     "      DIMENSION B(SIZE(A):SIZE(A))\n"
+                     "      I = SIZE(A)\n      END\n"), "");
+  std::string both = "      SUBROUTINE S(X)\n";
+  for (int i = 1; i <= 300; ++i) {
+    std::string size = "SIZE(A" + std::to_string(i) + ")";
+    both += "      DIMENSION A" + std::to_string(i - 1) + "(" + size + ":2*" +
+            size + "-1)\n";
+  }
+  mTree = parse(both + "      DIMENSION A300(3)\n"
+                "      PARAMETER (N = SIZE(A0))\n      END\n");
+  EXPECT_EQ(dynamic_cast<const Param*>(body(*mTree).stmts.back())->int_value,
+            3);
+  std::string deep = "      SUBROUTINE S(X)\n";
+  for (int i = 1; i <= 60; ++i)
+    deep += continued("DIMENSION A" + std::to_string(i - 1) + "(" +
+                      repeated("IABS(", 480) + "SIZE(A" + std::to_string(i) +
+                      ")" + repeated(")", 480) + ")");
+  EXPECT_EQ(error_of(deep + "      DIMENSION A60(3)\n      I = SIZE(A0)\n"
+                     "      END\n"), "");
+}
+
+// check_constants keeps its table of folded values from one statement to the
+// next; clearing one that a huge expression grew took time in all of them.
+TEST_F(ParserTest, HugeExpressionDoesNotSlowLaterOnes) {
+  auto text = [](int n) {
+    std::string out =
+        continued("X = ABS(1.0" + repeated("+1.0", 20 * n) + ")");
+    for (int i = 0; i < n; ++i) out += "      Y = ABS(2.0*3.0)\n";
+    return out + "      END\n";
+  };
+  expect_linear_parse(text, 1000);
 }
 
 // A logical IF chained 50000 times was split by a recursion per IF in the

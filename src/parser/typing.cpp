@@ -71,6 +71,8 @@ constexpr IntrinsicInfo intrinsic(
     .declarable = false,
     .array = false,
     .constant = true,
+    .inquiry = false,
+    .model = false,
   };
 }
 
@@ -238,6 +240,7 @@ const umap<s::string, IntrinsicInfo>& intrinsic_table() {
                              "DMIN1", "FLOAT", "LGE", "LGT", "LLE", "LLT",
                              "MAX0", "MAX1", "MIN0", "MIN1", "SNGL"})
       entries.at(name).declarable = true;
+    entries.at("LEN").inquiry = true;
     return entries;
   }();
   return table;
@@ -521,6 +524,13 @@ constexpr s::string_view NOT_CONSTANT =
     "SPREAD STAT SUM SYMLNK SYSTEM TIME TIME8 TRANSPOSE TTYNAM UBOUND UMASK "
     "UNLINK UNPACK";
 
+// IntrinsicInfo::inquiry, with LEN, and those that are IntrinsicInfo::model
+constexpr s::string_view INQUIRY =
+    "KIND LBOUND RANK SHAPE SIZE SIZEOF STORAGE_SIZE UBOUND";
+constexpr s::string_view MODEL_INQUIRY =
+    "BIT_SIZE DIGITS EPSILON HUGE MAXEXPONENT MINEXPONENT PRECISION RADIX "
+    "RANGE TINY";
+
 constexpr s::array<NamedIntrinsic, 233> GNU_INTRINSICS = [] {
   s::array<NamedIntrinsic, 233> entries = GNU_RESULTS;
   // applies set to the entries names lists; an unknown name does not compile
@@ -544,6 +554,11 @@ constexpr s::array<NamedIntrinsic, 233> GNU_INTRINSICS = [] {
     });
   each(ARRAY_ARGUMENT, [](IntrinsicInfo& info) { info.array = true; });
   each(NOT_CONSTANT, [](IntrinsicInfo& info) { info.constant = false; });
+  each(INQUIRY, [](IntrinsicInfo& info) { info.inquiry = true; });
+  each(MODEL_INQUIRY, [](IntrinsicInfo& info) {
+    info.inquiry = true;
+    info.model = true;
+  });
   return entries;
 }();
 

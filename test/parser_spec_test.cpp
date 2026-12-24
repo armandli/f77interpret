@@ -1,7 +1,6 @@
 #include <cmath>
 #include <cstddef>
 
-#include <chrono>
 #include <initializer_list>
 #include <sstream>
 #include <string>
@@ -1738,15 +1737,22 @@ TEST_F(ParserSpecTest, IntrinsicArgumentTypeErrorsThrow) {
 // const_int and const_real at every level took 2**depth steps (depth 25
 // took about a minute).
 TEST_F(ParserSpecTest, NestedConversionFoldingIsLinear) {
-  std::string e = "1";
-  for (int k = 0; k < 60; ++k) e = "INT(REAL(" + e + ")+0.5)";
   mConfig.SCMaxCol = 100000;
-  auto start = std::chrono::steady_clock::now();
-  mTree = parse("      INTEGER N\n      PARAMETER (N = " + e + ")\n"
-                "      X = 1.0/REAL(" + e + ")\n      END\n");
-  std::chrono::duration<double> elapsed =
-      std::chrono::steady_clock::now() - start;
-  EXPECT_LT(elapsed.count(), 5.0);
+  // 2 k + 2 levels, up to 482 of Parser::MAX_NESTING
+  auto nest = [](int k) {
+    std::string e = "1";
+    for (int i = 0; i < k; ++i) e = "INT(REAL(" + e + ")+0.5)";
+    return e;
+  };
+  // many statements: a nest of 60 alone is dwarfed by the fixed work
+  expect_linear_parse([&](int k) {
+    std::string text = "      INTEGER N\n      PARAMETER (N = " + nest(k) +
+                       ")\n";
+    for (int i = 0; i < 20; ++i)
+      text += "      X = 1.0/REAL(" + nest(k) + ")\n"
+              "      Z = 2.0**REAL(ICHAR(CHAR(" + nest(k) + ")))\n";
+    return text + "      END\n";
+  }, 60);
   EXPECT_EQ(symbols(*mTree).find("N")->get().param->int_value, 1);
 }
 
@@ -2060,7 +2066,133 @@ TEST_F(ParserSpecTest, ExtensionFunctionsFold) {
      "line 1: bit position or count of IBSET is out of range"},
     {{"PARAMETER (I = SHIFTL(1, -1))"},
      "line 1: bit position or count of SHIFTL is out of range"},
-    {{"I = IBSET(0, 31)", "I = ISHFT(1, 32)", "I = ISHFTC(1, 5, 4)"}, ""},
+    {{"I = IBSET(0, 31)", "I = ISHFT(1, 32)", "I = ISHFTC(1, 4, 4)",
+      "I = ISHFTC(1, -32)", "X = ISHFTC(1_8, 33)"}, ""},
+    // gfortran: "The absolute value of SHIFT at (1) must be less than or
+    // equal to SIZE at (2)", "... to BIT_SIZE('I')", "SIZE at (1) must be
+    // positive", "'SIZE' at (1) must be less than or equal to BIT_SIZE('I')"
+    {{"I = ISHFTC(1, 5, 4)"},
+     "line 1: bit position or count of ISHFTC is out of range"},
+    {{"I = ISHFTC(1, 33)"},
+     "line 1: bit position or count of ISHFTC is out of range"},
+    {{"I = ISHFTC(1, 1, 0)"},
+     "line 1: bit position or count of ISHFTC is out of range"},
+    {{"PARAMETER (I = ISHFTC(1, 1, 33))"},
+     "line 1: bit position or count of ISHFTC is out of range"},
+  });
+}
+
+// Bounds and lengths near 2**63 (UBSan: the differences overflowed); a size
+// past 64 bits is unknown, STORAGE_SIZE wraps as in gfortran.
+TEST_F(ParserSpecTest, ExtentsPastSixtyFourBits) {
+  const char* a = "DIMENSION A(-9223372036854775807_8:9223372036854775807_8)";
+  const char* c = "CHARACTER*(9223372036854775807_8) C";
+  expect_errors({
+    {{a, "DATA A(1) /1.0/"}, ""},
+    {{a, "EQUIVALENCE (A(1), B), (A(2), D)", "COMMON B"}, ""},
+    {{a, "K = SIZE(A)", "K = SIZE(A, 1)"}, ""},
+    {{a, "PARAMETER (K = SIZE(A))"},
+     "line 2: PARAMETER 'K': a reference to the intrinsic 'SIZE' is not a "
+     "constant"},
+    {{"DIMENSION A(4000000000_8, 4000000000_8)", "DATA A(1, 1) /1.0/"}, ""},
+    {{"INTEGER*8 I", "DIMENSION A(2)",
+      "DATA (A(1), I = 0, 9223372036854775807_8) /1.0/"}, ""},
+    {{"CHARACTER*4 C",
+      "PRINT *, C(9223372036854775807_8:-9223372036854775807_8)"}, ""},
+    {{c, "X = STORAGE_SIZE(C)", "X = SIZEOF(C)"}, ""},
+    // no trip: A(3) is not initialized
+    {{"DIMENSION A(2)", "DATA (A(I), I = 3, 1, 5), A /1.0, 2.0/"}, ""},
+  });
+  mTree = parse(source({c, "PARAMETER (K = STORAGE_SIZE(C))", "END"}));
+  EXPECT_EQ(symbols(*mTree).find("K")->get().param->int_value, -8);
+}
+
+// A DIMENSION after SIZEOF(X) or RANK(X) in a bound changes the bound.
+TEST_F(ParserSpecTest, BoundsOfArraysDimensionedLater) {
+  expect_errors({
+    {{"DIMENSION B(SIZEOF(X))", "DIMENSION X(8)", "DATA B(32) /1.0/"}, ""},
+    {{"DIMENSION B(SIZEOF(X)), D(SIZE(B))", "DIMENSION X(8)",
+      "DATA D(32) /1.0/"}, ""},
+    {{"DIMENSION B(RANK(X)+1)", "DIMENSION X(8, 2)", "DATA B(3) /1.0/"}, ""},
+    {{"DIMENSION B(SIZEOF(X))", "DATA B(5) /1.0/"},
+     "line 2: DATA element of 'B' above the array upper bound"},
+  });
+}
+
+// An INTEGER operand of a REAL*4 or COMPLEX*8 operation is rounded to REAL*4
+// first, an exponent is not (gfortran's values).
+TEST_F(ParserSpecTest, IntegerOperandsAreConvertedFirst) {
+  struct Case { const char* expr; long long value; };
+  const Case cases[] = {
+    {"16777217+0.5", 16777216}, {"0.5+16777217", 16777216},
+    {"16777217/1.0", 16777216}, {"16777217+0.5D0", 16777217},
+    {"MAX(16777217+0.25, 1.0)", 16777216}, {"16777217**1.0", 16777216},
+    {"16777217+(0.0,0.0)", 16777216}, {"2.0**25", 33554432},
+  };
+  for (const Case& c : cases) {
+    mTree = parse(source({std::string("PARAMETER (K = ") + c.expr + ")",
+                          "END"}));
+    EXPECT_EQ(symbols(*mTree).find("K")->get().param->int_value, c.value)
+        << c.expr;
+  }
+}
+
+// A minus sign makes room for the smallest value of the literal's kind in a
+// DATA value list, not in an expression (gfortran).
+TEST_F(ParserSpecTest, SmallestIntegersInData) {
+  expect_errors({
+    {{"DATA I /-2147483648/, J /- 2147483648_4/"}, ""},
+    {{"INTEGER*1 I(3)", "DATA I /3*-128_1/"}, ""},
+    {{"INTEGER*2 I /-32768_2/, J(2) /2*-32768/"}, ""},
+    {{"PARAMETER (K = 8)", "INTEGER*8 I, J",
+      "DATA I, J /-9223372036854775808_8, -9223372036854775808_K/"}, ""},
+    {{"DATA X /-2147483648/"}, ""},
+    {{"COMPLEX Z", "DATA Z /(-2147483648, 1)/"}, ""},
+    {{"DATA I /-2147483649/"},
+     "line 1: integer constant 2147483649 is too big for INTEGER*4"},
+    {{"DATA I /2147483648/"},
+     "line 1: integer constant 2147483648 is too big for INTEGER*4"},
+    {{"DATA I /+2147483648/"},
+     "line 1: integer constant 2147483648 is too big for INTEGER*4"},
+    {{"INTEGER*1 I", "DATA I /-129_1/"},
+     "line 2: integer constant 129_1 is too big for INTEGER*1"},
+    {{"INTEGER*2 I", "DATA I /-2147483648/"},
+     "line 2: DATA value -2147483648 exceeds the range of INTEGER*2"},
+    {{"DATA I /-9223372036854775808_8/"},
+     "line 1: DATA value -9223372036854775808 exceeds the range of INTEGER"},
+    {{"I = -2147483648"},
+     "line 1: integer constant 2147483648 is too big for INTEGER*4"},
+    {{"PARAMETER (I = -2147483648)"},
+     "line 1: integer constant 2147483648 is too big for INTEGER*4"},
+    // gfortran: "Syntax error in DATA statement"
+    {{"COMPLEX Z", "DATA Z /-(1.0, 1.0)/"},
+     "line 2: sign before a COMPLEX constant in a DATA value list"},
+  });
+}
+
+// A name whose length comes from IMPLICIT CHARACTER*(N) is an automatic
+// object like one of CHARACTER*(N) C, unless a type statement types it.
+TEST_F(ParserSpecTest, ImplicitLengthsMakeAutomaticObjects) {
+  const char* s = "SUBROUTINE S(N)";
+  const char* implicit = "IMPLICIT CHARACTER*(N) (C)";
+  expect_errors({
+    {{s, implicit, "DATA C /'A'/"},
+     "line 3: automatic object 'C' with a non-constant length cannot be in "
+     "DATA"},
+    {{s, implicit, "EQUIVALENCE (C, D)"},
+     "line 3: automatic object 'C' with a non-constant length cannot be in "
+     "EQUIVALENCE"},
+    {{s, implicit, "COMMON /B/ C"},
+     "line 3: automatic object 'C' with a non-constant length cannot be in "
+     "COMMON"},
+    {{s, implicit, "DIMENSION C(3)", "SAVE C"},
+     "line 4: automatic object 'C' with a non-constant length cannot have "
+     "the SAVE attribute"},
+    {{s, implicit, "CHARACTER*4 C", "DATA C /'A'/", "SAVE C"}, ""},
+    {{s, implicit, "SAVE C", "INTEGER C"}, ""},
+    {{s, implicit, "SAVE", "C = 'A'"}, ""},
+    {{s, implicit, "PARAMETER (C = 'AB')"}, ""},
+    {{"SUBROUTINE S(N, C)", implicit, "C = 'A'"}, ""},
   });
 }
 
@@ -2093,6 +2225,23 @@ TEST_F(ParserSpecTest, KindSuffixedLiterals) {
     {{"X_8 = 1", "K_ = X_8", "INTEGER_8 = K_"}, ""},
     {{"INTEGER*4_8 C"}, ""},
     {{"I = 1_3"}, "line 1: invalid kind 3 of the constant 1_3"},
+    {{"I = 1_0"}, "line 1: invalid kind 0 of the constant 1_0"},
+    {{"X = 1.0_0"}, "line 1: invalid kind 0 of the constant 1.0_0"},
+    {{"PARAMETER (K = 0)", "I = 1_K"},
+     "line 2: invalid kind 0 of the constant 1_K"},
+    {{"LOGICAL L", "L = .TRUE._0"},
+     "line 2: invalid kind 0 of the constant .TRUE._0"},
+    // the INTEGER parts of complex constants
+    {{"COMPLEX Z", "Z = (-128_1, 127_1)", "Z = (-2147483648, 1_16)",
+      "Z = (1, 9999999999_8)"}, ""},
+    {{"COMPLEX Z", "Z = (1_7, 2.0)"},
+     "line 2: invalid kind 7 of the constant 1_7"},
+    {{"COMPLEX Z", "Z = (300_1, 2.0)"},
+     "line 2: integer constant 300_1 is too big for INTEGER*1"},
+    {{"COMPLEX Z", "Z = (2.0, 99999 999999)"},
+     "line 2: integer constant 99999999999 is too big for INTEGER*4"},
+    {{"COMPLEX Z", "Z = (2147483648, 1)"},
+     "line 2: integer constant 2147483648 is too big for INTEGER*4"},
     {{"I = 1_16"}, "line 1: unsupported kind 16 of the constant 1_16"},
     {{"X = 1.0_2"}, "line 1: invalid kind 2 of the constant 1.0_2"},
     {{"X = 1.0D0_8"},

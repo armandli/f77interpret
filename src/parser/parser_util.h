@@ -122,6 +122,15 @@ inline bool fits_integer_kind(long long v, s::size_t size) {
   return v >= -max - 1 and v <= max;
 }
 
+// hi - lo + 1, 0 for hi < lo; nullopt past 64 bits.
+inline s::optional<long long> extent(long long lo, long long hi) {
+  long long n = 0;
+  if (hi < lo) return 0;
+  if (__builtin_sub_overflow(hi, lo, &n) or __builtin_add_overflow(n, 1, &n))
+    return s::nullopt;
+  return n;
+}
+
 // d truncated toward zero, when it fits INTEGER*size.
 inline s::optional<long long> truncated(double d, s::size_t size) {
   double t = s::trunc(d);
@@ -252,6 +261,21 @@ auto fold_left_chain(
   for (s::size_t i = chain.size(); i-- > 0;)
     value = step(*chain[i], s::move(value));
   return value;
+}
+
+// The operands of an expression node, in source order: walks over a
+// long sum, a deep tree, take them from a stack rather than recursing.
+inline s::vector<const ASTNode*> operands(const ASTNode* node) {
+  if (auto* b = dynamic_cast<const BinaryOp*>(node))
+    return {b->left, b->right};
+  if (auto* u = dynamic_cast<const UnaryOp*>(node)) return {u->expr};
+  if (auto* c = dynamic_cast<const Call*>(node))
+    return {c->arguments.begin(), c->arguments.end()};
+  if (auto* i = dynamic_cast<const Indexing*>(node))
+    return {i->indexes->indexes.begin(), i->indexes->indexes.end()};
+  if (auto* s = dynamic_cast<const Substring*>(node))
+    return {s->target, s->first, s->last};
+  return {};
 }
 
 // Subscript and substring expressions of a DATA or EQUIVALENCE item.

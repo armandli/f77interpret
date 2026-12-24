@@ -416,7 +416,7 @@ TEST(ReplTest, DeepNesting) {
   for (int i = 0; i < 5000; ++i)
     loops += "END DO\n";
   ReplRun r = run(ok + "\n\n" + deep + "\n\n" + loops + "\nW = 2\n");
-  EXPECT_EQ(r.err, "error: line 3: expression nested too deeply (limit 256)\n");
+  EXPECT_EQ(r.err, "error: line 3: expression nested too deeply (limit 512)\n");
   EXPECT_TRUE(has(r.out, "Var { name=\"X\", type=REAL }")) << r.out;
   EXPECT_FALSE(has(r.out, "Var { name=\"Y\", type=REAL }"));
   // the block's DoWhile at depth 0, loop k's body at 3 k + 2

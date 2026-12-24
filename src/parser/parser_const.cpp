@@ -70,6 +70,38 @@ s::optional<double> rounded(
   return out;
 }
 
+// re and im as the parts of a value of type, a COMPLEX one; nullopt when
+// either is unknown (rounded).
+s::optional<s::complex<double>> rounded_parts(
+    double re,
+    double im,
+    FunType type)
+{
+  FunType part = real_of_size(type.size / 2);
+  s::array<double, 2> x{re, im};
+  s::optional<double> r = rounded(re, part, x);
+  s::optional<double> i = rounded(im, part, x);
+  if (not r or not i) return s::nullopt;
+  return s::complex(*r, *i);
+}
+
+// + - and * of COMPLEX operations are folded, / and ** are not
+bool folds_complex(const BinaryOp& op) {
+  return op.rtype.type == TY::COMPLEX and
+         (op.op == BOP::ADD or op.op == BOP::SUB or op.op == BOP::MUL);
+}
+
+// The value of a REAL or DOUBLE PRECISION constant.
+s::optional<double> literal_value(const Lit& lit) {
+  // a default REAL constant has float precision (2147483647.9 is
+  // 2147483648.0); 1.0E-400_16 is no zero
+  s::string_view digits =
+      lit.value.substr(0, lit.value.find_first_of("EeDd_"));
+  bool zero = digits.find_first_of("123456789") == s::string_view::npos;
+  return rounded(real_text(lit.value), lit.type,
+                 s::array<double, 1>{zero ? 0.0 : 1.0});
+}
+
 // gfortran: "Argument of SQRT at (1) has a negative value", "Argument of LOG
 // at (1) cannot be less than or equal to zero", "Argument of ASIN at (1)
 // must be within the closed interval [-1, 1]", "If the first argument of
@@ -306,6 +338,60 @@ s::optional<long long> fold_search(
   return at == s::string::npos ? 0 : static_cast<long long>(at) + 1;
 }
 
+// INT, NINT and the other intrinsics that convert one number to INTEGER
+bool is_int_conversion(s::string_view name) {
+  for (s::string_view conversion : {"INT", "NINT", "IFIX", "IDINT", "IDNINT",
+                                    "INT2", "INT8", "FLOOR", "CEILING"})
+    if (same_name(name, conversion)) return true;
+  return false;
+}
+
+// x as conversion name rounds it, before it is truncated
+double whole_part(s::string_view name, double x) {
+  if (same_name(name, "NINT") or same_name(name, "IDNINT"))
+    return s::round(x);
+  if (same_name(name, "FLOOR")) return s::floor(x);
+  return same_name(name, "CEILING") ? s::ceil(x) : x;
+}
+
+// a constant or a variable's name
+bool is_leaf(const ASTNode* node) {
+  return dynamic_cast<const Var*>(node) != nullptr or
+         dynamic_cast<const Lit*>(node) != nullptr;
+}
+
+// Levels of recursion const_int needs for node, which loops along left
+// operands (fold_left_chain).
+int nesting_of(const ASTNode* node) {
+  int deepest = 0;
+  s::vector<s::pair<const ASTNode*, int>> todo{{node, 1}};
+  while (not todo.empty()) {
+    auto [n, level] = todo.back();
+    todo.pop_back();
+    deepest = s::max(deepest, level);
+    auto* b = dynamic_cast<const BinaryOp*>(n);
+    for (const ASTNode* part : operands(n))
+      if (part != nullptr)
+        todo.emplace_back(
+            part, b != nullptr and part == b->left ? level : level + 1);
+  }
+  return deepest;
+}
+
+// Trips of a DO from first to last by step (F77 11.10.3); nullopt past 64
+// bits.
+s::optional<long long> trip_count(
+    long long first,
+    long long last,
+    long long step)
+{
+  long long n = 0;
+  if (__builtin_sub_overflow(last, first, &n) or
+      __builtin_add_overflow(n, step, &n) or (n == INT64_MIN and step == -1))
+    return s::nullopt;
+  return s::max(0LL, n / step);
+}
+
 // Appends from to to, merging runs of the same type.
 void append_runs(s::vector<DataRun>& to, const s::vector<DataRun>& from) {
   for (const DataRun& run : from) {
@@ -359,9 +445,10 @@ const ASTNode* Parser::non_constant(
         });
   }
   if (auto* c = dynamic_cast<const Call*>(node)) {
-    if (constant_inquiry(*c)) return nullptr;
     auto intrinsic = any_intrinsic_of(c->name, resolve(c->name));
-    if (not intrinsic or not intrinsic->get().constant) return node;
+    if (not intrinsic) return node;
+    if (constant_inquiry(*c, *intrinsic)) return nullptr;
+    if (not intrinsic->get().constant) return node;
     for (const ASTNode* arg : c->arguments)
       if (const ASTNode* bad = non_constant(arg, env)) return bad;
     return nullptr;
@@ -421,6 +508,7 @@ s::optional<long long> Parser::const_int(
           static_cast<s::uint32_t>(boz_bits(lit->value)));
     return static_cast<long long>(leading_number(lit->value));
   }
+  if (auto known = folded(node)) return known->get().n;
   // a REAL, DOUBLE, ... operation is not folded here: without the check
   // INT(REAL(...) + 0.5) nested n deep would fold its argument both here
   // and in const_real at every level, 2**n times
@@ -429,7 +517,9 @@ s::optional<long long> Parser::const_int(
     s::optional<long long> x = const_int(u->expr, at, env);
     if (not x or u->op == UOP::NOT) return s::nullopt;
     if (u->op == UOP::POS) return x;
-    if (*x == INT64_MIN) return s::nullopt;
+    // the literal of DATA I /-9223372036854775808_8/ holds 2**63 as INT64_MIN
+    if (*x == INT64_MIN)
+      return dynamic_cast<const Lit*>(u->expr) != nullptr ? x : s::nullopt;
     return -*x;
   }
   if (auto* c = dynamic_cast<const Call*>(node)) {
@@ -442,8 +532,8 @@ s::optional<long long> Parser::const_int(
       node, [](const BinaryOp& op) { return integer_or_unknown(op.rtype); },
       [&](const ASTNode* n) { return const_int(n, at, env); },
       [&](const BinaryOp& op, s::optional<long long> l) {
-        s::optional<long long> r = const_int(op.right, at, env);
-        return int_operation(op, l, r, at);
+        if (not l) return l;
+        return int_operation(op, l, const_int(op.right, at, env), at);
       });
 }
 
@@ -511,14 +601,9 @@ s::optional<double> Parser::const_real(
       return static_cast<double>(*const_int(lit, at));
     if (lit->type.type != TY::REAL and lit->type.type != TY::DOUBLE)
       return s::nullopt;
-    double d = real_text(lit->value);
-    // a default REAL constant has float precision (2147483647.9 is
-    // 2147483648.0); 1.0E-400_16 is no zero
-    s::string_view digits = lit->value.substr(0, lit->value.find_first_of(
-                                                     "EeDd_"));
-    bool zero = digits.find_first_of("123456789") == s::string_view::npos;
-    return rounded(d, lit->type, s::array<double, 1>{zero ? 0.0 : 1.0});
+    return literal_value(*lit);
   }
+  if (auto known = folded(node)) return known->get().real();
   if (auto* u = dynamic_cast<const UnaryOp*>(node)) {
     s::optional<double> x = const_real(u->expr, at);
     if (not x or u->op == UOP::NOT) return s::nullopt;
@@ -534,61 +619,12 @@ s::optional<double> Parser::const_real(
     if (param.type.type == TY::COMPLEX) return s::nullopt;
     return param.real_value;
   }
-  // INTEGER intrinsics fold through const_int, REAL ones of constant
-  // REAL or INTEGER arguments here (fold_real): conversions, ABS, MOD,
-  // SIGN, DIM, MAX, MIN, AINT, ANINT and the elementary functions, computed
-  // in double precision and rounded to the result's kind. MPFR, which
-  // gfortran uses, may differ in the last bit of an elementary function;
-  // a zero (SIN(0.0), LOG(1.0)) is exact either way.
   if (auto* c = dynamic_cast<const Call*>(node)) {
-    if (c->rtype.type == TY::INTEGER) {
-      s::optional<long long> n = const_int(node, at);
-      if (not n) return s::nullopt;
-      return static_cast<double>(*n);
-    }
-    if (c->arguments.empty() or
-        (c->rtype.type != TY::REAL and c->rtype.type != TY::DOUBLE))
-      return s::nullopt;
-    auto intrinsic = any_intrinsic_of(c->name, resolve(c->name));
-    if (not intrinsic) return s::nullopt;
-    s::string name = SymbolTable::key(c->name);
-    // REAL(Z'3F800000') and DBLE(Z'...') take the constant's bits
-    if (const ASTNode* arg = c->arguments[0]; is_boz(arg)) {
-      unsigned long long bits = boz_bits(static_cast<const Lit*>(arg)->value);
-      if (c->arguments.size() != 1) return s::nullopt;
-      if (name == "REAL")
-        return s::bit_cast<float>(static_cast<s::uint32_t>(bits));
-      if (name == "DBLE") return s::bit_cast<double>(bits);
-      return s::nullopt;
-    }
-    if (s::optional<double> value =
-            model_value(name, node_type(c->arguments[0])))
-      return value;
-    // a KIND argument already sized rtype (REAL(1, 8) is DOUBLE
-    // PRECISION, REAL(1D39, 4) overflows REAL): fold the arguments before it
-    s::size_t kind = intrinsic->get().kind_index;
-    s::size_t count = kind != 0 ? s::min(kind, c->arguments.size())
-                                : c->arguments.size();
-    s::vector<double> x;
-    for (s::size_t k = 0; k < count; ++k) {
-      const ASTNode* arg = c->arguments[k];
-      s::optional<double> v = const_real(arg, at);
-      if (not v) return s::nullopt;
-      x.push_back(*v);
-    }
-    if (x.size() == 2 and x[1] == 0 and
-        (name == "MOD" or name == "AMOD" or name == "DMOD"))
-      error(at, "MOD argument P must not be zero");
-    if (const char* why = domain_error(name, x))
-      error(at, (x.size() == 1 ? "argument of " : "arguments of ") + name +
-            " " + why);
-    s::optional<double> out = fold_real(name, x);
-    if (not out) return s::nullopt;
-    out = rounded(*out, c->rtype, x);
-    // gfortran: "Arithmetic overflow converting REAL(8) to REAL(4)" for
-    // REAL(1.0D300), SNGL(1.0D300), "Result of EXP overflows its kind"
-    if (out and s::isinf(*out)) real_overflow(at, c->rtype);
-    return out;
+    if (c->rtype.type == TY::REAL or c->rtype.type == TY::DOUBLE)
+      return fold_real_intrinsic(*c, at);
+    if (c->rtype.type != TY::INTEGER) return s::nullopt;
+    s::optional<long long> n = const_int(node, at);
+    return n ? s::optional(static_cast<double>(*n)) : s::nullopt;
   }
   auto* b = dynamic_cast<const BinaryOp*>(node);
   if (b == nullptr) return s::nullopt;
@@ -609,6 +645,67 @@ s::optional<double> Parser::const_real(
       });
 }
 
+// REAL intrinsics of constant REAL or INTEGER arguments: conversions, ABS,
+// MOD, SIGN, DIM, MAX, MIN, AINT, ANINT and the elementary functions
+// (fold_real), computed in double precision and rounded to the result's
+// kind. MPFR, which gfortran uses, may differ in the last bit of an
+// elementary function; a zero (SIN(0.0), LOG(1.0)) is exact either way.
+s::optional<double> Parser::fold_real_intrinsic(
+    const Call& call,
+    const Token& at) const
+{
+  auto intrinsic = any_intrinsic_of(call.name, resolve(call.name));
+  if (not intrinsic or call.arguments.empty()) return s::nullopt;
+  // a KIND argument already sized rtype (REAL(1, 8) is DOUBLE PRECISION,
+  // REAL(1D39, 4) overflows REAL): fold the arguments before it
+  s::size_t kind = intrinsic->get().kind_index;
+  s::size_t count = call.arguments.size();
+  if (kind != 0) count = s::min(kind, count);
+  s::vector<double> x;
+  if (not intrinsic->get().model and not is_boz(call.arguments[0])) {
+    for (s::size_t k = 0; k < count; ++k) {
+      s::optional<double> v = const_real(call.arguments[k], at);
+      if (not v) return s::nullopt;
+      x.push_back(*v);
+    }
+  }
+  return real_intrinsic_value(call, x, at);
+}
+
+// The reference call with the values x of its arguments; none for a BOZ
+// constant or an inquiry (HUGE(X)).
+s::optional<double> Parser::real_intrinsic_value(
+    const Call& call,
+    s::span<const double> x,
+    const Token& at) const
+{
+  s::string name = SymbolTable::key(call.name);
+  if (x.empty()) {
+    const ASTNode* arg = call.arguments[0];
+    if (not is_boz(arg)) return model_value(name, node_type(arg));
+    // REAL(Z'3F800000') and DBLE(Z'...') take the constant's bits
+    unsigned long long bits = boz_bits(static_cast<const Lit*>(arg)->value);
+    if (call.arguments.size() != 1) return s::nullopt;
+    if (name == "REAL")
+      return s::bit_cast<float>(static_cast<s::uint32_t>(bits));
+    if (name == "DBLE") return s::bit_cast<double>(bits);
+    return s::nullopt;
+  }
+  if (x.size() == 2 and x[1] == 0 and
+      (name == "MOD" or name == "AMOD" or name == "DMOD"))
+    error(at, "MOD argument P must not be zero");
+  if (const char* why = domain_error(name, x))
+    error(at, (x.size() == 1 ? "argument of " : "arguments of ") + name +
+          " " + why);
+  s::optional<double> out = fold_real(name, x);
+  if (not out) return s::nullopt;
+  out = rounded(*out, call.rtype, x);
+  // gfortran: "Arithmetic overflow converting REAL(8) to REAL(4)" for
+  // REAL(1.0D300), SNGL(1.0D300), "Result of EXP overflows its kind"
+  if (out and s::isinf(*out)) real_overflow(at, call.rtype);
+  return out;
+}
+
 // op applied to the values l and r of its operands, nullopt when either is
 // not known.
 s::optional<double> Parser::real_operation(
@@ -618,6 +715,12 @@ s::optional<double> Parser::real_operation(
     const Token& at) const
 {
   if (not l or not r) return s::nullopt;
+  // an INTEGER operand is converted first: 16777217 + 0.5 is 16777216.5;
+  // an INTEGER exponent is not
+  if (op.rtype.size == 4) {
+    l = to_float(*l);
+    if (op.op != BOP::POW) r = to_float(*r);
+  }
   double out = 0;
   switch (op.op) {
   case BOP::ADD:
@@ -661,19 +764,12 @@ s::optional<s::complex<double>> Parser::const_complex(
     s::optional<double> x = const_real(node, at);
     return x ? Value(*x) : s::nullopt;
   }
-  FunType part = real_of_size(type.size / 2);
-  auto value = [&](double re, double im) -> Value {
-    s::array<double, 2> x{re, im};
-    s::optional<double> r = rounded(re, part, x);
-    s::optional<double> i = rounded(im, part, x);
-    if (not r or not i) return s::nullopt;
-    return s::complex(*r, *i);
-  };
   if (auto* lit = dynamic_cast<const Lit*>(node)) {
     s::size_t comma = lit->value.find(',');
-    return value(real_text(lit->value.substr(0, comma)),
-                 real_text(lit->value.substr(comma + 1)));
+    return rounded_parts(real_text(lit->value.substr(0, comma)),
+                         real_text(lit->value.substr(comma + 1)), type);
   }
+  if (auto known = folded(node)) return known->get().z;
   if (auto* u = dynamic_cast<const UnaryOp*>(node)) {
     Value x = const_complex(u->expr, at);
     return x and u->op == UOP::NEG ? Value(-*x) : x;
@@ -699,28 +795,38 @@ s::optional<s::complex<double>> Parser::const_complex(
     s::optional<double> im =
         second != nullptr ? const_real(second, at) : re->imag();
     if (not im) return s::nullopt;
-    Value out = value(re->real(), *im);
+    Value out = rounded_parts(re->real(), *im, type);
     // gfortran: "Result of CMPLX overflows its kind"
     if (out and ((s::isfinite(re->real()) and s::isinf(out->real())) or
                  (s::isfinite(*im) and s::isinf(out->imag()))))
-      real_overflow(at, part);
+      real_overflow(at, real_of_size(type.size / 2));
     return out;
   }
-  if (dynamic_cast<const BinaryOp*>(node) == nullptr) return s::nullopt;
-  auto folded = [](const BinaryOp& op) {
-    return op.rtype.type == TY::COMPLEX and
-           (op.op == BOP::ADD or op.op == BOP::SUB or op.op == BOP::MUL);
-  };
-  if (not folded(*static_cast<const BinaryOp*>(node))) return s::nullopt;
+  auto* b = dynamic_cast<const BinaryOp*>(node);
+  if (b == nullptr or not folds_complex(*b)) return s::nullopt;
   return fold_left_chain(
-      node, folded, [&](const ASTNode* n) { return const_complex(n, at); },
-      [&](const BinaryOp& op, Value l) -> Value {
-        Value r = const_complex(op.right, at);
-        if (not l or not r) return s::nullopt;
-        s::complex<double> out = op.op == BOP::ADD ? *l + *r
-                               : op.op == BOP::SUB ? *l - *r : *l * *r;
-        return value(out.real(), out.imag());
+      node, folds_complex,
+      [&](const ASTNode* n) { return const_complex(n, at); },
+      [&](const BinaryOp& op, Value l) {
+        return complex_operation(op, l, const_complex(op.right, at));
       });
+}
+
+// op applied to the values l and r of its operands; nullopt when either is
+// not known or op is not folded.
+s::optional<s::complex<double>> Parser::complex_operation(
+    const BinaryOp& op,
+    s::optional<s::complex<double>> l,
+    s::optional<s::complex<double>> r) const
+{
+  if (not l or not r or not folds_complex(op)) return s::nullopt;
+  // an INTEGER or REAL operand is converted first
+  l = rounded_parts(l->real(), l->imag(), op.rtype);
+  r = rounded_parts(r->real(), r->imag(), op.rtype);
+  if (not l or not r) return s::nullopt;
+  s::complex<double> out = op.op == BOP::ADD ? *l + *r
+                         : op.op == BOP::SUB ? *l - *r : *l * *r;
+  return rounded_parts(out.real(), out.imag(), op.rtype);
 }
 
 // Folds the constant parts of an expression, reporting what gfortran does:
@@ -730,62 +836,128 @@ s::optional<s::complex<double>> Parser::const_complex(
 // reference must stay in its kind's range: gfortran folds those later than
 // literals and PARAMETERs, with a range check ("Arithmetic overflow" for
 // INT(5) + 2147483647, not for 2147483647 + 1), except in a PARAMETER value.
-Parser::Folded Parser::check_constants(
-    const ASTNode* node,
+// Operands are folded before the node they belong to: every node is folded
+// once, and nothing recurses. A reference and a substring fold through
+// const_int, const_real or const_complex, which find the values of the nodes
+// below in mFolded; an operation takes them from its operands directly.
+void Parser::check_constants(
+    const ASTNode* root,
     const Token& at,
     bool strict) const
 {
-  Folded out;
-  if (node == nullptr) return out;
-  if (dynamic_cast<const Lit*>(node) != nullptr or
-      dynamic_cast<const Var*>(node) != nullptr) {
-    out.constant = non_constant(node) == nullptr;
-    if (not out.constant) return out;
-    if (node_type(node).type == TY::INTEGER) out.n = const_int(node, at);
-    else out.x = const_real(node, at);
-    return out;
+  mFoldValues.clear();
+  mFoldTasks.clear();
+  auto push = [&](const ASTNode* node) {
+    mFoldTasks.push_back(FoldTask{node, 0, false, false});
+  };
+  auto open = [&](const ASTNode* node, s::size_t count, bool reads) {
+    mFoldTasks.push_back(FoldTask{node, count, true, reads});
+  };
+  auto push_all = [&](const s::vector<ASTNode*>& nodes) {
+    for (s::size_t i = nodes.size(); i-- > 0;) push(nodes[i]);
+  };
+  int readers = 0;  // open tasks that read mFolded
+  push(root);
+  while (not mFoldTasks.empty()) {
+    FoldTask task = mFoldTasks.back();
+    mFoldTasks.pop_back();
+    if (not task.ready) {
+      // most nodes are leaves: spare them the other casts
+      if (task.node == nullptr or is_leaf(task.node)) {
+        mFoldValues.push_back(fold_leaf(task.node, at));
+      } else if (auto* b = dynamic_cast<const BinaryOp*>(task.node)) {
+        open(b, 2, false);
+        push(b->right);
+        push(b->left);
+      } else if (auto* u = dynamic_cast<const UnaryOp*>(task.node)) {
+        open(u, 1, false);
+        push(u->expr);
+      } else if (auto* c = dynamic_cast<const Call*>(task.node)) {
+        open(c, c->arguments.size(), true);
+        push_all(c->arguments);
+        ++readers;
+      } else if (auto* e = dynamic_cast<const Indexing*>(task.node)) {
+        open(e, e->indexes->indexes.size(), false);
+        push_all(e->indexes->indexes);
+      } else if (auto* sub = dynamic_cast<const Substring*>(task.node)) {
+        open(sub, 3, true);
+        for (const ASTNode* part : {sub->last, sub->first, sub->target})
+          push(part);
+        ++readers;
+      } else {
+        open(task.node, 0, false);
+      }
+      continue;
+    }
+    s::size_t first = mFoldValues.size() - task.operands;
+    Folded value = fold_node(
+        task.node, s::span<const Folded>(mFoldValues).subspan(first), at,
+        strict);
+    mFoldValues.resize(first);
+    if (task.reads) --readers;
+    if (readers != 0 and value.constant and task.operands != 0 and
+        node_type(task.node).type != TY::UNKNOWN)
+      mFolded.emplace(task.node, value);
+    mFoldValues.push_back(value);
   }
+  // clear() visits every bucket: a huge expression must not slow the others
+  // (assigning {} keeps the buckets)
+  if (mFolded.bucket_count() > MAX_FOLDED_BUCKETS)
+    mFolded = umap<const ASTNode*, Folded>();
+  else mFolded.clear();
+}
+
+// check_constants of a node whose operands are folded to parts.
+Parser::Folded Parser::fold_node(
+    const ASTNode* node,
+    s::span<const Folded> parts,
+    const Token& at,
+    bool strict) const
+{
+  if (auto* b = dynamic_cast<const BinaryOp*>(node))
+    return check_operation(*b, parts[0], parts[1], at, strict);
+  Folded out;
   if (auto* u = dynamic_cast<const UnaryOp*>(node)) {
-    out = check_constants(u->expr, at, strict);
+    out = parts[0];
     if (u->op != UOP::NEG) return out;
     if (out.n) out.n = *out.n == INT64_MIN ? s::nullopt : s::optional(-*out.n);
     if (out.x) out.x = -*out.x;
+    if (out.z) out.z = -*out.z;
     return out;
   }
-  if (dynamic_cast<const BinaryOp*>(node) != nullptr) {
-    return fold_left_chain(
-        node, [](const BinaryOp&) { return true; },
-        [&](const ASTNode* n) { return check_constants(n, at, strict); },
-        [&](const BinaryOp& b, Folded l) {
-          Folded r = check_constants(b.right, at, strict);
-          return check_operation(b, l, r, at, strict);
-        });
-  }
+  out.constant = s::ranges::all_of(parts, &Folded::constant);
   if (auto* c = dynamic_cast<const Call*>(node)) {
     auto intrinsic = any_intrinsic_of(c->name, resolve(c->name));
-    bool constant = intrinsic and intrinsic->get().constant;
-    for (const ASTNode* arg : c->arguments)
-      if (arg != nullptr)
-        constant = check_constants(arg, at, strict).constant and constant;
-    out.constant = constant or constant_inquiry(*c);
+    out.constant = intrinsic and
+                   ((intrinsic->get().constant and out.constant) or
+                    constant_inquiry(*c, *intrinsic));
     out.called = true;
-    if (not out.constant) return out;
-    if (c->rtype.type == TY::INTEGER) out.n = const_int(node, at);
-    else if (c->rtype.type == TY::COMPLEX) const_complex(node, at);
-    else out.x = const_real(node, at);
-    return out;
+  } else if (dynamic_cast<const Substring*>(node) == nullptr) {
+    out.constant = false;
   }
-  if (auto* e = dynamic_cast<const Indexing*>(node)) {
-    for (const ASTNode* index : e->indexes->indexes)
-      check_constants(index, at, strict);
-  } else if (auto* sub = dynamic_cast<const Substring*>(node)) {
-    bool constant = check_constants(sub->target, at, strict).constant;
-    for (const ASTNode* bound : {sub->first, sub->last})
-      if (bound != nullptr)
-        constant = check_constants(bound, at, strict).constant and constant;
-    out.constant = constant;
-  }
+  if (out.constant) set_value(out, node, at);
   return out;
+}
+
+// A constant, a variable's name or, for nullptr, an omitted argument or
+// substring bound.
+Parser::Folded Parser::fold_leaf(const ASTNode* node, const Token& at) const {
+  Folded out;
+  out.constant = node == nullptr or non_constant(node) == nullptr;
+  if (node != nullptr and out.constant) set_value(out, node, at);
+  return out;
+}
+
+// Folds the constant node into out.
+void Parser::set_value(
+    Folded& out,
+    const ASTNode* node,
+    const Token& at) const
+{
+  FunType type = node_type(node);
+  if (type.type == TY::INTEGER) out.n = const_int(node, at);
+  else if (type.type == TY::COMPLEX) out.z = const_complex(node, at);
+  else out.x = const_real(node, at);
 }
 
 // check_constants of an operation whose operands are folded to l and r.
@@ -801,15 +973,11 @@ Parser::Folded Parser::check_operation(
   if (not out.constant) return out;
   out.called = l.called or r.called;
   s::optional<double> divisor = r.real();
-  auto zero = [&](const ASTNode* node) {
-    return node_type(node).type == TY::COMPLEX and
-           const_complex(node, at) == s::complex<double>();
-  };
-  if (op.op == BOP::DIV and
-      ((divisor and *divisor == 0) or zero(op.right)))
+  const s::complex<double> zero;
+  if (op.op == BOP::DIV and ((divisor and *divisor == 0) or r.z == zero))
     error(at, "division by zero in a constant expression");
   // gfortran: "Arithmetic overflow" for (0.0,0.0)**(-1)
-  if (op.op == BOP::POW and divisor and *divisor < 0 and zero(op.left))
+  if (op.op == BOP::POW and divisor and *divisor < 0 and l.z == zero)
     error(at, "division by zero in a constant expression");
   strict = strict and out.called;
   if (op.rtype.type == TY::INTEGER) {
@@ -819,6 +987,8 @@ Parser::Folded Parser::check_operation(
   } else if (op.rtype.type == TY::REAL or op.rtype.type == TY::DOUBLE) {
     out.x = real_operation(op, l.real(), r.real(), at);
     if (strict and out.x and s::isinf(*out.x)) real_overflow(at, op.rtype);
+  } else {
+    out.z = complex_operation(op, l.complex(), r.complex());
   }
   return out;
 }
@@ -864,24 +1034,37 @@ void Parser::check_const_range(
     error(at, s::string(what) + " value" + range);
 }
 
-// Whether a reference is constant although its arguments need not be: a
-// numeric inquiry function, or one whose value inquiry gives.
-bool Parser::constant_inquiry(const Call& call) const {
-  if (not resolve(call.name).may_be_intrinsic) return false;
-  for (s::string_view name : {"BIT_SIZE", "DIGITS", "EPSILON", "HUGE",
-                              "MAXEXPONENT", "MINEXPONENT", "PRECISION",
-                              "RADIX", "RANGE", "TINY"})
-    if (same_name(call.name, name)) return true;
-  return inquiry(call).has_value();
+// Whether a reference to intrinsic is constant although its arguments need
+// not be.
+bool Parser::constant_inquiry(
+    const Call& call,
+    const IntrinsicInfo& intrinsic) const
+{
+  return intrinsic.model or inquiry(call, intrinsic).has_value();
 }
 
 // The value of an inquiry function's reference that depends only on its
 // argument's type and constant array bounds, not on its value (gfortran:
 // LEN(C) of a fixed-length C, KIND(X), SIZE(A), UBOUND(A, 1)); nullopt for
 // any other reference, an unknown type, length or bound.
-s::optional<long long> Parser::inquiry(const Call& call) const {
-  if (call.arguments.empty() or not resolve(call.name).may_be_intrinsic)
-    return s::nullopt;
+s::optional<long long> Parser::inquiry(
+    const Call& call,
+    const IntrinsicInfo& intrinsic) const
+{
+  if (not intrinsic.inquiry or call.arguments.empty()) return s::nullopt;
+  const ASTNode* dim = call.arguments.size() > 1 ? call.arguments[1] : nullptr;
+  if (intrinsic.array and dim != nullptr) {
+    s::optional<long long> k = const_int(dim, peek());
+    return k ? dimension_inquiry(call, *k) : s::nullopt;
+  }
+  return type_inquiry(call, intrinsic);
+}
+
+// An inquiry about call's argument as a whole.
+s::optional<long long> Parser::type_inquiry(
+    const Call& call,
+    const IntrinsicInfo& intrinsic) const
+{
   s::string name = SymbolTable::key(call.name);
   const ASTNode* arg = call.arguments[0];
   FunType type = node_type(arg);
@@ -901,41 +1084,49 @@ s::optional<long long> Parser::inquiry(const Call& call) const {
     return static_cast<long long>(type.type == TY::COMPLEX ? type.size / 2
                                                            : type.size);
   }
-  if (s::optional<long long> n = model_number(name, type)) return n;
+  if (intrinsic.model) return model_number(name, type);
   bool bytes = name == "SIZEOF" or name == "STORAGE_SIZE";
-  if (not bytes and name != "SIZE" and name != "LBOUND" and
-      name != "UBOUND" and name != "RANK")
-    return s::nullopt;
   auto* v = dynamic_cast<const Var*>(arg);
   if (v == nullptr) return s::nullopt;
   auto sym = mSymbols->find(v->name);
   bool array = sym and sym->get().is_array();
+  // a later DIMENSION X(8) changes the bound SIZEOF(X)
+  if (not array and mBoundChain != 0)
+    mBoundScalars.insert(SymbolTable::key(v->name));
   if (name == "RANK")
     return array ? static_cast<long long>(sym->get().dims->size()) : 0;
   if (bytes) {
     if (type.type == TY::UNKNOWN or type.varlen) return s::nullopt;
+    // wraps past 64 bits, as in gfortran
+    if (name == "STORAGE_SIZE") return static_cast<long long>(8 * type.size);
     auto size = static_cast<long long>(type.size);
-    if (name == "STORAGE_SIZE") return 8 * size;
     s::optional<long long> n = array ? array_size(sym->get(), peek()) : 1;
     if (not n or __builtin_mul_overflow(size, *n, &size)) return s::nullopt;
     return size;
   }
-  if (not array) return s::nullopt;
-  const ASTNode* dim = call.arguments.size() > 1 ? call.arguments[1] : nullptr;
-  if (dim == nullptr)
-    return name == "SIZE" ? array_size(sym->get(), peek()) : s::nullopt;
-  s::optional<long long> k = const_int(dim, peek());
+  return array and name == "SIZE" ? array_size(sym->get(), peek())
+                                  : s::nullopt;
+}
+
+// SIZE, LBOUND or UBOUND of dimension k (from 1) of the array call names.
+s::optional<long long> Parser::dimension_inquiry(
+    const Call& call,
+    long long k) const
+{
+  auto* v = dynamic_cast<const Var*>(call.arguments[0]);
+  auto sym = v != nullptr ? mSymbols->find(v->name) : s::nullopt;
+  if (not sym or not sym->get().is_array()) return s::nullopt;
   const s::vector<ASTNode*>& dims = *sym->get().dims;
-  if (not k or *k < 1 or *k > static_cast<long long>(dims.size()))
-    return s::nullopt;
-  auto* bound = static_cast<const Bound*>(dims[static_cast<s::size_t>(*k - 1)]);
-  s::optional<long long> lo =
-      bound->lower != nullptr ? const_int(bound->lower, peek()) : 1;
-  s::optional<long long> hi = const_int(bound->upper, peek());
-  if (not lo or not hi) return s::nullopt;
+  if (k < 1 or k > static_cast<long long>(dims.size())) return s::nullopt;
+  s::string name = SymbolTable::key(call.name);
+  auto* bound = static_cast<const Bound*>(dims[static_cast<s::size_t>(k - 1)]);
+  s::optional<long long> lo = bound_value(bound->lower, peek());
+  if (not lo) return s::nullopt;
+  s::optional<long long> hi = bound_value(bound->upper, peek());
+  if (not hi) return s::nullopt;
   // an empty dimension has bounds 1 and 0
   if (*hi < *lo) return name == "LBOUND" ? 1 : 0;
-  return name == "LBOUND" ? *lo : name == "UBOUND" ? *hi : *hi - *lo + 1;
+  return name == "LBOUND" ? lo : name == "UBOUND" ? hi : extent(*lo, *hi);
 }
 
 // INTEGER intrinsics of constant arguments, as gfortran folds them in
@@ -948,43 +1139,23 @@ s::optional<long long> Parser::fold_intrinsic(
     const ConstEnv& env) const
 {
   s::size_t kind = integer_kind(call.rtype);
-  if (s::optional<long long> value = inquiry(call)) {
+  auto intrinsic = any_intrinsic_of(call.name, resolve(call.name));
+  if (not intrinsic) return s::nullopt;
+  if (s::optional<long long> value = inquiry(call, *intrinsic)) {
     // gfortran: "Result of LEN overflows its kind"
     if (not fits_integer_kind(*value, kind)) int_overflow(at, kind);
     return value;
   }
   const s::vector<ASTNode*>& args = call.arguments;
-  if (args.empty() or not any_intrinsic_of(call.name, resolve(call.name)))
-    return s::nullopt;
-  s::string name = SymbolTable::key(call.name);
+  if (args.empty()) return s::nullopt;
   FunType first = node_type(args[0]);
-  if (first.type == TY::CHARACTER) {
-    s::optional<s::string> text = const_chars(args[0]);
-    if (not text) return s::nullopt;
-    if (name == "LEN") return static_cast<long long>(text->size());
-    if (name == "ICHAR" or name == "IACHAR") {
-      if (text->size() != 1) return s::nullopt;
-      return static_cast<unsigned char>(text->front());
-    }
-    // BACK is not folded
-    if (args.size() > 2 and args[2] != nullptr) return s::nullopt;
-    s::optional<s::string> set;
-    if (name == "INDEX" or name == "SCAN" or name == "VERIFY") {
-      set = const_chars(args[1]);
-      if (not set) return s::nullopt;
-    }
-    return fold_search(name, *text, set.value_or(""));
-  }
-  bool nearest = name == "NINT" or name == "IDNINT";
-  if (nearest or name == "INT" or name == "IFIX" or name == "IDINT" or
-      name == "INT2" or name == "INT8" or name == "FLOOR" or
-      name == "CEILING") {
+  if (first.type == TY::CHARACTER) return fold_char_inquiry(call);
+  if (is_int_conversion(call.name)) {
     // the result kind, from a KIND argument (call_type): INT(Z'FFFF', 2)
     // takes the low 16 bits, -1; INT(Z'100000001', 8) all 64 (ADR-041)
-    if (is_boz(args[0])) {
+    if (is_boz(args[0]))
       return sign_extended(
           boz_bits(static_cast<const Lit*>(args[0])->value), kind);
-    }
     // one of the two folds, by the argument's type: trying both would
     // double the work at every nesting level
     if (integer_or_unknown(first)) {
@@ -994,9 +1165,7 @@ s::optional<long long> Parser::fold_intrinsic(
     }
     s::optional<double> r = const_real(args[0], at);
     if (not r) return s::nullopt;
-    double x = nearest ? s::round(*r) : name == "FLOOR" ? s::floor(*r)
-             : name == "CEILING" ? s::ceil(*r) : *r;
-    s::optional<long long> v = truncated(x, kind);
+    s::optional<long long> v = truncated(whole_part(call.name, *r), kind);
     if (not v) int_overflow(at, kind);
     return v;
   }
@@ -1010,6 +1179,40 @@ s::optional<long long> Parser::fold_intrinsic(
     if (not n) return s::nullopt;
     values.push_back(*n);
   }
+  return int_intrinsic_value(call, values, at);
+}
+
+// The references to INTEGER intrinsics of constant strings: LEN, ICHAR and
+// the string searches.
+s::optional<long long> Parser::fold_char_inquiry(const Call& call) const {
+  const s::vector<ASTNode*>& args = call.arguments;
+  s::optional<s::string> text = const_chars(args[0]);
+  if (not text) return s::nullopt;
+  s::string name = SymbolTable::key(call.name);
+  if (name == "LEN") return static_cast<long long>(text->size());
+  if (name == "ICHAR" or name == "IACHAR") {
+    if (text->size() != 1) return s::nullopt;
+    return static_cast<unsigned char>(text->front());
+  }
+  // BACK is not folded
+  if (args.size() > 2 and args[2] != nullptr) return s::nullopt;
+  s::optional<s::string> set;
+  if (name == "INDEX" or name == "SCAN" or name == "VERIFY") {
+    set = const_chars(args[1]);
+    if (not set) return s::nullopt;
+  }
+  return fold_search(name, *text, set.value_or(""));
+}
+
+// The reference call to an INTEGER intrinsic with the values of its INTEGER
+// arguments.
+s::optional<long long> Parser::int_intrinsic_value(
+    const Call& call,
+    s::span<const long long> values,
+    const Token& at) const
+{
+  s::string name = SymbolTable::key(call.name);
+  s::size_t kind = integer_kind(call.rtype);
   long long a = values[0];
   long long b = values.size() > 1 ? values[1] : 0;
   if (name == "MAX" or name == "MAX0")
@@ -1046,20 +1249,70 @@ s::optional<long long> Parser::fold_intrinsic(
   bool count = name == "POPCNT" or name == "POPPAR" or name == "LEADZ" or
                name == "TRAILZ";
   s::optional<long long> value =
-      fold_bits(name, values, count ? integer_kind(first) : kind);
+      fold_bits(name, values,
+                count ? integer_kind(node_type(call.arguments[0])) : kind);
   // gfortran: "'pos' at (1) must be less than BIT_SIZE('i')", "The absolute
-  // value of SHIFT at (1) must be less than or equal to BIT_SIZE('I')";
-  // it accepts ISHFTC(1, 5, 4), left to the interpreter
+  // value of SHIFT at (1) must be less than or equal to BIT_SIZE('I')",
+  // "... to SIZE at (2)" for ISHFTC(1, 5, 4)
   if (not value)
-    for (s::string_view shift : {"IBCLR", "IBITS", "IBSET", "ISHFT", "LSHIFT",
-                                 "MASKL", "MASKR", "RSHIFT", "SHIFTA",
-                                 "SHIFTL", "SHIFTR"})
+    for (s::string_view shift : {"IBCLR", "IBITS", "IBSET", "ISHFT", "ISHFTC",
+                                 "LSHIFT", "MASKL", "MASKR", "RSHIFT",
+                                 "SHIFTA", "SHIFTL", "SHIFTR"})
       if (name == shift)
         error(at, "bit position or count of " + name + " is out of range");
   return value;
 }
 
-// Element count of an array with constant bounds; nullopt otherwise.
+// Value of an array bound, 1 for an omitted lower one. An expression is
+// folded once: in DIMENSION B(SIZE(A)), C(SIZE(B)), ... each bound would fold
+// all those before it. A bound known only later, of an array dimensioned
+// after its use (gfortran accepts DIMENSION B(SIZE(A)), A(3)), is followed
+// through MAX_BOUND_CHAIN levels of other bounds; the bound past them is
+// folded on its own and the first one again. It is unknown when that bound
+// stays so (A(SIZE(B)), B(SIZE(A))).
+s::optional<long long> Parser::bound_value(
+    const ASTNode* bound,
+    const Token& at) const
+{
+  if (bound == nullptr) return 1;
+  if (is_leaf(bound)) return const_int(bound, at);
+  auto it = mBoundValues.find(bound);
+  if (it != mBoundValues.end()) return it->second;
+  int levels = nesting_of(bound);
+  if (mBoundChain != 0) {
+    if (mBoundChain + levels > MAX_BOUND_CHAIN) {
+      mBoundCut = bound;
+      return s::nullopt;
+    }
+    mBoundChain += levels;
+    s::optional<long long> value = const_int(bound, at);
+    mBoundChain -= levels;
+    if (value) mBoundValues.emplace(bound, *value);
+    return value;
+  }
+  s::vector<const ASTNode*> open{bound};
+  uset<const ASTNode*> cuts;
+  s::optional<long long> value;
+  while (not open.empty()) {
+    const ASTNode* next = open.back();
+    mBoundCut = nullptr;
+    mBoundChain = nesting_of(next);
+    value = const_int(next, at);
+    mBoundChain = 0;
+    if (value) {
+      mBoundValues.emplace(next, *value);
+      open.pop_back();
+    } else if (mBoundCut != nullptr and cuts.insert(mBoundCut).second) {
+      open.push_back(mBoundCut);
+    } else {
+      return s::nullopt;
+    }
+  }
+  return value;
+}
+
+// Element count of an array with constant bounds; nullopt otherwise and past
+// 64 bits.
 s::optional<long long> Parser::array_size(
     const Symbol& sym,
     const Token& at) const
@@ -1068,12 +1321,12 @@ s::optional<long long> Parser::array_size(
   for (const ASTNode* dim : *sym.dims) {
     auto* bound = dynamic_cast<const Bound*>(dim);
     if (bound == nullptr) return s::nullopt;
-    s::optional<long long> lo =
-        bound->lower ? const_int(bound->lower, at) : 1;
-    s::optional<long long> hi = const_int(bound->upper, at);
-    if (not lo or not hi) return s::nullopt;
-    if (__builtin_mul_overflow(n, s::max(0LL, *hi - *lo + 1), &n))
-      return s::nullopt;
+    s::optional<long long> lo = bound_value(bound->lower, at);
+    if (not lo) return s::nullopt;  // hi may fold the same unknown array
+    s::optional<long long> hi = bound_value(bound->upper, at);
+    if (not hi) return s::nullopt;
+    s::optional<long long> size = extent(*lo, *hi);
+    if (not size or __builtin_mul_overflow(n, *size, &n)) return s::nullopt;
   }
   return n;
 }
@@ -1105,9 +1358,13 @@ void Parser::check_data_item(
   auto* v = dynamic_cast<const Var*>(base);
   auto sym = v ? mSymbols->find(v->name) : s::nullopt;
   // gfortran: "Nonconstant array section in DATA statement"
-  if (sym and sym->get().is_array() and not array_size(sym->get(), at))
-    error(at, "array " + quoted(v->name) +
-          " with non-constant bounds cannot appear in DATA");
+  if (sym and sym->get().is_array())
+    for (const ASTNode* dim : *sym->get().dims)
+      if (auto* bound = static_cast<const Bound*>(dim);
+          non_constant(bound->lower) != nullptr or
+          non_constant(bound->upper) != nullptr)
+        error(at, "array " + quoted(v->name) +
+              " with non-constant bounds cannot appear in DATA");
 }
 
 // gfortran: "Data element above array upper bound".
@@ -1125,13 +1382,12 @@ void Parser::check_data_element(
     auto* bound = dynamic_cast<const Bound*>(dims[i]);
     s::optional<long long> sub = const_int(indexes[i], at, env);
     if (bound == nullptr or not sub) continue;
-    s::optional<long long> lo =
-        bound->lower ? const_int(bound->lower, at) : 1;
+    s::optional<long long> lo = bound_value(bound->lower, at);
     if (lo and *sub < *lo)
       error(at, "DATA element of " + quoted(element.variable->name) +
             " below the array lower bound");
     if (dynamic_cast<const Star*>(bound->upper) != nullptr) continue;
-    s::optional<long long> hi = const_int(bound->upper, at);
+    s::optional<long long> hi = bound_value(bound->upper, at);
     if (hi and *sub > *hi)
       error(at, "DATA element of " + quoted(element.variable->name) +
             " above the array upper bound");
@@ -1165,10 +1421,8 @@ void Parser::check_data_bounds(
                                            : 1;
   if (not first or not last or not step) return;
   if (*step == 0) error(at, "implied DO step must not be zero");
-  long long span = 0;
-  if (__builtin_sub_overflow(*last, *first, &span)) return;
-  long long trips = span / *step + 1;
-  if (trips <= 0) return;
+  long long trips = trip_count(*first, *last, *step).value_or(0);
+  if (trips == 0) return;
   ConstEnv inner = env;
   inner.emplace_back(dynamic_cast<const Var*>(loop->variable)->name, *first);
   auto visit = [&](long long k) {
@@ -1214,11 +1468,9 @@ s::optional<s::vector<DataRun>> Parser::data_runs(
   s::optional<long long> step = loop->step ? const_int(loop->step, at, env)
                                            : 1;
   if (not first or not last or not step or *step == 0) return s::nullopt;
-  long long trips = 0;
-  if (__builtin_sub_overflow(*last, *first, &trips) or
-      __builtin_add_overflow(trips, *step, &trips))
-    return s::nullopt;
-  trips = s::max(0LL, trips / *step);
+  s::optional<long long> count = trip_count(*first, *last, *step);
+  if (not count) return s::nullopt;
+  long long trips = *count;
   ConstEnv inner = env;
   inner.emplace_back(dynamic_cast<const Var*>(loop->variable)->name,
                      s::nullopt);

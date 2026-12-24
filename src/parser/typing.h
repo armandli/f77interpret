@@ -91,6 +91,11 @@ struct IntrinsicInfo {
   bool array : 1;
   // a reference whose arguments are constant is a constant (IAND, not RAND)
   bool constant : 1;
+  // the value does not depend on the arguments' values (KIND, LEN, SIZE): an
+  // array bound may inquire about any variable
+  bool inquiry : 1;
+  // an inquiry about the argument's type only, always a constant (HUGE)
+  bool model : 1;
 };
 static_assert(sizeof(IntrinsicInfo) <= 32);
 
