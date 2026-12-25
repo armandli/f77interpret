@@ -1,0 +1,185 @@
+#ifndef F77INTERPRET_INTERP_RECORD_READER_H
+#define F77INTERPRET_INTERP_RECORD_READER_H
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+
+#include <algorithm>
+#include <memory>
+#include <string>
+#include <string_view>
+
+#include <alias.h>
+#include <byte_stream.h>
+#include <io_error.h>
+
+namespace f77i {
+
+// Where input records come from (ADR-052): editing takes characters at the
+// position in the open record, which may be past its end. The record is
+// looked up when its first character is needed, so that an error of the
+// format comes before the end of the file.
+struct RecordReader {
+  RecordReader() = default;
+  RecordReader(const RecordReader&) = delete;
+  RecordReader& operator=(const RecordReader&) = delete;
+  virtual ~RecordReader() = default;
+
+  // Whether there is a record to read; if not status() says why.
+  bool ready() { return mReady or load(); }
+  const IoStatus& status() const { return mStatus; }
+  s::size_t position() const { return mPos; }
+  void move_to(s::size_t position) { mPos = position; }
+  // Up to size characters from the position on, none after the content of
+  // the record; it does not move.
+  s::string_view peek(s::size_t size) const {
+    s::size_t end = s::min(mLength, mContent);
+    s::size_t at = s::min(mPos, end);
+    return {mText + at, s::min(size, end - at)};
+  }
+  // Moves past a field of size characters. If the record ends within it the
+  // position is that end, from which TL counts (libgfortran), but with a
+  // content it is where the field ends, as F77 has it.
+  void take(s::size_t size) {
+    if (mContent == SIZE_MAX and mPos <= mLength and size > mLength - mPos) {
+      mPos = mLength;
+      mHitEnd = true;
+    } else {
+      mPos += size;
+      mHitEnd = mHitEnd or mPos > mLength;
+    }
+  }
+  // Ends the open record, which must be ready.
+  virtual void next_record() = 0;
+  // '$': the next statement goes on in the last record.
+  void keep_open() { mKeep = true; }
+  bool is_kept() const { return mKeep; }
+  // Whether a field went past the end of the open record.
+  bool hit_end() const { return mHitEnd; }
+
+protected:
+  virtual bool load() = 0;
+  bool fail(IoError error, s::string_view message) {
+    mStatus = IoStatus{s::string(message), error};
+    return false;
+  }
+  void start_record() {
+    mPos = 0;
+    mReady = mHitEnd = false;
+  }
+
+  const char* mText = nullptr;  // of the open record, if mReady
+  s::size_t mLength = 0;
+  s::size_t mPos = 0;
+  s::size_t mContent = SIZE_MAX;        // where the text of fields ends
+  IoStatus mStatus;
+  bool mReady = false;
+  bool mHitEnd = false;
+  bool mKeep = false;
+};
+
+// The records of a file, found in a buffer. A record ends at a newline, or a
+// carriage return and a newline; the last one may end with the file. A
+// carriage return alone ends the record for a field that reaches it, and the
+// next one starts after it (libgfortran).
+struct UnitReader final : RecordReader {
+  explicit UnitReader(ByteStream& in) : mIn(in) {}
+
+  // Reads from offset on, where the stream is; what the buffer has goes.
+  void start(s::int64_t offset);
+  // a statement starts, and goes on in a record that '$' or an error of the
+  // format left open
+  void begin() { mKeep = false; }
+  void next_record() override;
+  // The statement ends within the record, and the next one goes on there.
+  void leave();
+  // The same, with what is left as a record of its own.
+  void split();
+  // The offset of the position in the file.
+  s::int64_t offset() const {
+    s::size_t in_record = mReady ? s::min(mPos, mLength) : 0;
+    return mBase + static_cast<s::int64_t>(mStart + in_record);
+  }
+  // Moves to the start of the open record, or of the one before if nothing
+  // of it is read; false if that is not in the buffer.
+  bool backspace();
+  // The next character after the open record, if there is one; -1 at the end.
+  int get();
+
+  // the file is positioned after its end
+  bool is_past_end() const { return mPastEnd; }
+  void set_past_end(bool past) { mPastEnd = past; }
+
+private:
+  struct Free {
+    void operator()(char* p) const { s::free(p); }
+  };
+
+  static constexpr s::size_t BUFFER_SIZE = 1 << 16;
+  // what the first read after a move takes: BACKSPACE and READ in turn need
+  // no more
+  static constexpr s::size_t FIRST_READ = 1 << 12;
+  // most bytes of a record
+  static constexpr s::size_t MAX_RECORD = INT32_MAX;
+
+  bool load() override;
+  // Finds the end of the line at mStart, and reads as far.
+  bool find_line();
+  // Appends bytes to the buffer, which keeps those from mStart on: how many,
+  // 0 at the end of the file, negative after an error.
+  s::int64_t fill();
+
+  ByteStream& mIn;
+  s::unique_ptr<char, Free> mData;
+  s::size_t mCapacity = 0;
+  s::size_t mFilled = 0;
+  // indexes into the buffer: the open record, and what follows it if mReady
+  s::size_t mStart = 0;
+  s::size_t mNext = 0;
+  s::size_t mLineEnd = 0;       // where the line of a cut record ends
+  s::int64_t mBase = 0;         // offset of the buffer in the file
+  s::size_t mRead = FIRST_READ; // most bytes of the next read
+  bool mCut = false;            // the record ends at a carriage return, or
+                                // the last one did and its line goes on
+  bool mPastEnd = false;
+};
+
+// The records of an internal file. Reading past a file of one record that is
+// no array gives blank ones (libgfortran).
+struct InternalReader final : RecordReader {
+  // content: where the last blanks start, which fields do not see; without
+  // it they do
+  void open(
+      const char* data,
+      s::size_t size,
+      s::uint64_t count,
+      bool array,
+      s::size_t content = SIZE_MAX)
+  {
+    start_record();
+    mKeep = false;
+    mText = data;
+    mSize = size;
+    mContent = content;
+    mLeft = count;
+    mArray = array;
+  }
+  void next_record() override {
+    start_record();
+    if (mLeft == 0) return;
+    --mLeft;
+    mText += mSize;
+  }
+
+private:
+  bool load() override;
+
+  s::size_t mSize = 0;          // of a record
+  s::uint64_t mLeft = 0;        // records from the open one on
+  bool mArray = false;
+};
+
+} // namespace f77i
+
+#endif // F77INTERPRET_INTERP_RECORD_READER_H

@@ -85,10 +85,12 @@ bool is_digit(char c) {
 // Recursive descent would recurse once per nesting level; the open groups
 // are an explicit stack instead.
 struct FormatParser {
-  explicit FormatParser(s::string_view text)
-    : mItems(), mGroups(), mText(text), mPos(0) {}
+  FormatParser(s::string_view text, FormatSource source)
+    : mItems(), mGroups(), mText(text), mPos(0), mSource(source) {}
 
-  s::vector<FormatItem> parse(bool trailing);
+  s::vector<FormatItem> parse();
+  // characters read
+  s::size_t position() const { return mPos; }
 
 protected:
   [[noreturn]] void fail(s::string msg) const {
@@ -120,9 +122,10 @@ private:
   s::vector<s::size_t> mGroups;  // indexes of the open GROUP items
   s::string_view mText;
   s::size_t mPos;
+  FormatSource mSource;
 };
 
-s::vector<FormatItem> FormatParser::parse(bool trailing) {
+s::vector<FormatItem> FormatParser::parse() {
   if (next() != '(') fail("a format must start with '('");
   ++mPos;
   Prev prev = Prev::OPEN;
@@ -131,7 +134,8 @@ s::vector<FormatItem> FormatParser::parse(bool trailing) {
     if (c == '\0') fail("unexpected end of the format (missing ')')");
     if (c == ')') {
       ++mPos;
-      if (prev == Prev::COMMA) fail("missing item after ',' in the format");
+      if (prev == Prev::COMMA and mSource != FormatSource::RUN_TIME)
+        fail("missing item after ',' in the format");
       if (mGroups.empty()) break;
       if (prev == Prev::OPEN) fail("empty group in the format");
       s::size_t start = mGroups.back();
@@ -150,7 +154,7 @@ s::vector<FormatItem> FormatParser::parse(bool trailing) {
     }
     prev = parse_item(prev);
   }
-  if (not trailing and next() != '\0')
+  if (mSource == FormatSource::STATEMENT and next() != '\0')
     fail("unexpected text after the format");
   return s::move(mItems);
 }
@@ -208,7 +212,7 @@ Prev FormatParser::parse_item(Prev prev) {
     ++mPos;
     item.kind = FD::DOLLAR;
     // gfortran reads "I5$" as a name: '$' must follow a separator
-    if (prev == Prev::ITEM)
+    if (prev == Prev::ITEM and mSource != FormatSource::RUN_TIME)
       fail("'$' must be separated from the preceding edit descriptor by a "
            "comma");
     after = Prev::SEPARATOR;
@@ -389,10 +393,14 @@ void FormatParser::parse_hollerith(FormatItem& item, s::int32_t count) {
 
 s::expected<s::vector<FormatItem>, s::string> parse_format(
     s::string_view text,
-    bool trailing)
+    FormatSource source,
+    s::size_t* length)
 {
   try {
-    return FormatParser(text).parse(trailing);
+    FormatParser parser(text, source);
+    s::vector<FormatItem> items = parser.parse();
+    if (length != nullptr) *length = parser.position();
+    return items;
   } catch (const FormatError& e) {
     return s::unexpected(e.message);
   }

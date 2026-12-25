@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <alias.h>
+#include <format_code.h>
 #include <fun_type.h>
 
 namespace f77i {
@@ -219,12 +220,28 @@ using Slot = s::uint64_t;
   F77I_OP(NEXT_I4, 3, 0, 0)                                                   \
   F77I_OP(NEXT_R4, 3, 0, 0)                                                   \
   F77I_OP(NEXT_R8, 3, 0, 0)                                                   \
-  /* list-directed output; I and L take the size of the kind, ARRAY an        \
-     index into Chunk::arrays */                                              \
+  /* What the next I/O statement takes (ADR-051, ADR-052). The unit: its      \
+     number, or an internal file, one text or the index of an array of        \
+     records. IOSTAT the variable a Ref stands for and its size. SPEC the     \
+     text of a specifier of OPEN or CLOSE (SP). The format: index into        \
+     Chunk::formats; a text, a Ref or an array that holds it, which take the  \
+     number of their statement among those with such formats; or an assigned  \
+     label, the operand being the unit. */                                    \
   F77I_OP(UNIT, 0, 1, 0)                                                      \
-  F77I_OP(OUT_BEGIN, 0, 0, 0)                                                 \
+  F77I_OP(INTERNAL, 0, 2, 0)                                                  \
+  F77I_OP(INTERNAL_ARRAY, 1, 0, 0)                                            \
+  F77I_OP(IOSTAT, 1, 2, 0)                                                    \
+  F77I_OP(SPEC, 1, 2, 0)                                                      \
+  F77I_OP(FORMAT, 1, 0, 0)                                                    \
+  F77I_OP(FORMAT_TEXT, 1, 2, 0)                                               \
+  F77I_OP(FORMAT_REF, 1, 2, 0)                                                \
+  F77I_OP(FORMAT_ARRAY, 2, 0, 0)                                              \
+  F77I_OP(FORMAT_LABEL, 1, 1, 0)                                              \
+  /* output: the errors the statement handles (HANDLE_*); I and L take the    \
+     size of the kind, ARRAY an index into Chunk::arrays */                   \
+  F77I_OP(OUT_BEGIN, 1, 0, 0)                                                 \
   F77I_OP(OUT_I, 1, 1, 0)                                                     \
-  F77I_OP(OUT_L, 0, 1, 0)                                                     \
+  F77I_OP(OUT_L, 1, 1, 0)                                                     \
   F77I_OP(OUT_R4, 0, 1, 0)                                                    \
   F77I_OP(OUT_R8, 0, 1, 0)                                                    \
   F77I_OP(OUT_C8, 0, 1, 0)                                                    \
@@ -232,6 +249,24 @@ using Slot = s::uint64_t;
   F77I_OP(OUT_S, 0, 2, 0)                                                     \
   F77I_OP(OUT_ARRAY, 1, 0, 0)                                                 \
   F77I_OP(OUT_END, 0, 0, 0)                                                   \
+  /* input: IN_ITEM the type and size of what the Ref it pops stands for,     \
+     size 0 for CHARACTER, whose length the Ref has */                        \
+  F77I_OP(IN_BEGIN, 1, 0, 0)                                                  \
+  F77I_OP(IN_ITEM, 2, 2, 0)                                                   \
+  F77I_OP(IN_ARRAY, 1, 0, 0)                                                  \
+  F77I_OP(IN_END, 0, 0, 0)                                                    \
+  /* leaves an implied DO of a statement that handles an error it had */      \
+  F77I_OP(JUMP_FAILED, 1, 0, 0)                                               \
+  /* the other file statements: the errors each handles */                    \
+  F77I_OP(OPEN, 1, 0, 0)                                                      \
+  F77I_OP(CLOSE, 1, 0, 0)                                                     \
+  F77I_OP(REWIND, 1, 0, 0)                                                    \
+  F77I_OP(BACKSPACE, 1, 0, 0)                                                 \
+  F77I_OP(ENDFILE, 1, 0, 0)                                                   \
+  /* go to the ERR= label if the last statement had an error, to the END=     \
+     label if it found the end of the file */                                 \
+  F77I_OP(JUMP_ERROR, 1, 0, 0)                                                \
+  F77I_OP(JUMP_END, 1, 0, 0)                                                  \
   /* Actual arguments: each leaves a Ref. ARG_CELL offset, bytes to the end   \
      of the variable, CHARACTER length; ARG_REF passes a dummy on; ARG_ELEM   \
      the element at the address on the stack; ARG_SUBSTR as SUBSTR, of a Ref; \
@@ -269,7 +304,8 @@ using Slot = s::uint64_t;
   F77I_OP(ALLOCATE, 1, 0, 0)                                                  \
   F77I_OP(SHAPE, 1, VARIES, 0)                                                \
   F77I_OP(BIND, 1, 0, 0)                                                      \
-  /* CALL FLUSH (pops the unit), EXIT (the status), ABORT; END and STOP */    \
+  /* CALL FLUSH (pops the unit, negative: all), EXIT (the status), ABORT;     \
+     END and STOP */                                                          \
   F77I_OP(FLUSH, 0, 1, 0)                                                     \
   F77I_OP(EXIT, 0, 1, 0)                                                      \
   F77I_OP(ABORT, 0, 0, 0)                                                     \
@@ -305,6 +341,12 @@ constexpr s::uint32_t SUBSTR_LAST = 2;
 constexpr s::uint32_t BOUND_SIZE = 0;
 constexpr s::uint32_t BOUND_LOWER = 1;
 constexpr s::uint32_t BOUND_UPPER = 2;
+
+// The errors an I/O statement handles: IOSTAT= takes every one, ERR= not the
+// end of a file or record, END= only that of a file.
+constexpr s::uint32_t HANDLE_ALL = 1;
+constexpr s::uint32_t HANDLE_ERRORS = 2;
+constexpr s::uint32_t HANDLE_END = 4;
 
 // What a dummy argument, or an automatic object, stands for while its unit is
 // active; the form of an actual argument on the value stack. A procedure's
@@ -399,6 +441,13 @@ struct LabelTarget {
   s::uint32_t exit;
 };
 
+// The FORMAT statement an ASSIGNed label stands for.
+struct FormatLabel {
+  int label;
+  s::uint32_t unit;     // index into Chunk::units
+  s::uint32_t format;   // index into Chunk::formats
+};
+
 // The compiled program: the boundary between compiler and VM. Holds no
 // references into the source or the AST.
 struct Chunk {
@@ -432,8 +481,11 @@ struct Chunk {
   s::vector<s::string> refs;       // names, for messages
   s::vector<LabelTarget> labels;   // assigned ones, by label, then enter
   s::vector<s::vector<int>> label_lists;     // of assigned GO TOs, sorted
+  s::vector<FormatCode> formats;   // known when the program is compiled
+  s::vector<FormatLabel> format_labels;
   s::vector<LineRun> lines;        // by increasing start
   s::uint64_t storage_size = 0;    // bytes of static storage
+  s::uint32_t format_sites = 0;    // statements with a format in a variable
   // most slots in use: the sum over all units, none of which is active twice
   s::size_t stack_size = 0;
 };

@@ -1,6 +1,7 @@
 #ifndef F77INTERPRET_PARSER_FORMAT_H
 #define F77INTERPRET_PARSER_FORMAT_H
 
+#include <cstddef>
 #include <cstdint>
 
 #include <expected>
@@ -39,15 +40,20 @@ struct FormatItem {
   FD kind;
 };
 
+// Where the text of a format is. A FORMAT statement has nothing after the
+// last ')', other formats may. At run time libgfortran also takes a ','
+// before a ')', and a '$' without a ',' before it.
+enum class FormatSource : s::uint8_t { STATEMENT, CONSTANT, RUN_TIME };
+
 // Parses the specification at the start of text (leading blanks allowed)
 // from '(' to the matching ')' into the items inside the outer parentheses.
 // Blanks outside character and Hollerith text are insignificant, as in
-// fixed-form gfortran. With trailing, text after the ')' is ignored (a
-// character-constant format); without, it is an error. The error is a
-// message without a line number.
+// fixed-form gfortran. length, unless null, gets the size of the
+// specification up to its ')'. The error is a message without a line number.
 s::expected<s::vector<FormatItem>, s::string> parse_format(
     s::string_view text,
-    bool trailing);
+    FormatSource source,
+    s::size_t* length = nullptr);
 
 // Canonical spelling of items, "I5,2(F10.2,1X),'a'"; spec is the text the
 // items were parsed from.

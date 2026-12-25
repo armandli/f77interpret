@@ -1,9 +1,11 @@
+#include <unistd.h>
 #include <iostream>
 #include <fstream>
 #include <map>
 #include <CLI/CLI.hpp>
 #include <alias.h>
 #include <config.h>
+#include <descriptor_input.h>
 #include <repl.h>
 #include <run_file.h>
 
@@ -54,7 +56,9 @@ int main(int argc, char* argv[]) {
       return 1;
     }
     check.close();
-    return f77i::run_file(s::cin, s::cout, s::cerr, config);
+    f77i::DescriptorInput buffer(STDIN_FILENO);
+    s::istream in(&buffer);
+    return f77i::run_file(in, s::cout, s::cerr, config);
   }
   if (config.debug_bytecode or config.debug_trace) {
     s::cerr << "error: --debug-bytecode and --debug-trace need a source "

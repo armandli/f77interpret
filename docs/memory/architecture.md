@@ -328,6 +328,10 @@ classDiagram
             GROUP I B O Z F E EN ES D G L A X T TL TR
             SLASH COLON S SP SS P BN BZ DOLLAR TEXT HOLLERITH
         }
+        class FormatSource {
+            <<enumeration>>
+            STATEMENT CONSTANT RUN_TIME
+        }
         class FormatItem {
             +int32_t repeat
             +int32_t width
@@ -339,7 +343,7 @@ classDiagram
         }
         class format_h {
             <<free functions>>
-            +parse_format(text string_view, trailing bool) expected~vector~FormatItem~, string~
+            +parse_format(text string_view, source FormatSource, length size_t*) expected~vector~FormatItem~, string~
             +format_items_text(spec string_view, items span~const FormatItem~) string
         }
         class FormatParser {
@@ -348,8 +352,10 @@ classDiagram
             -vector~size_t~ mGroups
             -string_view mText
             -size_t mPos
-            +FormatParser(text string_view)
-            +parse(trailing bool) vector~FormatItem~
+            +FormatParser(text string_view, source FormatSource)
+            +parse() vector~FormatItem~
+            +position() size_t
+            -FormatSource mSource
             #next() char
             #number() optional~int32_t~
             #parse_item(prev Prev) Prev
@@ -1161,6 +1167,11 @@ classDiagram
         +int RUNTIME_ERROR_STATUS$
         +run_file(in istream, out ostream, err ostream, config Config) int
     }
+    class DescriptorInput {
+        +DescriptorInput(descriptor int)
+        #underflow() int
+        #seekoff(offset int64_t, from seekdir, mode openmode) int64_t
+    }
     class compile_error {
         +string msg
     }
@@ -1173,7 +1184,8 @@ classDiagram
         REF_S SUBSTR CONCAT COMPARE_S STORE_S FREE_TEMPS
         typed arithmetic, conversions and comparisons
         AND OR JUMP_x SIGN_JUMP_x DO_x NEXT_x
-        UNIT OUT_x HALT STOP_x PAUSE_x
+        UNIT INTERNAL_x IOSTAT FORMAT_x OUT_x JUMP_ERROR
+        HALT STOP_x PAUSE_x
         LOADA_x STOREA_x REFA_S REFAX_S REF_TEXT FIT_S
         ARG_x RESULT_x CALL CALL_REF RETURN CALL_FUNC RETURN_FUNC
         LENGTH SET_LENGTH SET_TEXT ALLOCATE SHAPE BIND
@@ -1262,8 +1274,11 @@ classDiagram
         +vector~string~ refs
         +vector~LabelTarget~ labels
         +vector~IntList~ label_lists
+        +vector~FormatCode~ formats
+        +vector~FormatLabel~ format_labels
         +vector~LineRun~ lines
         +uint64_t storage_size
+        +uint32_t format_sites
         +size_t stack_size
         +line_at(offset size_t) int
     }
@@ -1337,6 +1352,19 @@ classDiagram
         #compile_body(body vector~ASTNode*~) void
         #cell(name string, type FunType) const Cell&
         #resolve_labels() void
+        #io_statement(node IoStmt) void
+        #file_statement(node IoStmt, op Op) void
+        #check_spec(kind IOS, value Constant) void
+        #handled_errors(node IoStmt) uint32_t
+        #io_unit(unit ASTNode*, standard int) bool
+        #io_format(node IoStmt, spec IoSpec) void
+        #io_item(node IoStmt, item ASTNode*) void
+        #input_item(item ASTNode*) void
+        #error_jumps(node IoStmt) void
+        #compile_ref(variable ASTNode*) void
+        #resolve_formats() void
+        #io_end(node IoStmt) void
+        #output_item(item ASTNode*) void
         -vector~ExprTask~ mTasks
         -vector~Operand~ mOperands
         -vector~StmtTask~ mWork
@@ -1393,6 +1421,9 @@ classDiagram
         +vector~uint32_t~ arg_cells
         +umap~int, Terminal~ terminals
         +umap~int, LabelDef~ labels
+        +umap~int, const Format*~ format_nodes
+        +umap~int, uint32_t~ formats
+        +bool assigned_formats
         +uint32_t return_cell
     }
     class Area {
@@ -1456,19 +1487,253 @@ classDiagram
         +int block
         +bool lands
     }
-    class ListOutput {
-        +ListOutput(out ostream, each_record bool)
-        +begin() void
-        +end() void
-        +is_open() bool
+    class FormatCode {
+        +vector~FormatItem~ items
+        +string text
+        +string source
+        +string error
+        +uint32_t reversion
+        +FormatCode(spec string_view, parsed vector~FormatItem~)
+        +FormatCode(spec string_view)
+        +is_from(text string_view) bool
+    }
+    class FormatLabel {
+        +int label
+        +uint32_t unit
+        +uint32_t format
+    }
+    class FormatWalker {
+        +start(code FormatCode) void
+        +next() const FormatItem*
+        +revert() void
+    }
+    class RecordWriter {
+        <<abstract>>
+        +take(size size_t) char*
+        +position() size_t
+        +length() size_t
+        +move_to(position size_t) bool
+        +blank(size size_t) void
+        +next_record()* bool
+        +end_statement()* void
+        +keep_open() void
+        +lacks_record(size size_t) bool
+        #make_room(size size_t)* bool
+        #char* mPos
+        #char* mLimit
+        #char* mStart
+        #char* mEnd
+    }
+    class UnitWriter {
+        +UnitWriter(out ByteStream, each_record bool)
+        +open(stream bool) void
+        +is_kept() bool
         +abandon() void
         +flush() void
-        +flush_records() void
-        +integer(value int64_t, size size_t) void
-        +logical(value bool) void
-        +real(value Real) void
-        +complex(value Complex) void
-        +text(value string) void
+        +take_status() IoStatus
+    }
+    class RecordReader {
+        <<abstract>>
+        +ready() bool
+        +status() const IoStatus&
+        +position() size_t
+        +move_to(position size_t) void
+        +peek(size size_t) string_view
+        +take(size size_t) void
+        +next_record()* void
+        +keep_open() void
+        +is_kept() bool
+        +hit_end() bool
+        #load()* bool
+        #const char* mText
+        #size_t mLength
+        #size_t mPos
+    }
+    class UnitReader {
+        +UnitReader(in ByteStream)
+        +start(offset int64_t) void
+        +begin() void
+        +leave() void
+        +split() void
+        +offset() int64_t
+        +backspace() bool
+        +get() int
+        +is_past_end() bool
+        +set_past_end(past bool) void
+    }
+    class InternalReader {
+        +open(data char*, size size_t, count uint64_t, array bool, content size_t) void
+    }
+    class ByteStream {
+        <<interface>>
+        +read(to char*, size size_t) int64_t
+        +write(from char*, size size_t) bool
+        +offset()* int64_t
+        +seek(offset int64_t)* bool
+        +seek_end() bool
+        +truncate(offset int64_t) bool
+        +is_file() bool
+        +close() bool
+    }
+    class FileStream {
+        +FileStream(descriptor int, file bool)
+    }
+    class InputStream {
+        +InputStream(in istream)
+    }
+    class OutputStream {
+        +OutputStream(out ostream)
+    }
+    class SP {
+        <<enumeration>>
+        FILE STATUS ACCESS FORM BLANK ACTION POSITION
+    }
+    class UnitSpecs {
+        +set(kind SP, text string_view) void
+        +has(kind SP) bool
+        +string_view[7] values
+        +uint32_t given
+    }
+    class IoUnit {
+        +IoUnit(stream ByteStream, readable bool, writable bool, each_record bool)
+        +begin_read(status IoStatus) bool
+        +begin_write(stream bool, status IoStatus) bool
+        +end_read(error IoError) void
+        +end_write(failed bool) bool
+        +take_status() IoStatus
+        +rewind() IoStatus
+        +backspace() IoStatus
+        +endfile() IoStatus
+        +seek_end(past bool) IoStatus
+        +flush() void
+        +finish() IoStatus
+        +close() IoStatus
+        +get() int
+        +reader() RecordReader&
+        +writer() RecordWriter&
+        +is_busy() bool
+        +string name
+        +Status status
+        +bool zeros
+    }
+    class UnitTable {
+        +UnitTable(in istream, out ostream, err ostream, flush_records bool)
+        +connect(number int64_t, status IoStatus) IoUnit*
+        +open(number int64_t, specs UnitSpecs) IoStatus
+        +close(number int64_t, specs UnitSpecs) IoStatus
+        +rewind(number int64_t) IoStatus
+        +backspace(number int64_t) IoStatus
+        +endfile(number int64_t) IoStatus
+        +flush(number int64_t) void
+        +finish() const IoStatus&
+        +input_character() int
+    }
+    class InternalWriter {
+        +open(data char*, size size_t, count uint64_t) void
+    }
+    class IoError {
+        <<enumeration>>
+        NONE END_OF_FILE END_OF_RECORD OPTION_CONFLICT BAD_OPTION BAD_UNIT
+        FORMAT BAD_ACTION AFTER_END READ_VALUE READ_OVERFLOW RECURSIVE UNSUPPORTED
+    }
+    class IoStatus {
+        +string message
+        +IoError error
+        +failed() bool
+    }
+    class IoEditor {
+        <<abstract>>
+        +failed() bool
+        +error() IoError
+        +message() const string&
+        +fail(error IoError, message string) void
+        +fail(status IoStatus) void
+    }
+    class FormatEditor~Editor~ {
+        <<abstract>>
+        #start_format(code FormatCode) void
+        #next_descriptor() const FormatItem*
+        #use_descriptor() void
+        #advance(item bool) void
+        #control(item FormatItem)* void
+        #next_record()* void
+        #wrong_item(item FormatItem, type string_view) void
+    }
+    class InputEditor {
+        <<abstract>>
+        +item(type TY, size size_t, to uint8_t*)* void
+        +finish() void
+        #start(in RecordReader) void
+    }
+    class FormatInput {
+        +begin(in RecordReader, code FormatCode, zeros bool) void
+        #take(width size_t, number bool, field Field) bool
+        #get_real get_integer get_logical get_text
+        #real_number(text string_view, digits int32_t) bool
+    }
+    class OutputEditor {
+        <<abstract>>
+        +integer(value int64_t, size size_t)* void
+        +logical(value bool, size size_t)* void
+        +real(value Real)* void
+        +complex(value Complex)* void
+        +text(value string_view)* void
+        #start(out RecordWriter) void
+        +fail_file() void
+        #take(size size_t, more size_t) char*
+        #fail_record(size size_t) void
+    }
+    class ListOutput {
+        +begin(out RecordWriter) void
+    }
+    class FormatOutput {
+        +begin(out RecordWriter, code FormatCode) void
+        #descriptor() const FormatItem*
+        #control(item FormatItem) void
+        #next_record() void
+        #move() bool
+        #place(size size_t) char*
+    }
+    class RealEdit {
+        +int32_t width
+        +int32_t digits
+        +int32_t exponent
+        +int32_t scale
+        +FD kind
+        +bool plus
+        +uint8_t size
+    }
+    class RealText {
+        +RealText(value double, edit RealEdit)
+        +is_valid() bool
+        +size() size_t
+        +put(to char*) void
+    }
+    class ErrorControl {
+        +uint8_t* iostat
+        +uint32_t iostat_size
+        +uint32_t handled
+    }
+    class IoControl {
+        +const FormatCode* format
+        +int64_t unit
+        +char* file
+        +size_t record
+        +uint64_t records
+        +ErrorControl errors
+        +bool array
+    }
+    class IoStatement {
+        +ListOutput list
+        +FormatOutput format
+        +FormatInput input
+        +InternalWriter internal
+        +InternalReader source
+        +OutputEditor* output
+        +InputEditor* reads
+        +IoEditor* editor
+        +IoUnit* unit
+        +ErrorControl errors
     }
     class VMOptions {
         +bool trace
@@ -1486,10 +1751,29 @@ classDiagram
         #array_bound(ip uint32_t*, index uint32_t, dim int64_t) int64_t
         #put_array(ip uint32_t*, index uint32_t, at Slot*) void
         #end(message string_view, status int) int
+        #run_time_format(text string_view, site uint32_t) const FormatCode&
+        #label_format(ip uint32_t*, unit uint32_t, label int64_t) const FormatCode&
+        #begin_statement(handled uint32_t) IoControl
+        #end_statement() void
+        #begin_output(ip uint32_t*, handled uint32_t) void
+        #end_output(ip uint32_t*) void
+        #begin_input(ip uint32_t*, handled uint32_t) void
+        #end_input(ip uint32_t*) void
+        #io_failed(ip uint32_t*, errors ErrorControl, error IoError, message string) void
+        #file_statement(ip uint32_t*, op Op, handled uint32_t) void
+        #output_array(ip uint32_t*, index uint32_t) void
+        #input_item(ip uint32_t*, ref Ref, type TY, size uint32_t) void
+        #input_array(ip uint32_t*, index uint32_t) void
         -const uint32_t* mNativeIp
         -const Native* mNatives
         -Chunk mChunk
-        -ListOutput mOutput
+        -UnitTable mFiles
+        -vector~FormatCode~ mFormats
+        -vector~IoStatement~ mStatements
+        -IoStatement* mStatement
+        -IoControl mControl
+        -UnitSpecs mSpecs
+        -IoError mLastError
         -bytes mStorage
         -vector~Slot~ mStack
         -vector~Unit~ mUnits
@@ -1526,6 +1810,7 @@ classDiagram
         +print_instruction(out ostream, offset size_t) size_t
     }
     main --> run_file_h : file mode
+    main --> DescriptorInput : standard input
     run_file_h --> SourceFile : tokens, source map
     run_file_h --> Parser : parse
     run_file_h --> ASTPrinter : --debug-parser
@@ -1578,7 +1863,54 @@ classDiagram
     Unit --> Ref : dummy arguments
     Unit --> Unit : caller
     Array --> ArrayDim : dims
-    VM --> ListOutput : list-directed output
+    VM --> IoStatement : running ones
+    VM --> IoControl : of the next statement
+    VM --> UnitSpecs : of the next OPEN or CLOSE
+    VM --> UnitTable : files and standard streams
+    UnitTable --> IoUnit : by number
+    UnitTable ..> UnitSpecs : reads
+    UnitSpecs --> SP : which text
+    IoUnit --> ByteStream : owns
+    IoUnit --> UnitReader
+    IoUnit --> UnitWriter
+    IoUnit ..> IoStatus : what became of it
+    ByteStream <|-- FileStream
+    ByteStream <|-- InputStream
+    ByteStream <|-- OutputStream
+    UnitReader --> ByteStream : reads
+    UnitWriter --> ByteStream : writes
+    IoStatus --> IoError
+    IoControl --> ErrorControl
+    VM --> FormatCode : formats in variables
+    IoStatement --> ListOutput
+    IoStatement --> FormatOutput
+    IoStatement --> FormatInput
+    IoStatement --> InternalWriter
+    IoStatement --> InternalReader
+    IoStatement --> IoUnit : used by it, busy
+    IoStatement --> ErrorControl
+    IoEditor <|-- OutputEditor
+    IoEditor <|-- InputEditor
+    IoEditor --> IoStatus : first error
+    OutputEditor <|-- ListOutput
+    OutputEditor <|-- FormatEditor : for output
+    InputEditor <|-- FormatEditor : for input
+    FormatEditor <|-- FormatOutput
+    FormatEditor <|-- FormatInput
+    InputEditor --> RecordReader : reads from
+    RecordReader <|-- UnitReader
+    RecordReader <|-- InternalReader
+    OutputEditor --> RecordWriter : writes to
+    RecordWriter <|-- UnitWriter
+    RecordWriter <|-- InternalWriter
+    FormatEditor --> FormatWalker : items of the format
+    FormatOutput ..> RealText : REAL fields
+    RealText ..> RealEdit : descriptor
+    FormatWalker --> FormatCode : walks
+    FormatCode --> FormatItem : items
+    FormatCode ..> format_h : parses run-time text
+    Chunk --> FormatCode : formats
+    Chunk --> FormatLabel : assigned labels
     VM --> arith_h : arithmetic
     VM --> Disassembler : --debug-trace
     VM --> VMOptions : options
@@ -1719,6 +2051,7 @@ classDiagram
     FormatItem --> FD : kind
     format_h --> FormatParser : uses
     format_h --> FormatItem : produces
+    FormatParser --> FormatSource : rules of
     Parser --> format_h : parses FORMAT and constant formats
     Data --|> ASTNode : extends
     Common --|> ASTNode : extends

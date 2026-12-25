@@ -86,7 +86,7 @@ TEST(Call, CompileErrors) {
       {{"F(X) = G(X)", "G(X) = F(X)", "Y = F(1.0)", "END"},
        "line 1: the statement function 'F' refers to itself"},
       {{"CALL S", "END", "SUBROUTINE S", "READ *, I", "END"},
-       "line 4: the READ statement is not supported yet"}}, 1);
+       "line 4: list-directed input is not supported yet"}}, 1);
 }
 
 // No more than gfortran -fcheck=recursion allows.
@@ -313,8 +313,8 @@ TEST(Call, OutputWithinOutput) {
                   "FUNCTION F(I)", "PRINT *, 'c'", "F = 1", "END"});
   EXPECT_EQ(r.out, " a\n");
   EXPECT_EQ(r.error,
-            "line 5: recursive I/O: a function in the list of an output "
-            "statement writes output (in 'F', called at line 2)");
+            "line 5: recursive I/O: a function uses the unit of the I/O "
+            "statement that calls it (in 'F', called at line 2)");
   // STOP drops the record, as in gfortran
   r = run({"PRINT *, 'a'", "PRINT *, 'b', F(1)", "END", "FUNCTION F(I)",
            "STOP 3", "END"});

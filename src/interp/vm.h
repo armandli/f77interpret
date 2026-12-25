@@ -15,8 +15,15 @@
 #include <alias.h>
 #include <chunk.h>
 #include <exception.h>
+#include <format_code.h>
+#include <format_input.h>
+#include <format_output.h>
 #include <intrinsics.h>
+#include <io_error.h>
+#include <io_unit.h>
 #include <list_output.h>
+#include <record_reader.h>
+#include <record_writer.h>
 #include <source_map.h>
 
 namespace f77i {
@@ -34,7 +41,7 @@ struct VMOptions {
 // CHARACTER variables as blanks. A unit is never active twice, so what a call
 // needs (its Refs, the return address) has a fixed place as well.
 struct VM : private NativeEnv {
-  // in is read by PAUSE; map names the lines of included files
+  // in is read by unit 5 and PAUSE; map names the lines of included files
   VM(
       const Chunk& chunk,
       s::istream& in,
@@ -114,6 +121,41 @@ protected:
   struct Buffer {
     s::unique_ptr<unsigned char, Free> data;
     s::uint64_t size = 0;
+  };
+
+  // The IOSTAT= variable of a statement and the errors it handles.
+  struct ErrorControl {
+    unsigned char* iostat = nullptr;
+    s::uint32_t iostat_size = 0;
+    s::uint32_t handled = 0;  // HANDLE_*
+  };
+
+  // What the opcodes before an I/O statement say about it.
+  struct IoControl {
+    static constexpr s::int64_t STANDARD = INT64_MIN;
+
+    const FormatCode* format = nullptr;       // list-directed
+    s::int64_t unit = STANDARD;               // 5 or 6
+    char* file = nullptr;     // an internal file
+    s::size_t record = 0;     // bytes of a record of it
+    s::uint64_t records = 0;
+    ErrorControl errors;
+    bool array = false;       // the internal file is one
+  };
+
+  // A READ, WRITE or PRINT that is running. A function in its list may run
+  // others.
+  struct IoStatement {
+    ListOutput list;
+    FormatOutput format;
+    FormatInput input;
+    InternalWriter internal;
+    InternalReader source;
+    OutputEditor* output;     // list or format
+    InputEditor* reads;       // input
+    IoEditor* editor;         // that of output or reads which is in use
+    IoUnit* unit;             // nullptr: an internal file, or an error
+    ErrorControl errors;
   };
 
   template <bool TRACE>
@@ -202,7 +244,41 @@ protected:
 
   // the code offset of label for the assigned GO TO at ip
   s::uint32_t label_target(const s::uint32_t* ip, s::int64_t label) const;
+
+  // I/O statements (vm_io.cpp)
+  const FormatCode& run_time_format(s::string_view text, s::uint32_t site);
+  const FormatCode& label_format(
+      const s::uint32_t* ip,
+      s::uint32_t unit,
+      s::int64_t label) const;
+  // makes a statement the current one; its control
+  IoControl begin_statement(s::uint32_t handled);
+  // the statement ends, and the one that waits for it goes on
+  void end_statement();
+  void begin_output(const s::uint32_t* ip, s::uint32_t handled);
+  void end_output(const s::uint32_t* ip);
+  void begin_input(const s::uint32_t* ip, s::uint32_t handled);
+  void end_input(const s::uint32_t* ip);
+  // an error goes into IOSTAT=, or ends the program if nothing handles it
+  void io_failed(
+      const s::uint32_t* ip,
+      const ErrorControl& errors,
+      IoError error,
+      const s::string& message) const;
+  void check_statement(const s::uint32_t* ip) const {
+    const IoEditor& editor = *mStatement->editor;
+    if (editor.failed())
+      io_failed(ip, mStatement->errors, editor.error(), editor.message());
+  }
+  // OPEN, CLOSE, REWIND, BACKSPACE and ENDFILE
+  void file_statement(const s::uint32_t* ip, Op op, s::uint32_t handled);
   void output_array(const s::uint32_t* ip, s::uint32_t index);
+  void input_item(
+      const s::uint32_t* ip,
+      Ref ref,
+      TY type,
+      s::uint32_t size);
+  void input_array(const s::uint32_t* ip, s::uint32_t index);
   void put_array(const s::uint32_t* ip, s::uint32_t index, Slot* at) const;
   int stop(s::string_view code, int status, bool message = true);
   int end(s::string_view message, int status);
@@ -210,10 +286,9 @@ protected:
 
 private:
   const Chunk& mChunk;
-  s::istream& mIn;
   s::ostream& mErr;
   const SourceMap* mMap;
-  ListOutput mOutput;
+  UnitTable mFiles;
   // calloc'ed: pages of a large array that nothing uses are never touched
   s::unique_ptr<unsigned char, Free> mStorage;
   s::vector<Slot> mStack;
@@ -223,11 +298,19 @@ private:
   s::vector<ArrayDim> mDims;       // of all arrays
   s::vector<Buffer> mBuffers;      // by ref
   s::vector<const s::uint32_t*> mReturns;  // of the statement functions
+  s::vector<FormatCode> mFormats;  // the last one of each statement whose
+                                   // format is in a variable
+  s::vector<s::unique_ptr<IoStatement>> mStatements;  // kept for reuse
+  s::size_t mOpen = 0;             // of them running
+  IoStatement* mStatement = nullptr;       // the innermost of these
+  IoControl mControl;
+  UnitSpecs mSpecs;                // of the next OPEN or CLOSE
   const Native* mNatives = natives().data();
   Unit* mUnit = nullptr;           // the active one that waits for no other
   Unit* mReturned = nullptr;
   const s::uint32_t* mNativeIp = nullptr;  // past the NATIVE that runs
   TempText mTemps;
+  IoError mLastError = IoError::NONE;      // of the last I/O statement
   bool mTrace;
   unsigned char mMissing = 0;      // the address of refs without an argument
 };

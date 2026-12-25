@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <list_output.h>
+#include <record_writer.h>
 
 // List-directed output items; the expected bytes are gfortran's.
 
@@ -18,11 +19,14 @@ namespace {
 template <typename Write>
 std::string record(Write write) {
   std::ostringstream out;
-  ListOutput list(out);
-  list.begin();
+  OutputStream stream_out(out);
+  UnitWriter unit(stream_out);
+  ListOutput list;
+  unit.open(true);
+  list.begin(unit);
   write(list);
-  list.end();
-  list.flush();
+  unit.end_statement();
+  unit.flush();
   return out.str();
 }
 
@@ -98,10 +102,10 @@ TEST(ListOutput, CharacterItems) {
   EXPECT_EQ(record([](ListOutput& list) {
               list.text("ab");
               list.text("c ");
-              list.logical(true);
+              list.logical(true, 4);
               list.text("d");
               list.text("");
-              list.logical(false);
+              list.logical(false, 4);
             }),
             " abc  T d F\n");
   EXPECT_EQ(record([](ListOutput& list) { list.text(""); }), " \n");
@@ -115,19 +119,6 @@ TEST(ListOutput, LongRecordsAreNotWrapped) {
   });
   EXPECT_EQ(out.size(), 1200001U);
   EXPECT_EQ(out.find('\n'), 1200000U);
-}
-
-TEST(ListOutput, AbandonDropsTheOpenRecordOnly) {
-  std::ostringstream out;
-  ListOutput list(out);
-  list.begin();
-  list.logical(true);
-  list.end();
-  list.begin();
-  list.text("lost");
-  list.abandon();
-  list.flush();
-  EXPECT_EQ(out.str(), " T\n");
 }
 
 } // namespace f77i

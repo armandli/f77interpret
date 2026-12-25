@@ -92,10 +92,9 @@ VM::VM(
     const SourceMap* map,
     VMOptions options)
   : mChunk(chunk),
-    mIn(in),
     mErr(err),
     mMap(map),
-    mOutput(out, options.flush_records),
+    mFiles(in, out, err, options.flush_records),
     mStorage(),
     mStack(chunk.stack_size + 1),
     mUnits(chunk.units.size()),
@@ -104,6 +103,7 @@ VM::VM(
     mDims(),
     mBuffers(chunk.refs.size()),
     mReturns(chunk.functions.size()),
+    mFormats(chunk.format_sites),
     mTemps(),
     mTrace(options.trace) {}
 
@@ -112,11 +112,11 @@ int VM::run() {
   s::feclearexcept(FE_ALL_EXCEPT);
   try {
     int status = mTrace ? execute<true>() : execute<false>();
-    mOutput.flush();
+    const IoStatus& files = mFiles.finish();
+    if (files.failed()) throw execution_error(files.message);
     return status;
-  } catch (const execution_error&) {
-    mOutput.abandon();
-    mOutput.flush();
+  } catch (...) {
+    mFiles.finish();
     throw;
   }
 }
@@ -153,35 +153,6 @@ s::uint32_t VM::label_target(const s::uint32_t* ip, s::int64_t label) const {
   return (after - 1)->target;
 }
 
-void VM::output_array(const s::uint32_t* ip, s::uint32_t index) {
-  const Array& array = mArrays[index];
-  s::size_t size = array.size;
-  if (size != 0 and array.count > array.extent / size) bad_element(ip, index);
-  const unsigned char* p = data_at(array.address);
-  for (s::uint64_t i = 0; i < array.count; ++i, p += size) {
-    switch (mChunk.arrays[index].type.type) {
-    case TY::INTEGER:
-      mOutput.integer(load_int(p, size), size);
-
-    break; case TY::LOGICAL:
-      mOutput.logical(load_int(p, size) != 0);
-
-    break; case TY::REAL:
-      mOutput.real(load_as<float>(p));
-
-    break; case TY::DOUBLE:
-      mOutput.real(load_as<double>(p));
-
-    break; case TY::COMPLEX:
-      if (size == 8) mOutput.complex(load_as<Complex<float>>(p));
-      else mOutput.complex(load_as<Complex<double>>(p));
-
-    break; default:
-      mOutput.text({reinterpret_cast<const char*>(p), size});
-    }
-  }
-}
-
 // The address and the number of elements of a whole array.
 void VM::put_array(const s::uint32_t* ip, s::uint32_t index, Slot* at) const {
   const Array& array = mArrays[index];
@@ -204,8 +175,7 @@ int VM::stop(s::string_view code, int status, bool message) {
   for (const auto& [flag, name] : FLAGS)
     if (s::fetestexcept(flag) != 0) note += s::string(" ") + name;
   // in a function of an output list: its record is lost (gfortran)
-  mOutput.abandon();
-  mOutput.flush();
+  mFiles.finish();
   if (not note.empty())
     mErr << "Note: The following floating-point exceptions are signalling:"
          << note << "\n";
@@ -217,8 +187,7 @@ int VM::stop(s::string_view code, int status, bool message) {
 
 // EXIT and ABORT: the output, then the message on the error stream.
 int VM::end(s::string_view message, int status) {
-  mOutput.abandon();
-  mOutput.flush();
+  mFiles.finish();
   mErr << message << s::flush;
   return status;
 }
@@ -226,12 +195,12 @@ int VM::end(s::string_view message, int status) {
 // PAUSE: whether the next three characters of input are "go" and a newline,
 // as gfortran reads them.
 bool VM::resumed(s::string_view code) {
-  mOutput.flush_records();
+  mFiles.flush(6);
   mErr << "PAUSE " << code << "\n" << RESUME_HELP << s::flush;
   s::string answer;
   while (answer.size() < 3 and not answer.ends_with('\n')) {
-    int c = mIn.get();
-    if (c == s::char_traits<char>::eof()) break;
+    int c = mFiles.input_character();
+    if (c < 0) break;
     answer += static_cast<char>(c);
   }
   if (answer != "go\n") return false;
@@ -819,48 +788,138 @@ int VM::execute() {
   F77I_REAL_LOOP(R4, float, slot_r4)
   F77I_REAL_LOOP(R8, double, slot_r8)
 
-  F77I_NEXT(); on_UNIT: {
-    s::int64_t unit = slot_int(*--top);
-    if (unit != 6)
-      fail(ip, "output to unit " + s::to_string(unit) +
-           " is not supported yet");
+  F77I_NEXT(); on_UNIT:
+    // no program's unit is the STANDARD one
+    mControl.unit = s::max(slot_int(*--top), IoControl::STANDARD + 1);
+
+  F77I_NEXT(); on_SPEC:
+    top -= 2;
+    mSpecs.set(static_cast<SP>(*ip++), text_at(top));
+
+  F77I_NEXT(); on_INTERNAL:
+    top -= 2;
+    mControl.file = const_cast<char*>(text_at(top).data());
+    mControl.record = text_at(top).size();
+    mControl.records = 1;
+
+  F77I_NEXT(); on_INTERNAL_ARRAY: {
+    Slot at[2];
+    put_array(ip, *ip, at);
+    mControl.file = reinterpret_cast<char*>(data_at(at[0]));
+    mControl.record = arrays[*ip++].size;
+    mControl.records = at[1];
+    mControl.array = true;
+  }
+
+  F77I_NEXT(); on_IOSTAT: {
+    top -= 2;
+    Ref ref = ref_at(top);
+    if (ref.extent < *ip++) fail(ip, "the variable of IOSTAT= has no storage");
+    mControl.errors.iostat = data_at(ref.address);
+    mControl.errors.iostat_size = ip[-1];
+  }
+
+  F77I_NEXT(); on_FORMAT:
+    mControl.format = &mChunk.formats[*ip++];
+
+  F77I_NEXT(); on_FORMAT_TEXT:
+    top -= 2;
+    mControl.format = &run_time_format(text_at(top), *ip++);
+
+  F77I_NEXT(); on_FORMAT_REF: {
+    top -= 2;
+    Ref ref = ref_at(top);
+    auto* text = reinterpret_cast<const char*>(data_at(ref.address));
+    mControl.format = &run_time_format({text, ref.extent}, *ip++);
+  }
+
+  F77I_NEXT(); on_FORMAT_ARRAY: {
+    Slot at[2];
+    put_array(ip, ip[0], at);
+    auto* text = reinterpret_cast<const char*>(data_at(at[0]));
+    mControl.format = &run_time_format(
+        {text, static_cast<s::size_t>(at[1] * arrays[ip[0]].size)}, ip[1]);
+    ip += 2;
+  }
+
+  F77I_NEXT(); on_FORMAT_LABEL: {
+    s::int64_t label = slot_int(*--top);
+    mControl.format = &label_format(ip, *ip, label);
+    ++ip;
   }
 
   F77I_NEXT(); on_OUT_BEGIN:
-    if (mOutput.is_open())
-      fail(ip, "recursive I/O: a function in the list of an output "
-           "statement writes output");
-    mOutput.begin();
+    begin_output(ip, *ip);
+    ++ip;
 
   F77I_NEXT(); on_OUT_I:
-    mOutput.integer(slot_int(*--top), *ip++);
+    mStatement->output->integer(slot_int(*--top), *ip++);
+    check_statement(ip);
 
   F77I_NEXT(); on_OUT_L:
-    mOutput.logical(*--top != 0);
+    mStatement->output->logical(*--top != 0, *ip++);
+    check_statement(ip);
 
   F77I_NEXT(); on_OUT_R4:
-    mOutput.real(slot_r4(*--top));
+    mStatement->output->real(slot_r4(*--top));
+    check_statement(ip);
 
   F77I_NEXT(); on_OUT_R8:
-    mOutput.real(slot_r8(*--top));
+    mStatement->output->real(slot_r8(*--top));
+    check_statement(ip);
 
   F77I_NEXT(); on_OUT_C8:
-    mOutput.complex(slot_c8(*--top));
+    mStatement->output->complex(slot_c8(*--top));
+    check_statement(ip);
 
   F77I_NEXT(); on_OUT_C16:
     top -= 2;
-    mOutput.complex(complex_at(top));
+    mStatement->output->complex(complex_at(top));
+    check_statement(ip);
 
   F77I_NEXT(); on_OUT_S:
     top -= 2;
-    mOutput.text(text_at(top));
+    mStatement->output->text(text_at(top));
+    check_statement(ip);
 
   F77I_NEXT(); on_OUT_ARRAY:
     output_array(ip, *ip);
     ++ip;
+    check_statement(ip);
 
   F77I_NEXT(); on_OUT_END:
-    mOutput.end();
+    end_output(ip);
+
+  F77I_NEXT(); on_IN_BEGIN:
+    begin_input(ip, *ip);
+    ++ip;
+
+  F77I_NEXT(); on_IN_ITEM:
+    top -= 2;
+    input_item(ip, ref_at(top), static_cast<TY>(ip[0]), ip[1]);
+    ip += 2;
+    check_statement(ip);
+
+  F77I_NEXT(); on_IN_ARRAY:
+    input_array(ip, *ip);
+    ++ip;
+    check_statement(ip);
+
+  F77I_NEXT(); on_IN_END:
+    end_input(ip);
+
+  F77I_NEXT(); on_JUMP_FAILED:
+    ip = mStatement->editor->failed() ? code + *ip : ip + 1;
+
+  F77I_NEXT(); on_OPEN: on_CLOSE: on_REWIND: on_BACKSPACE: on_ENDFILE:
+    file_statement(ip, static_cast<Op>(ip[-1]), *ip);
+    ++ip;
+
+  F77I_NEXT(); on_JUMP_ERROR:
+    ip = static_cast<int>(mLastError) > 0 ? code + *ip : ip + 1;
+
+  F77I_NEXT(); on_JUMP_END:
+    ip = mLastError == IoError::END_OF_FILE ? code + *ip : ip + 1;
 
   F77I_NEXT(); on_ARG_CELL:
     put_ref(top, Ref{address_of(storage + ip[0]), ip[1], ip[2]});
@@ -992,8 +1051,7 @@ int VM::execute() {
     return end("\nProgram aborted.\n", ABORT_STATUS);
 
   F77I_NEXT(); on_FLUSH:
-    --top;
-    mOutput.flush_records();
+    mFiles.flush(slot_int(*--top));
 
   F77I_NEXT(); on_PAUSE:
     if (not resumed({})) return stop({}, 0, false);

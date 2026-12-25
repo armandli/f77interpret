@@ -99,7 +99,8 @@ protected:
   struct StmtTask {
     const ASTNode* node;
     const s::vector<ASTNode*>* list;  // BLOCK, ITEMS
-    s::size_t index;          // of the next statement, item or branch
+    s::size_t index;          // of the next statement, item or branch; for
+                              // IMPLIED_END a word to patch with the end, or 0
     SK kind;
   };
 
@@ -388,10 +389,13 @@ protected:
     s::vector<LandingLabel> landing_labels;
     s::size_t assigned_gotos = 0;     // compiled so far
     s::vector<int> assigned_labels;
+    umap<int, const Format*> format_nodes;    // by label
+    umap<int, s::uint32_t> formats;   // index into Chunk::formats by label
     // which loop's branch a terminal copy serves; one cell for all of them
     s::uint32_t return_cell = NO_CELLS;
     bool laid_out = false;            // members and area_sizes are set
     bool runs = false;                // its code is compiled
+    bool assigned_formats = false;    // it uses formats by assigned labels
   };
 
   [[noreturn]] void error(s::string_view message) const {
@@ -800,9 +804,25 @@ protected:
   void assigned_goto(const Goto& node);
   void assign_label(const AssignLabel& node);
   void stop(const ASTNode* message, bool pause);
+  // I/O (compiler_io.cpp)
   void io_statement(const IoStmt& node);
-  void output_unit(const IoStmt& node);
+  void file_statement(const IoStmt& node, Op op);
+  void check_spec(IOS kind, const Constant& value) const;
+  static s::uint32_t handled_errors(const IoStmt& node);
+  bool push_iostat(const IoStmt& node);
+  void emit_iostat(const IoStmt& node);
+  bool io_unit(const ASTNode* unit, int standard);
+  void io_format(const IoStmt& node, const IoSpec& spec);
+  void io_item(const IoStmt& node, const ASTNode* item);
+  void input_item(const ASTNode* item);
   void output_item(const ASTNode* item);
+  void io_end(const IoStmt& node);
+  // the jumps to the labels of ERR= and END=
+  void error_jumps(const IoStmt& node);
+  void compile_ref(const ASTNode* variable);
+  s::uint32_t array_index(const ASTNode& array);
+  s::uint32_t format_index(int label);
+  void resolve_formats();
   void define_label(const ASTNode* node);
   void resolve_labels();
   int open_block() {
