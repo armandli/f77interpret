@@ -22,6 +22,7 @@ add_library(f77interpret_lib STATIC
     interp/format_output.cpp
     interp/intrinsics.cpp
     interp/io_unit.cpp
+    interp/list_input.cpp
     interp/list_output.cpp
     interp/marked_unit.cpp
     interp/real_text.cpp

@@ -1629,6 +1629,8 @@ classDiagram
     class RecordReader {
         <<abstract>>
         +ready() bool
+        +open_line() bool
+        +ends_file() bool
         +status() const IoStatus&
         +position() size_t
         +is_over() bool
@@ -1829,6 +1831,23 @@ classDiagram
         +item(type TY, size size_t, to uint8_t*)* void
         +finish() void
         #start(in RecordReader) void
+        #bad_value(text string_view, what string_view) void
+    }
+    class ListInput {
+        +begin(in RecordReader) void
+        -peek() int
+        -take() void
+        -start_value() bool
+        -separator() void
+        -finish_separator() void
+        -read(type TY, size size_t, to uint8_t*) void
+        -repeat(type TY) bool
+        -integer logical complex text number
+        -bad_value(what string_view) void
+        -fail_here(message string) void
+        -uint8_t[16] mValue
+        -string mText
+        -int32_t mRepeat
     }
     class FormatInput {
         +begin(in RecordReader, code FormatCode, zeros bool) void
@@ -1902,6 +1921,7 @@ classDiagram
         +ListOutput list
         +FormatOutput format
         +RawOutput raw_output
+        +ListInput list_input
         +FormatInput input
         +RawInput raw_input
         +InternalWriter internal
@@ -2099,6 +2119,7 @@ classDiagram
     IoEditor --> IoStatus : first error
     OutputEditor <|-- ListOutput
     OutputEditor <|-- RawOutput
+    InputEditor <|-- ListInput
     InputEditor <|-- RawInput
     RawOutput --> RawRecord : writes to
     RawInput --> RawRecord : reads from

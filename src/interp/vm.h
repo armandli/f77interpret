@@ -21,6 +21,7 @@
 #include <format_output.h>
 #include <intrinsics.h>
 #include <io_error.h>
+#include <list_input.h>
 #include <list_output.h>
 #include <raw_editor.h>
 #include <record_reader.h>
@@ -156,12 +157,13 @@ protected:
     ListOutput list;
     FormatOutput format;
     RawOutput raw_output;
+    ListInput list_input;
     FormatInput input;
     RawInput raw_input;
     InternalWriter internal;
     InternalReader source;
     OutputEditor* output;     // list, format or raw_output
-    InputEditor* reads;       // input or raw_input
+    InputEditor* reads;       // input, list_input or raw_input
     IoEditor* editor;         // that of output or reads which is in use
     IoUnit* unit;             // nullptr: an internal file, or an error
     ErrorControl errors;

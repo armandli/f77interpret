@@ -20,7 +20,7 @@ IoStatus TextUnit::settle() {
   return {};
 }
 
-bool TextUnit::start_read(const Transfer&, IoStatus& status) {
+bool TextUnit::start_read(const Transfer& transfer, IoStatus& status) {
   if (mOpenRecord)
     status = {"READ after a WRITE that left its record open",
               IoError::BAD_OPTION};
@@ -35,10 +35,18 @@ bool TextUnit::start_read(const Transfer&, IoStatus& status) {
     mMode = Mode::READING;
   }
   mReader.begin();
+  mList = transfer.list;
   return true;
 }
 
 void TextUnit::stop_read(IoError error) {
+  if (mList) {
+    // the editor has moved the reader to where the unit goes on; a text may
+    // have gone up to the end of the file
+    if (error == IoError::NONE or error == IoError::READ_VALUE)
+      mReader.set_past_end(false);
+    return mReader.split();
+  }
   switch (error) {
   case IoError::NONE:
     if (mReader.is_kept()) mReader.split();

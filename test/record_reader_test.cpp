@@ -71,6 +71,37 @@ TEST(UnitReader, Records) {
   }
 }
 
+// List-directed input sees whole lines, or what is left of the open one.
+TEST(UnitReader, Lines) {
+  for (std::size_t step : {1, 2, 1000}) {
+    TextStream in("one\rtwo\r\n\nlast one\nend", step);
+    UnitReader reader(in, 3);
+    reader.start(0);
+    ASSERT_TRUE(reader.open_line());
+    EXPECT_EQ(reader.peek(SIZE_MAX), "one\rtwo\r");
+    reader.next_record();
+    ASSERT_TRUE(reader.open_line());
+    EXPECT_EQ(reader.peek(SIZE_MAX), "");
+    reader.next_record();
+    ASSERT_TRUE(reader.open_line());
+    reader.move_to(5);
+    reader.split();
+    ASSERT_TRUE(reader.open_line());
+    EXPECT_EQ(reader.peek(SIZE_MAX), "one");
+    EXPECT_FALSE(reader.ends_file());
+    reader.next_record();
+    ASSERT_TRUE(reader.open_line());
+    EXPECT_EQ(reader.peek(SIZE_MAX), "end");
+    EXPECT_TRUE(reader.ends_file());
+    reader.move_to(3);
+    reader.split();
+    EXPECT_FALSE(reader.open_line());
+    EXPECT_EQ(reader.status().error, IoError::END_OF_FILE);
+    EXPECT_FALSE(reader.open_line());
+    EXPECT_EQ(reader.status().error, IoError::AFTER_END);
+  }
+}
+
 // A line with carriage returns gives a record for each, also if the buffer
 // moves in between; the line is searched for its newline only once.
 TEST(UnitReader, LinesOfCarriageReturns) {

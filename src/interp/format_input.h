@@ -53,7 +53,6 @@ protected:
   // none.
   bool real_number(s::string_view text, s::int32_t digits);
   bool special_number(s::string_view text, bool negative);
-  void bad_value(s::string_view text, s::string_view what);
 
 private:
   s::string mNumber;

@@ -141,15 +141,18 @@ void VM::end_output(const s::uint32_t* ip) {
 void VM::begin_input(const s::uint32_t* ip, s::uint32_t handled) {
   const IoControl control = begin_statement(handled);
   IoStatement& statement = *mStatement;
-  if (control.formatted) statement.reads = &statement.input;
-  else statement.reads = &statement.raw_input;
+  bool list = control.format == nullptr;
+  if (not control.formatted) statement.reads = &statement.raw_input;
+  else if (list) statement.reads = &statement.list_input;
+  else statement.reads = &statement.input;
   statement.editor = statement.reads;
   RecordReader* in = &statement.source;
   IoStatus status;
   bool zeros = false;
   if (control.file != nullptr) {
     s::size_t content = SIZE_MAX;
-    if (not control.array and not keeps_blanks(control.format->source))
+    if (not list and not control.array and
+        not keeps_blanks(control.format->source))
       content = s::string_view(control.file, control.record)
           .find_last_not_of(' ') + 1;
     statement.source.open(control.file, control.record, control.records,
@@ -165,6 +168,7 @@ void VM::begin_input(const s::uint32_t* ip, s::uint32_t handled) {
   if (not control.formatted)
     statement.raw_input.begin(status.failed() ? nullptr
                                               : statement.unit->raw());
+  else if (list) statement.list_input.begin(*in);
   else
     statement.input.begin(*in, status.failed() ? NOTHING : *control.format,
                           zeros);

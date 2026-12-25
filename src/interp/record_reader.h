@@ -54,6 +54,12 @@ struct RecordReader {
       mHitEnd = mHitEnd or mPos > end;
     }
   }
+  // Opens the next record, or what is left of the open one, for
+  // list-directed input: a line with all it has. status() says why there is
+  // none.
+  virtual bool open_line() { return ready(); }
+  // Whether the open line ends with the file, without a newline.
+  virtual bool ends_file() const { return false; }
   // Ends the open record, which must be ready.
   virtual void next_record() = 0;
   // '$': the next statement goes on in the last record.
@@ -99,6 +105,9 @@ struct UnitReader final : RecordReader {
   // a statement starts, and goes on in a record that '$' or an error of the
   // format left open
   void begin() { mKeep = false; }
+  // carriage returns and RECL= do not end it (libgfortran)
+  bool open_line() override;
+  bool ends_file() const override { return mNext == mLineEnd; }
   void next_record() override;
   // The statement ends within the record, and the next one goes on there.
   void leave();
@@ -137,7 +146,7 @@ private:
   static constexpr s::size_t MAX_RECORD = INT32_MAX;
 
   bool load() override;
-  // Finds the end of the line at mStart, and reads as far.
+  // Finds the end of the line at mStart, and reads as far, unless it is known.
   bool find_line();
   // Appends bytes to the buffer, which keeps those from mStart on: how many,
   // 0 at the end of the file, negative after an error.
@@ -154,6 +163,8 @@ private:
   s::int64_t mBase = 0;         // offset of the buffer in the file
   s::size_t mRead = FIRST_READ; // most bytes of the next read
   s::size_t mRecl;
+  bool mFound = false;          // the line at mStart, or what is left of it,
+                                // ends at mLineEnd
   bool mCut = false;            // the record ends at a carriage return, or
                                 // the last one did and its line goes on
   bool mPastEnd = false;
@@ -179,6 +190,8 @@ struct InternalReader final : RecordReader {
     mLeft = count;
     mArray = array;
   }
+  // a variable has one record here, too
+  bool open_line() override;
   void next_record() override {
     start_record();
     if (mLeft == 0) return;
@@ -188,6 +201,10 @@ struct InternalReader final : RecordReader {
 
 private:
   bool load() override;
+  bool fail_end() {
+    return fail(IoError::END_OF_FILE,
+                "the input has more records than the internal file");
+  }
 
   s::size_t mSize = 0;          // of a record
   s::uint64_t mLeft = 0;        // records from the open one on

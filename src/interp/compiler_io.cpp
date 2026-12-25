@@ -40,14 +40,10 @@ constexpr s::pair<IOS, AN> ANSWERS[] = {
 
 } // namespace
 
-// READ, PRINT and WRITE under a format or without one, PRINT and WRITE
-// list-directed
+// READ, PRINT and WRITE
 void Compiler::io_statement(const IoStmt& node) {
   bool input = dynamic_cast<const Read*>(&node) != nullptr;
   const IoSpec* format = node.spec(IOS::FMT);
-  if (input and format != nullptr and
-      dynamic_cast<const Star*>(format->value) != nullptr)
-    unsupported("list-directed input");
   const IoSpec* rec = node.spec(IOS::REC);
   const IoSpec* unit = node.spec(IOS::UNIT);
   const ASTNode* target = unit != nullptr ? unit->value : nullptr;
@@ -167,7 +163,7 @@ bool Compiler::io_unit(const ASTNode* unit, int standard) {
   return false;
 }
 
-// Names the format to the statement; none is list-directed output.
+// Names the format to the statement; none is list-directed I/O.
 void Compiler::io_format(const IoStmt& node, const IoSpec& spec) {
   const ASTNode* value = spec.value;
   if (dynamic_cast<const Star*>(value) != nullptr) return;
