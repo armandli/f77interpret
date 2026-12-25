@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include <memory>
+#include <string_view>
 #include <utility>
 
 #include <alias.h>
@@ -68,10 +69,15 @@ protected:
 };
 
 // The records of a file: they collect in a buffer that flush() writes out.
+// After an error of the system everything up to take_status() is dropped.
 struct UnitWriter final : RecordWriter {
   // each_record: flush after every record (a terminal)
-  explicit UnitWriter(ByteStream& out, bool each_record = false)
-    : mOut(out), mEachRecord(each_record) {}
+  // recl: most characters of a record
+  explicit UnitWriter(
+      ByteStream& out,
+      bool each_record = false,
+      s::size_t recl = SIZE_MAX)
+    : mOut(out), mRecl(recl), mEachRecord(each_record) {}
 
   // A statement starts; it goes on in the record that one before it left
   // open. stream: it never moves to the left, so that parts of a long record
@@ -79,6 +85,8 @@ struct UnitWriter final : RecordWriter {
   void open(bool stream);
   // '$' was used
   bool is_kept() const { return mOpenEnd; }
+  // whether abandon() leaves nothing of the open record
+  bool can_drop() const { return length() != 0 and not mPartial; }
   void keep_open() override { mOpenEnd = true; }
   bool next_record() override;
   void end_statement() override;
@@ -86,9 +94,12 @@ struct UnitWriter final : RecordWriter {
   void abandon();
   // writes the records that have ended
   void flush() { write(static_cast<s::size_t>(mStart - mData.get())); }
+  // the bytes that are not written yet
+  s::size_t buffered() const {
+    return static_cast<s::size_t>(end() - mData.get());
+  }
   bool failed() const { return mStatus.failed(); }
-  // The first error of a write since the last call. What was not written is
-  // lost.
+  // the first error of a write since the last call
   IoStatus take_status() {
     if (not mStatus.failed()) return {};
     return s::exchange(mStatus, IoStatus{});
@@ -105,12 +116,27 @@ private:
   static constexpr s::size_t MAX_RECORD = INT32_MAX;
 
   bool make_room(s::size_t size) override;
-  // writes the first count bytes of the buffer
+  // takes the first count bytes out of the buffer and writes them
   void write(s::size_t count);
+  // Writes text. After an error the file ends before the first line that is
+  // not whole, but only if it ends where this wrote last: others may write
+  // to it too.
+  void put(s::string_view text);
+  // ends the memory of the record where RECL= ends it
+  void set_limit() {
+    s::size_t left = mRecl - mGone;
+    mLimit = static_cast<s::size_t>(mBufferEnd - mStart) > left
+        ? mStart + left : mBufferEnd;
+  }
 
   ByteStream& mOut;
   s::unique_ptr<char, Free> mData;
   IoStatus mStatus;
+  char* mBufferEnd = nullptr;
+  s::size_t mRecl;
+  s::int64_t mAt = -1;          // where the last write ended in the file
+  s::int64_t mLine = -1;        // start of the line there that did not end
+  s::size_t mGone = 0;          // bytes of the open record that are written
   bool mEachRecord;
   bool mStream = false;
   bool mOpenEnd = false;

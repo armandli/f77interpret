@@ -30,6 +30,9 @@ struct RecordReader {
   bool ready() { return mReady or load(); }
   const IoStatus& status() const { return mStatus; }
   s::size_t position() const { return mPos; }
+  // Whether the open record ends for good before the position: no field may
+  // start there. Others have blanks after their end.
+  bool is_over() const { return mReady and mFixed != 0 and mPos >= mFixed; }
   void move_to(s::size_t position) { mPos = position; }
   // Up to size characters from the position on, none after the content of
   // the record; it does not move.
@@ -42,12 +45,13 @@ struct RecordReader {
   // position is that end, from which TL counts (libgfortran), but with a
   // content it is where the field ends, as F77 has it.
   void take(s::size_t size) {
-    if (mContent == SIZE_MAX and mPos <= mLength and size > mLength - mPos) {
-      mPos = mLength;
+    s::size_t end = s::max(mLength, mFixed);
+    if (mContent == SIZE_MAX and mPos <= end and size > end - mPos) {
+      mPos = end;
       mHitEnd = true;
     } else {
       mPos += size;
-      mHitEnd = mHitEnd or mPos > mLength;
+      mHitEnd = mHitEnd or mPos > end;
     }
   }
   // Ends the open record, which must be ready.
@@ -73,6 +77,8 @@ protected:
   s::size_t mLength = 0;
   s::size_t mPos = 0;
   s::size_t mContent = SIZE_MAX;        // where the text of fields ends
+  s::size_t mFixed = 0;         // RECL=, if the record is as long: that of
+                                // direct access always is, with blanks
   IoStatus mStatus;
   bool mReady = false;
   bool mHitEnd = false;
@@ -84,7 +90,9 @@ protected:
 // carriage return alone ends the record for a field that reaches it, and the
 // next one starts after it (libgfortran).
 struct UnitReader final : RecordReader {
-  explicit UnitReader(ByteStream& in) : mIn(in) {}
+  // recl: characters of a record beyond them are not seen
+  explicit UnitReader(ByteStream& in, s::size_t recl = SIZE_MAX)
+    : mIn(in), mRecl(recl) {}
 
   // Reads from offset on, where the stream is; what the buffer has goes.
   void start(s::int64_t offset);
@@ -96,6 +104,11 @@ struct UnitReader final : RecordReader {
   void leave();
   // The same, with what is left as a record of its own.
   void split();
+  // What a line has beyond RECL= is the next record (libgfortran).
+  void split_long() {
+    mStart += mLength;
+    start_record();
+  }
   // The offset of the position in the file.
   s::int64_t offset() const {
     s::size_t in_record = mReady ? s::min(mPos, mLength) : 0;
@@ -140,6 +153,7 @@ private:
   s::size_t mLineEnd = 0;       // where the line of a cut record ends
   s::int64_t mBase = 0;         // offset of the buffer in the file
   s::size_t mRead = FIRST_READ; // most bytes of the next read
+  s::size_t mRecl;
   bool mCut = false;            // the record ends at a carriage return, or
                                 // the last one did and its line goes on
   bool mPastEnd = false;

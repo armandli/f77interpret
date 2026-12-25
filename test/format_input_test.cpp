@@ -43,6 +43,20 @@ TEST_F(ReadFormat, BlanksAndZeros) {
   EXPECT_EQ(r.out, "          12        1020        1020\n");
 }
 
+// A NUL ends digits, but not the field of a REAL or LOGICAL value.
+TEST_F(ReadFormat, NulCharacters) {
+  Result r = run({"LOGICAL L", "CHARACTER*4 C", "C = '1' // CHAR(0) // 'x'",
+                  "READ (C, '(I4)') I", "READ (C, '(Z4)') J",
+                  "C = '-' // CHAR(0) // '3'", "READ (C, '(I4)') K",
+                  "PRINT *, I, J, K", "C = '1 ' // CHAR(0) // '3'",
+                  "READ (C, '(BZ, I4)') I", "READ (C, '(F4.0)', IOSTAT=J) X",
+                  "READ (C, '(1X, L3)', IOSTAT=K) L", "PRINT *, I, J, K",
+                  "END"});
+  EXPECT_EQ(r.error, "");
+  EXPECT_EQ(r.out, "           1           1           0\n"
+                   "          10        5010        5010\n");
+}
+
 // The blanks at the end of a variable are cut off, so nothing follows the
 // sign, unless the format has a slash or BZ; those of an array stay.
 TEST_F(ReadFormat, SignBeforeTheLastBlanks) {

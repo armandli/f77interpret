@@ -28,7 +28,7 @@ or any authentication tokens.
 | `--debug-bytecode` | flag, needs a file | print the bytecode without running it (`Config::debug_bytecode`) |
 | `--debug-trace` | flag, needs a file | value stack and instruction to stderr before each step (`Config::debug_trace`) |
 
-## Execution (ADR-047 to ADR-052)
+## Execution (ADR-047 to ADR-053)
 
 | Key | Value | Notes |
 |-----|-------|-------|
@@ -41,9 +41,12 @@ or any authentication tokens.
 | Output buffer | 65536 bytes per unit | `UnitWriter::BUFFER_SIZE`; grows for a longer record of formatted output; each record is written at once on a terminal and on unit 0 |
 | Input buffer | 65536 bytes per unit | `UnitReader::BUFFER_SIZE`; grows for a longer record; the first read after a move takes 4096 (`FIRST_READ`) |
 | Longest record | 2147483647 bytes | `UnitWriter::MAX_RECORD`, formatted output: beyond it end of record (IOSTAT -2); `UnitReader::MAX_RECORD`: EFBIG |
+| RECL= | 1 to 2147483647 bytes | needed with ACCESS='DIRECT'; the default of others has no limit, INQUIRE gives 9223372034707292159, 2147483647 in INTEGER*4 (`IoUnit::NO_RECL`) |
+| Unformatted sequential records | 4 bytes before and after, little-endian; at most 2147483639 bytes in a part | `MarkedUnit::MAX_PART`, as libgfortran |
+| Window of direct and unformatted files | 65536 bytes per unit | `FileBuffer::CAPACITY`; larger pieces go to the file directly; the first read after a move takes 4096 (`FIRST_READ`) |
 | Units | 0 to 2147483647 | 0 is the error stream, 5 and 6 standard input and output; others are fort.N in the current directory without an OPEN |
 | Scratch files | `TMPDIR`, `TMP`, `TEMP`, else `/tmp` | the first variable that is set names the directory; the file has no name once it is open |
-| IOSTAT= values | 0; -1 end of the file, or more records than the internal file has; -2 record too short; errno of the system below 5000; 5001 ENDFILE after the end; 5002 value or conflict of a specifier; 5005 no unit number; 5006 format or type of an item; 5007 ACTION= does not allow it; 5008 READ after the end; 5010 wrong value; 5011 value too large; 5021 recursive I/O | `IoError`, those of libgfortran; ERR= takes the positive ones, END= only -1 |
+| IOSTAT= values | 0; -1 end of the file, or more records than the internal file has; -2 record too short; errno of the system below 5000; 5001 statement that does not fit the unit, ENDFILE after the end; 5002 value or conflict of a specifier, REC= of no record; 5003 RECL= or REC= missing; 5005 no unit number; 5006 format or type of an item; 5007 ACTION= does not allow it; 5008 READ after the end; 5009 partial record marker; 5010 wrong value; 5011 value too large; 5015 WRITE beyond RECL=, direct access; 5016 unformatted record too short; 5017 file ends within an unformatted record; 5021 recursive I/O | `IoError`, those of libgfortran; ERR= takes the positive ones, END= only -1 |
 | Status of CALL ABORT | 134 | `ABORT_STATUS`; CALL EXIT(I) gives I & 255 |
 | Clock of SYSTEM_CLOCK | 1000 per second, INTEGER*8: 1000000000 | as gfortran on macOS |
 | Compile option | `-ffp-contract=off` | two roundings for a*b+c |

@@ -1,0 +1,196 @@
+#include <text_unit.h>
+
+#include <cerrno>
+
+#include <algorithm>
+#include <string_view>
+#include <utility>
+
+namespace f77i {
+
+IoStatus TextUnit::settle() {
+  if (mMode == Mode::WRITING) {
+    mMode = Mode::IDLE;
+    return finish();
+  }
+  if (mMode == Mode::IDLE or mStream->offset() < 0) return {};
+  mMode = Mode::IDLE;
+  if (not mStream->seek(mReader.offset()))
+    return system_error("cannot move in the file");
+  return {};
+}
+
+bool TextUnit::start_read(const Transfer&, IoStatus& status) {
+  if (mOpenRecord)
+    status = {"READ after a WRITE that left its record open",
+              IoError::BAD_OPTION};
+  else if (mMode != Mode::READING)
+    status = settle();
+  if (status.failed()) return false;
+  mDropped = false;
+  if (mMode != Mode::READING) {
+    s::int64_t offset = mStream->offset();
+    // what a pipe has given already stays
+    if (offset >= 0) mReader.start(offset);
+    mMode = Mode::READING;
+  }
+  mReader.begin();
+  return true;
+}
+
+void TextUnit::stop_read(IoError error) {
+  switch (error) {
+  case IoError::NONE:
+    if (mReader.is_kept()) mReader.split();
+
+  break; case IoError::FORMAT:
+    mReader.leave();
+
+  break; case IoError::READ_VALUE: case IoError::READ_OVERFLOW:
+  case IoError::END_OF_RECORD:
+    mReader.next_record();
+
+  break; case IoError::END_OF_FILE:
+    if (mReader.is_over()) mReader.split_long();
+
+  break; default:
+    break;
+  }
+}
+
+bool TextUnit::start_write(const Transfer& transfer, IoStatus& status) {
+  if (mMode != Mode::WRITING) {
+    status = settle();
+    if (status.failed()) return false;
+    if (mStream->is_file() and not mStream->truncate(mStream->offset())) {
+      status = system_error("cannot end the file");
+      return false;
+    }
+    mMode = Mode::WRITING;
+  }
+  mReader.set_past_end(false);
+  mDropped = false;
+  mWriter.open(transfer.list);
+  return true;
+}
+
+bool TextUnit::stop_write(bool failed) {
+  if (mWriter.failed()) {
+    mWriter.abandon();
+    mOpenRecord = false;
+  } else if (failed) {
+    mOpenRecord = mOpenRecord or mWriter.length() != 0;
+  } else {
+    mOpenRecord = mWriter.is_kept();
+    mWriter.end_statement();
+  }
+  mDropped = mWriter.failed();
+  return not mDropped;
+}
+
+IoStatus TextUnit::move_to_start() {
+  if (mStream->offset() < 0) {
+    errno = ESPIPE;
+    return system_error("cannot rewind the unit");
+  }
+  IoStatus status = settle();
+  if (status.failed()) return status;
+  if (not mStream->seek(0)) return system_error("cannot rewind the unit");
+  mReader.set_past_end(false);
+  mOpenRecord = mDropped = false;
+  return {};
+}
+
+IoStatus TextUnit::move_back() {
+  static constexpr s::string_view WHAT = "cannot backspace the unit";
+  if (mStream->offset() < 0) {
+    errno = ESPIPE;
+    return system_error(WHAT);
+  }
+  bool past_end = mReader.is_past_end();
+  if (not past_end and mMode == Mode::READING and mReader.backspace())
+    return {};
+  // a record that a failed WRITE left open is gone with settle()
+  bool dropped = s::exchange(mDropped, false) or
+                 (mMode == Mode::WRITING and mWriter.can_drop());
+  IoStatus status = settle();
+  if (status.failed()) return status;
+  if (past_end) {               // before the endfile record
+    mReader.set_past_end(false);
+    return {};
+  }
+  char block[4096];
+  s::int64_t end = mStream->offset();
+  if (end > 0 and not is_readable()) {
+    errno = EBADF;
+    return system_error(WHAT);
+  }
+  bool last = true;             // the newline before the position is passed
+  while (end > 0) {
+    s::int64_t start = s::max<s::int64_t>(end - s::int64_t{sizeof block}, 0);
+    auto size = static_cast<s::size_t>(end - start);
+    if (not mStream->seek(start)) return system_error(WHAT);
+    for (s::size_t got = 0; got < size;) {
+      s::int64_t count = mStream->read(block + got, size - got);
+      if (count == 0) errno = EIO;      // another program cut the file
+      if (count <= 0) return system_error(WHAT);
+      got += static_cast<s::size_t>(count);
+    }
+    if (last and block[size - 1] == '\n') {
+      if (dropped) break;       // it had no text of an earlier WRITE
+      --size;
+    }
+    last = false;
+    s::size_t newline = s::string_view(block, size).rfind('\n');
+    if (newline != s::string_view::npos) {
+      end = start + static_cast<s::int64_t>(newline) + 1;
+      break;
+    }
+    end = start;
+  }
+  if (not mStream->seek(end)) return system_error(WHAT);
+  return {};
+}
+
+IoStatus TextUnit::end_file() {
+  if (mReader.is_past_end())
+    return {"ENDFILE on a file that is positioned after its end",
+            IoError::OPTION_CONFLICT};
+  IoStatus status = settle();
+  if (status.failed()) return status;
+  if (not mStream->truncate(mStream->offset()))
+    return system_error("cannot end the file");
+  mReader.set_past_end(true);
+  mDropped = false;
+  return {};
+}
+
+IoStatus TextUnit::move_to_end() {
+  IoStatus status = settle();
+  if (status.failed()) return status;
+  // a pipe is where it is
+  if (mStream->is_file() and not mStream->seek_end())
+    return system_error("cannot move to the end of the file");
+  mReader.set_past_end(false);
+  mDropped = false;
+  return {};
+}
+
+int TextUnit::get() {
+  if (mMode != Mode::READING) {
+    mReader.start(s::max<s::int64_t>(mStream->offset(), 0));
+    mMode = Mode::READING;
+  }
+  return mReader.get();
+}
+
+s::int64_t TextUnit::offset() {
+  if (mMode == Mode::READING) return mReader.offset();
+  return mStream->offset() + static_cast<s::int64_t>(mWriter.buffered());
+}
+
+s::int64_t TextUnit::size() {
+  return mMode == Mode::WRITING ? offset() : mStream->size();
+}
+
+} // namespace f77i

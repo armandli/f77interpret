@@ -116,6 +116,11 @@ bool FormatInput::take(s::size_t width, bool number, Field& field) {
     fail(mIn->status());
     return false;
   }
+  if (mIn->is_over() and width != 0) {
+    fail(IoError::END_OF_FILE, "the input has more characters than the "
+         "record");
+    return false;
+  }
   field.text = mIn->peek(width);
   s::size_t comma = number ? field.text.find(',') : s::string_view::npos;
   if (comma != s::string_view::npos) {
@@ -218,6 +223,8 @@ void FormatInput::get_integer(
   };
   bool fits = true;
   for (char c : text) {
+    // a record of a direct access file that was never written
+    if (c == '\0') break;
     if (c == ' ' and not mZeros) continue;
     int digit = c == ' ' ? 0 : digit_value(c);
     if (digit >= base) return bad_value(field.text, WHAT);

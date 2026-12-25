@@ -1,0 +1,55 @@
+ not connected
+ T F          -1 F -                     -1           0           0
+ UNDEFINED   UNKNOWN     UNKNOWN     
+ UNDEFINED   UNKNOWN     UNKNOWN     
+ UNDEFINED   UNDEFINED   UNDEFINED   
+ standard input
+ T T           5 T stdin         2147483647           0           0
+ SEQUENTIAL  YES         NO          
+ FORMATTED   YES         NO          
+ NULL        READ        ASIS        
+ new
+ T T          10 T first         2147483647           0           0
+ SEQUENTIAL  YES         NO          
+ FORMATTED   YES         NO          
+ NULL        READWRITE   ASIS        
+ written
+ T T          10 T first         2147483647           0           0
+ SEQUENTIAL  YES         NO          
+ FORMATTED   YES         NO          
+ NULL        READWRITE   APPEND      
+ rewound
+ T T          10 T first         2147483647           0           0
+ SEQUENTIAL  YES         NO          
+ FORMATTED   YES         NO          
+ NULL        READWRITE   REWIND      
+ appended
+ T T          10 T first         2147483647           0           0
+ SEQUENTIAL  YES         NO          
+ FORMATTED   YES         NO          
+ ZERO        READ        APPEND      
+ scratch
+ T T          11 F -             2147483647           0           0
+ SEQUENTIAL  YES         NO          
+ UNFORMATTED NO          YES         
+ UNDEFINED   READWRITE   ASIS        
+ direct
+ T T          12 T second                24           8           0
+ DIRECT      NO          YES         
+ UNFORMATTED NO          YES         
+ UNDEFINED   WRITE       UNDEFINED   
+ unformatted
+ T T          13 T third                100           0           0
+ SEQUENTIAL  YES         NO          
+ UNFORMATTED NO          YES         
+ UNDEFINED   READWRITE   UNSPECIFIED 
+ T T          12 T second                        YES            0
+          12 second                        
+ F F          -1 none                          UNDEFINED   UNKNOWN               -1
+ T F
+ F
+      8                   24 UNFO|DIRECT                         T
+  9223372034707292159
+ UNsecWN     
+ F           0
+ F

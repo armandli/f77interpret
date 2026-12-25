@@ -796,6 +796,16 @@ int VM::execute() {
     top -= 2;
     mSpecs.set(static_cast<SP>(*ip++), text_at(top));
 
+  F77I_NEXT(); on_REC:
+    mControl.rec = slot_int(*--top);
+    mControl.has_rec = true;
+
+  F77I_NEXT(); on_RECL:
+    mSpecs.recl = slot_int(*--top);
+
+  F77I_NEXT(); on_UNFORMATTED:
+    mControl.formatted = false;
+
   F77I_NEXT(); on_INTERNAL:
     top -= 2;
     mControl.file = const_cast<char*>(text_at(top).data());
@@ -887,6 +897,15 @@ int VM::execute() {
     ++ip;
     check_statement(ip);
 
+  F77I_NEXT(); on_OUT_REF: {
+    top -= 2;
+    Ref ref = ref_at(top);
+    if (ref.extent < *ip++)
+      fail(ip, "an item of the output list has no storage");
+    mStatement->raw_output.bytes(data_at(ref.address), ip[-1]);
+    check_statement(ip);
+  }
+
   F77I_NEXT(); on_OUT_END:
     end_output(ip);
 
@@ -912,8 +931,14 @@ int VM::execute() {
     ip = mStatement->editor->failed() ? code + *ip : ip + 1;
 
   F77I_NEXT(); on_OPEN: on_CLOSE: on_REWIND: on_BACKSPACE: on_ENDFILE:
+  on_INQUIRE: on_INQUIRE_FILE:
     file_statement(ip, static_cast<Op>(ip[-1]), *ip);
     ++ip;
+
+  F77I_NEXT(); on_ANSWER:
+    top -= 2;
+    answer(ip, ref_at(top), static_cast<AN>(ip[0]), ip[1]);
+    ip += 2;
 
   F77I_NEXT(); on_JUMP_ERROR:
     ip = static_cast<int>(mLastError) > 0 ? code + *ip : ip + 1;

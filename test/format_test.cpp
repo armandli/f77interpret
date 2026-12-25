@@ -98,6 +98,7 @@ TEST(FormatTest, RejectedFormats) {
     {"(E)", "nonnegative width required in the format"},
     {"(E12.4E)", "exponent width required after E in the format"},
     {"(G0.5E2)", "G0 takes no exponent width in the format"},
+    {"(1P, 3G0.0)", "G0 needs a positive number of digits in the format"},
     {"(Z)", "nonnegative width required in the format"},
     {"(A0)", "zero width for A in the format"},
     {"(0X)", "X needs a positive count in the format"},

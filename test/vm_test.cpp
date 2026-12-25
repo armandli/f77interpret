@@ -57,9 +57,9 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Values("array_arguments", "arrays", "block_data", "branches",
                     "calls", "character_arguments", "common",
                     "common_blanks", "complex_underflow", "conversions",
-                    "data", "do_loops", "file_units", "format_control",
-                    "format_descriptors", "format_reals",
-                    "hollerith", "integer_constants", "integration",
+                    "data", "direct_access", "do_loops", "file_units",
+                    "format_control", "format_descriptors", "format_reals",
+                    "hollerith", "inquire", "integer_constants", "integration",
                     "internal_files", "internal_reads",
                     "intrinsic_arguments", "intrinsic_arrays",
                     "intrinsic_dummies",
@@ -69,7 +69,7 @@ INSTANTIATE_TEST_SUITE_P(
                     "output_status", "read_fields", "read_records",
                     "reals", "run_time_formats",
                     "shared_terminals", "statement_functions", "table",
-                    "word_count"),
+                    "unformatted", "word_count"),
     [](const testing::TestParamInfo<const char*>& info) {
       return std::string(info.param);
     });

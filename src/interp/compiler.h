@@ -807,7 +807,7 @@ protected:
   // I/O (compiler_io.cpp)
   void io_statement(const IoStmt& node);
   void file_statement(const IoStmt& node, Op op);
-  void check_spec(IOS kind, const Constant& value) const;
+  void inquire(const IoStmt& node);
   static s::uint32_t handled_errors(const IoStmt& node);
   bool push_iostat(const IoStmt& node);
   void emit_iostat(const IoStmt& node);

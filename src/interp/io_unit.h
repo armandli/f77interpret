@@ -1,11 +1,10 @@
 #ifndef F77INTERPRET_INTERP_IO_UNIT_H
 #define F77INTERPRET_INTERP_IO_UNIT_H
 
+#include <cstddef>
 #include <cstdint>
 
-#include <istream>
 #include <memory>
-#include <ostream>
 #include <string>
 #include <string_view>
 
@@ -17,159 +16,158 @@
 
 namespace f77i {
 
-// The specifiers of OPEN and CLOSE that are texts
-enum class SP : s::uint32_t {
-  FILE, STATUS, ACCESS, FORM, BLANK, ACTION, POSITION,
+// The bytes of an unformatted record (ADR-053), those of one statement.
+struct RawRecord {
+  virtual ~RawRecord() = default;
+
+  // The next size bytes of the record; false after an error, which status()
+  // describes. What the record has before it ends is stored nevertheless.
+  virtual bool read(char* to, s::size_t size) = 0;
+  virtual bool write(const char* from, s::size_t size) = 0;
+  // Ends the record that is read.
+  virtual bool finish_read() = 0;
+  const IoStatus& status() const { return mStatus; }
+
+protected:
+  bool fail(IoError error, s::string_view message) {
+    return fail(IoStatus{s::string(message), error});
+  }
+  bool fail(IoStatus status) {
+    mStatus = s::move(status);
+    return false;
+  }
+
+private:
+  IoStatus mStatus;
 };
 
-// Those one statement has.
-struct UnitSpecs {
-  void set(SP kind, s::string_view text) {
-    values[static_cast<s::uint32_t>(kind)] = text;
-    given |= 1u << static_cast<s::uint32_t>(kind);
-  }
-  bool has(SP kind) const {
-    return (given >> static_cast<s::uint32_t>(kind) & 1) != 0;
-  }
-  s::string_view operator[](SP kind) const {
-    return values[static_cast<s::uint32_t>(kind)];
-  }
+// The error of a statement whose unit is in use by another one.
+IoStatus recursive_use();
 
-  s::string_view values[7];
-  s::uint32_t given = 0;
+// What a READ or WRITE says about its records.
+struct Transfer {
+  s::int64_t rec = 0;           // REC=
+  bool has_rec = false;
+  bool formatted = true;        // also list-directed
+  bool list = false;            // list-directed
+  const s::string* format_error = nullptr;      // the format is wrong
 };
 
-// A file, or a standard stream, connected to a unit (ADR-052). It is read or
-// written at one position; a WRITE after anything else ends the file there.
+// A file, or a standard stream, connected to a unit (ADR-052, ADR-053). It
+// is read or written at one position. The kinds of records are the
+// subclasses.
 struct IoUnit {
   // STATUS= of the OPEN, as far as another OPEN may ask for it again
   enum class Status : s::uint8_t { KNOWN, UNKNOWN, SCRATCH };
+  // POSITION= of INQUIRE: that of the OPEN until the unit moves
+  enum class Position : s::uint8_t { ASIS, REWIND, APPEND, MOVED };
+
+  // RECL= if the OPEN has none; its low half is what INTEGER*4 shows, as in
+  // libgfortran
+  static constexpr s::int64_t NO_RECL = 0x7FFFFFFF7FFFFFFF;
 
   IoUnit(
       s::unique_ptr<ByteStream> stream,
       bool readable,
       bool writable,
-      bool each_record = false)
+      s::int64_t recl,
+      bool formatted,
+      bool direct)
     : mStream(s::move(stream)),
-      mReader(*mStream),
-      mWriter(*mStream, each_record),
+      mRecl(recl),
       mReadable(readable),
-      mWritable(writable) {}
+      mWritable(writable),
+      mFormatted(formatted),
+      mDirect(direct) {}
+  IoUnit(const IoUnit&) = delete;
+  IoUnit& operator=(const IoUnit&) = delete;
+  virtual ~IoUnit() = default;
 
-  // A READ or WRITE starts; stream as for UnitWriter. Between a start that
-  // did not fail and the end the unit is busy; status says why one did.
-  bool begin_read(IoStatus& status);
-  bool begin_write(bool stream, IoStatus& status);
-  void end_read(IoError error);
-  // failed: the statement handles an error, and its record stays open. False
-  // after an error of the system, which take_status() gives.
-  bool end_write(bool failed);
-  IoStatus take_status() { return mWriter.take_status(); }
+  bool is_formatted() const { return mFormatted; }
+  bool is_direct() const { return mDirect; }
+
+  // A READ or WRITE starts. Between a start that did not fail and the end
+  // the unit is busy; status says why one did.
+  bool begin_read(const Transfer& transfer, IoStatus& status);
+  bool begin_write(const Transfer& transfer, IoStatus& status);
+  void end_read(IoError error) {
+    mBusy = false;
+    // also in an empty file (libgfortran)
+    if (error == IoError::END_OF_FILE) opened_at = Position::APPEND;
+    stop_read(error);
+  }
+  // failed: the statement handles an error. False after an error of the
+  // system, which take_status() gives.
+  bool end_write(bool failed) {
+    mBusy = false;
+    return stop_write(failed);
+  }
+  virtual IoStatus take_status() = 0;
+
+  // Where the records of the statement that runs are: raw() of an unformatted
+  // unit, the others of a formatted one.
+  virtual RecordReader* reader() { return nullptr; }
+  virtual RecordWriter* writer() { return nullptr; }
+  virtual RawRecord* raw() { return nullptr; }
 
   IoStatus rewind();
   IoStatus backspace();
   IoStatus endfile();
-  // past: the unit is after the endfile record.
-  IoStatus seek_end(bool past = false);
+  // OPEN with POSITION='APPEND'
+  IoStatus open_at_end();
   // Writes the records that have ended; the next statement reports an error.
-  void flush() { mWriter.flush(); }
+  virtual void flush() = 0;
   // drops the record of a statement that did not end, and writes the others
-  IoStatus finish() {
-    mWriter.abandon();
-    mWriter.flush();
-    return mWriter.take_status();
-  }
+  virtual IoStatus finish() = 0;
   IoStatus close();
-  // The next character of input, after the open record; -1 at the end.
-  int get();
 
-  RecordReader& reader() { return mReader; }
-  RecordWriter& writer() { return mWriter; }
   bool is_busy() const { return mBusy; }
   bool is_readable() const { return mReadable; }
   bool is_writable() const { return mWritable; }
+  s::int64_t recl() const { return mRecl; }
+  // the record after the last one read or written, 0 without direct access
+  virtual s::int64_t next_record() const { return 0; }
+  // POSITION= of INQUIRE
+  Position position();
 
-  s::string name;               // empty: a standard stream or scratch file
+  s::string name;               // empty: a scratch file
   s::uint64_t device = 0;       // these two tell files apart
   s::uint64_t inode = 0;
   Status status = Status::UNKNOWN;
+  Position opened_at = Position::ASIS;
   bool zeros = false;           // BLANK='ZERO'
 
-private:
-  enum class Mode : s::uint8_t { IDLE, READING, WRITING };
+protected:
+  virtual bool start_read(const Transfer& transfer, IoStatus& status) = 0;
+  virtual bool start_write(const Transfer& transfer, IoStatus& status) = 0;
+  virtual void stop_read(IoError error) = 0;
+  virtual bool stop_write(bool failed) = 0;
+  virtual IoStatus move_to_start() = 0;
+  virtual IoStatus move_back() = 0;
+  virtual IoStatus end_file() = 0;
+  virtual IoStatus move_to_end() = 0;
+  // The offset in the file, with what is buffered; negative if there is none.
+  virtual s::int64_t offset() = 0;
+  // the size of the file, with what is buffered
+  virtual s::int64_t size() = 0;
 
-  // Leaves the stream where the unit is, for a stream that has offsets;
-  // others stay as they are.
-  IoStatus settle();
+  // Whether the statement is one that the unit takes.
+  bool accepts(const Transfer& transfer, IoStatus& status) const {
+    bool matches = transfer.formatted == mFormatted and
+                   not transfer.has_rec and not mDirect;
+    return matches or check(transfer, status);
+  }
+  bool check(const Transfer& transfer, IoStatus& status) const;
 
   s::unique_ptr<ByteStream> mStream;
-  UnitReader mReader;
-  UnitWriter mWriter;
-  Mode mMode = Mode::IDLE;
-  bool mReadable;
-  bool mWritable;
-  bool mBusy = false;
-  bool mOpenRecord = false;     // the last WRITE left its record open
-};
-
-// What the values of an OPEN's specifiers are (io_unit.cpp).
-struct OpenModes;
-
-// The units by number. 0, 5 and 6 are connected when the program starts; the
-// others, and these once they are closed, are fort.N in the current directory
-// until an OPEN says otherwise.
-struct UnitTable {
-  // flush_records: out is a terminal
-  UnitTable(
-      s::istream& in,
-      s::ostream& out,
-      s::ostream& err,
-      bool flush_records);
-
-  // The unit for a READ or WRITE, connected now if it is not; nullptr if
-  // that fails, for the reason in status.
-  IoUnit* connect(s::int64_t number, IoStatus& status) {
-    IoUnit* unit = find(number);
-    return unit != nullptr ? unit : connect_new(number, status);
-  }
-  IoStatus open(s::int64_t number, const UnitSpecs& specs);
-  IoStatus close(s::int64_t number, const UnitSpecs& specs);
-  IoStatus rewind(s::int64_t number);
-  IoStatus backspace(s::int64_t number);
-  IoStatus endfile(s::int64_t number);
-  // Writes what the unit has buffered, all units for a negative number.
-  void flush(s::int64_t number);
-  // The program ends: writes and closes all units. The first error of this
-  // call and those before it.
-  const IoStatus& finish();
-  // The next character of standard input, whatever unit 5 is now.
-  int input_character() { return mInput->get(); }
+  s::int64_t mRecl;
 
 private:
-  // nullptr if it is not connected
-  IoUnit* find(s::int64_t number) {
-    if (mLast != nullptr and mLastNumber == number) return mLast;
-    auto it = mUnits.find(number);
-    if (it == mUnits.end()) return nullptr;
-    mLastNumber = number;
-    return mLast = it->second.get();
-  }
-  IoUnit* connect_new(s::int64_t number, IoStatus& status);
-  // The new unit replaces none.
-  IoStatus open_file(
-      s::int64_t number,
-      const UnitSpecs& specs,
-      const OpenModes& modes);
-  // an OPEN of the file the unit is connected to
-  IoStatus reopen(IoUnit& unit, const OpenModes& modes);
-  // Closes and forgets the unit.
-  IoStatus disconnect(s::int64_t number);
-
-  umap<s::int64_t, s::shared_ptr<IoUnit>> mUnits;
-  s::shared_ptr<IoUnit> mInput;       // standard input, for PAUSE
-  IoStatus mFailure;
-  IoUnit* mLast = nullptr;            // the last one found
-  s::int64_t mLastNumber = 0;
+  bool mReadable;
+  bool mWritable;
+  bool mFormatted;
+  bool mDirect;
+  bool mBusy = false;
 };
 
 } // namespace f77i

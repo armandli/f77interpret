@@ -23,7 +23,8 @@ void UnitWriter::open(bool stream) {
   mData.reset(static_cast<char*>(s::malloc(BUFFER_SIZE)));
   if (mData == nullptr) throw s::bad_alloc();
   mPos = mStart = mEnd = mData.get();
-  mLimit = mData.get() + BUFFER_SIZE;
+  mBufferEnd = mData.get() + BUFFER_SIZE;
+  set_limit();
 }
 
 bool UnitWriter::next_record() {
@@ -31,19 +32,21 @@ bool UnitWriter::next_record() {
     // what a move to the left leaves after the position stays (libgfortran)
     mEnd = end();
     mStart = mPos;
+    mGone = 0;
     if (mEachRecord) flush();   // a prompt
+    set_limit();
     return true;
   }
   mPos = end();
-  char* newline = take(1);
-  if (newline == nullptr) {     // the longest record there may be
-    write(static_cast<s::size_t>(mPos - mData.get()));
-    newline = take(1);
-  }
-  *newline = '\n';
+  // the buffer is full, and the record may be the longest there may be
+  if (mPos == mBufferEnd) write(static_cast<s::size_t>(mPos - mData.get()));
+  if (failed()) mPos = mData.get();
+  else *mPos++ = '\n';
   mStart = mEnd = mPos;
+  mGone = 0;
   mPartial = false;
   if (mEachRecord or mPos - mData.get() >= s::ptrdiff_t{BUFFER_SIZE}) flush();
+  set_limit();
   return true;
 }
 
@@ -52,23 +55,43 @@ void UnitWriter::end_statement() { next_record(); }
 void UnitWriter::abandon() {
   mPos = mEnd = mStart;
   mOpenEnd = false;
-  if (mPartial) next_record();
+  if (mPartial or failed()) next_record();
   mPartial = false;
+}
+
+void UnitWriter::put(s::string_view text) {
+  bool file = mOut.is_file();
+  s::int64_t start = file ? mOut.offset() : -1;
+  if (start != mAt) mLine = start;
+  s::size_t written = mOut.write(text.data(), text.size());
+  if (written < text.size())
+    mStatus = system_error("cannot write to the file");
+  if (not file) return;
+  mAt = start + static_cast<s::int64_t>(written);
+  s::size_t newline = text.substr(0, written).rfind('\n');
+  if (newline != s::string_view::npos)
+    mLine = start + static_cast<s::int64_t>(newline) + 1;
+  if (failed() and mLine < mAt and mOut.offset() == mAt and
+      mOut.size() == mAt and mOut.truncate(mLine) and mOut.seek(mLine))
+    mAt = mLine;
 }
 
 void UnitWriter::write(s::size_t count) {
   if (count == 0) return;
   char* data = mData.get();
-  if (not mOut.write(data, count) and not mStatus.failed())
-    mStatus = system_error("cannot write to the file");
+  if (not failed()) put({data, count});
   auto left = static_cast<s::size_t>(end() - data) - count;
   s::memmove(data, data + count, left);
+  auto open = static_cast<s::size_t>(mStart - data);
+  if (count > open) mGone += count - open;
   mPos -= count;
   mEnd -= s::min<s::ptrdiff_t>(mEnd - data, s::ptrdiff_t(count));
   mStart -= s::min<s::ptrdiff_t>(mStart - data, s::ptrdiff_t(count));
+  set_limit();
 }
 
 bool UnitWriter::make_room(s::size_t size) {
+  if (size > mRecl - mGone - position()) return false;
   if (mStream and mPos >= mEnd) {
     mPartial = mPartial or end() != mStart;
     write(static_cast<s::size_t>(end() - mData.get()));
@@ -77,7 +100,7 @@ bool UnitWriter::make_room(s::size_t size) {
   }
   auto at = static_cast<s::size_t>(mPos - mData.get());
   if (size > MAX_RECORD - at) return false;
-  auto capacity = static_cast<s::size_t>(mLimit - mData.get());
+  auto capacity = static_cast<s::size_t>(mBufferEnd - mData.get());
   if (size <= capacity - at) return true;
   capacity = s::max(s::min(2 * capacity, MAX_RECORD), at + size);
   auto* data = static_cast<char*>(s::realloc(mData.get(), capacity));
@@ -88,7 +111,8 @@ bool UnitWriter::make_room(s::size_t size) {
   mStart = data;
   mPos = data + at;
   mEnd = data + farthest;
-  mLimit = data + capacity;
+  mBufferEnd = data + capacity;
+  set_limit();
   return true;
 }
 
