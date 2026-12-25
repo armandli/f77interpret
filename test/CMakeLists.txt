@@ -35,8 +35,8 @@ add_executable(interp_test association_test.cpp call_test.cpp
     direct_test.cpp file_test.cpp format_input_test.cpp
     format_output_test.cpp inquire_test.cpp intrinsic_test.cpp
     list_input_test.cpp list_output_test.cpp real_text_test.cpp
-    record_reader_test.cpp record_writer_test.cpp unformatted_test.cpp
-    vm_test.cpp)
+    record_reader_test.cpp record_writer_test.cpp session_test.cpp
+    unformatted_test.cpp vm_test.cpp)
 target_include_directories(interp_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(interp_test PRIVATE
     GTest::gtest_main
@@ -154,10 +154,20 @@ add_test(NAME cli_debug_trace
 set_tests_properties(cli_debug_trace PROPERTIES
     PASS_REGULAR_EXPRESSION
     "^          . .\n000000     3  CONST_I      3\n          . 3 .\n")
-add_test(NAME cli_debug_bytecode_needs_file
-    COMMAND sh -c "$<TARGET_FILE:f77interpret> --debug-bytecode </dev/null 2>&1; echo exit=$?")
-set_tests_properties(cli_debug_bytecode_needs_file PROPERTIES
-    PASS_REGULAR_EXPRESSION "need a source file\nexit=1")
+# the same without a file: each block of the session
+add_test(NAME cli_repl_debug_bytecode
+    COMMAND sh -c "echo 'STOP 3' | $<TARGET_FILE:f77interpret> --debug-bytecode 2>&1; echo exit=$?")
+set_tests_properties(cli_repl_debug_bytecode PROPERTIES
+    PASS_REGULAR_EXPRESSION "stack 1 slots\n000000     1  CONST_I      3\n.*exit=0")
+add_test(NAME cli_repl_debug_trace
+    COMMAND sh -c "echo 'STOP 3' | $<TARGET_FILE:f77interpret> --debug-trace 2>&1; echo exit=$?")
+set_tests_properties(cli_repl_debug_trace PROPERTIES
+    PASS_REGULAR_EXPRESSION "000002     .  STOP_I\nSTOP 3\nexit=3")
+# a READ and the session share a pipe that stays open: nothing waits for more
+add_test(NAME cli_repl_reads_open_pipe
+    COMMAND sh -c "f=$(mktemp -u) && mkfifo $f && exec 3<>$f && printf 'READ *, I\n\n4 rest\nPRINT *, I\nSTOP 5\n\n' >&3 && $<TARGET_FILE:f77interpret> < $f 2>&1; echo exit=$?; rm -f $f")
+set_tests_properties(cli_repl_reads_open_pipe PROPERTIES TIMEOUT 10
+    PASS_REGULAR_EXPRESSION "           4\nSTOP 5\nexit=5\n$")
 # without --debug-parser a syntax error is still reported
 add_test(NAME cli_file_syntax_error
     COMMAND sh -c "f=$(mktemp -u) && mkfifo $f && exec 3<>$f && $<TARGET_FILE:f77interpret> ${CMAKE_SOURCE_DIR}/resource/invalid_6.f < $f 2>&1; echo exit=$?; rm -f $f")

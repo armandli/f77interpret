@@ -1,12 +1,14 @@
 #ifndef F77INTERPRET_INTERP_VM_H
 #define F77INTERPRET_INTERP_VM_H
 
+#include <cfenv>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 
 #include <istream>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <span>
 #include <string>
@@ -37,6 +39,9 @@ struct VMOptions {
   bool trace = false;
   // write each output record at once (a terminal)
   bool flush_records = false;
+  // the chunk grows from block to block (ADR-057): run_block() instead of
+  // run()
+  bool session = false;
 };
 
 // Runs a chunk (ADR-047, ADR-048): a loop over its instructions with one
@@ -57,7 +62,29 @@ struct VM : private NativeEnv {
   // execution_error("line N: ..."). The output is written in both cases.
   int run();
 
+  // An interactive session: one VM, made while the chunk is empty.
+  // The bytes of static storage the program may use. All of them have an
+  // address from the start, and memory once they are used, so that nothing
+  // moves when there is more of it.
+  s::uint64_t reserve_storage();
+  // Runs the code from offset start on, after a block was compiled: up to a
+  // SUSPEND, or to the end of the session, whose exit status is returned. A
+  // run-time error throws execution_error("line N: ..."); what the block has
+  // done until then stays, and the next one can run.
+  s::optional<int> run_block(s::uint32_t start);
+  // The session ends: closes all units, and throws execution_error if one of
+  // them could not be written.
+  void finish();
+  // The next line of input, without its newline, which no READ gets any more;
+  // what one has left of the last line is dropped. False at the end.
+  bool next_line(s::string& line) { return mFiles.next_line(line); }
+  // the lines of input that the program and next_line() have passed
+  int input_lines() { return mFiles.input_lines(); }
+
 protected:
+  // what execute() returns for a SUSPEND
+  static constexpr int SUSPENDED = -1;
+
   // Memory for the texts that expressions make, given back at the end of the
   // statement: up to the mark of the unit's call, since the texts of the
   // statements that wait for it are below.
@@ -94,6 +121,21 @@ protected:
   };
   struct Free {
     void operator()(void* p) const { s::free(p); }
+  };
+  // Of the static storage: calloc'ed, or size bytes from mmap.
+  struct FreeStorage {
+    void operator()(void* p) const;
+
+    s::size_t size = 0;
+  };
+
+  // How much of the chunk the tables below have.
+  struct Loaded {
+    s::size_t moves = 0;
+    s::size_t variables = 0;
+    s::size_t initials = 0;
+    const s::uint32_t* code = nullptr;
+    s::uint32_t revision = 0;
   };
 
   // the state of a unit
@@ -172,6 +214,15 @@ protected:
   template <bool TRACE>
   int execute();
   void set_up();
+  // gives what the chunk has got its place in the tables, and new storage its
+  // initial values
+  void extend();
+  void load_units(s::size_t first);
+  void load_arrays(s::size_t first);
+  // after a run-time error: no unit but the main program is active, and no
+  // I/O statement runs
+  void recover();
+  void cancel_statement(IoStatement& statement);
   void initialize(const InitialData& initial);
   void trace(const s::uint32_t* ip, const Slot* top) const;
   // ip is within the failing instruction, or just past it; the message ends
@@ -319,8 +370,8 @@ private:
   s::ostream& mErr;
   const SourceMap* mMap;
   UnitTable mFiles;
-  // calloc'ed: pages of a large array that nothing uses are never touched
-  s::unique_ptr<unsigned char, Free> mStorage;
+  // pages of a large array that nothing uses are never touched
+  s::unique_ptr<unsigned char, FreeStorage> mStorage;
   s::vector<Slot> mStack;
   s::vector<Unit> mUnits;
   s::vector<Ref> mRefs;
@@ -341,6 +392,8 @@ private:
   Unit* mReturned = nullptr;
   const s::uint32_t* mNativeIp = nullptr;  // past the NATIVE that runs
   TempText mTemps;
+  Loaded mLoaded;
+  s::fexcept_t mExceptions{};      // of the blocks of a session so far
   IoError mLastError = IoError::NONE;      // of the last I/O statement
   bool mTrace;
   // the addresses of refs that stand for nothing (no_ref)

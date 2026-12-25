@@ -211,7 +211,10 @@ s::uint32_t Compiler::array_index(const ASTNode& array) {
 s::uint32_t Compiler::format_index(int label) {
   auto [it, inserted] = mUnit.formats.try_emplace(
       label, static_cast<s::uint32_t>(mChunk.formats.size()));
-  if (inserted) mChunk.formats.emplace_back();
+  if (inserted) {
+    mChunk.formats.emplace_back();
+    if (in_main()) mSession->undo.formats.push_back(label);
+  }
   return it->second;
 }
 

@@ -82,7 +82,8 @@ struct UnitTable {
       s::istream& in,
       s::ostream& out,
       s::ostream& err,
-      bool flush_records);
+      bool flush_records,
+      bool session = false);
 
   // The unit for a READ or WRITE, connected now if it is not, for formatted
   // records or others; nullptr if that fails, for the reason in status.
@@ -104,6 +105,9 @@ struct UnitTable {
   const IoStatus& finish();
   // The next character of standard input, whatever unit 5 is now.
   int input_character() { return mInput->get(); }
+  // see VM
+  bool next_line(s::string& line) { return mInput->next_line(line); }
+  int input_lines() { return mInput->lines(); }
 
 private:
   // nullptr if it is not connected

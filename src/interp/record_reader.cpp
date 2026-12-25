@@ -81,9 +81,10 @@ bool UnitReader::find_line() {
 }
 
 s::int64_t UnitReader::fill() {
+  if (mCounts) count_lines();
   if (mStart == mFilled and mStart != 0) {
     mBase += static_cast<s::int64_t>(mStart);
-    mStart = mNext = mFilled = 0;
+    mStart = mNext = mFilled = mCounted = 0;
   }
   if (mFilled == mCapacity) {
     if (mStart != 0) {
@@ -92,7 +93,7 @@ s::int64_t UnitReader::fill() {
       mFilled -= mStart;
       mNext -= s::min(mNext, mStart);
       mLineEnd -= s::min(mLineEnd, mStart);
-      mStart = 0;
+      mStart = mCounted = 0;
     } else {
       if (mCapacity >= MAX_RECORD) {
         errno = EFBIG;
@@ -159,6 +160,35 @@ int UnitReader::get() {
   if (not mReady) mFound = mCut = false;
   if (next == mFilled and fill() <= 0) return -1;
   return static_cast<unsigned char>(mData.get()[next++]);
+}
+
+void UnitReader::count_lines() {
+  if (mCounted >= mStart) return;
+  const char* data = mData.get();
+  mLines += static_cast<int>(s::count(data + mCounted, data + mStart, '\n'));
+  mInLine = data[mStart - 1] != '\n';
+  mCounted = mStart;
+}
+
+bool UnitReader::next_line(s::string& line) {
+  mCounts = true;
+  count_lines();
+  bool rest = mReady or mInLine;
+  start_record();
+  for (;;) {
+    mPastEnd = mFound = mCut = false;
+    if (not find_line()) {
+      // a READ finds the end itself
+      mPastEnd = false;
+      return false;
+    }
+    if (not rest) line.assign(mData.get() + mStart, mLineEnd - mStart);
+    mStart = mNext;
+    mFound = false;
+    count_lines();
+    if (not rest) return true;
+    rest = false;
+  }
 }
 
 bool InternalReader::open_line() {

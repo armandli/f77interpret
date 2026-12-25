@@ -218,9 +218,10 @@ UnitTable::UnitTable(
     s::istream& in,
     s::ostream& out,
     s::ostream& err,
-    bool flush_records)
-  : mInput(s::make_shared<TextUnit>(s::make_unique<InputStream>(in), true,
-                                  false))
+    bool flush_records,
+    bool session)
+  : mInput(s::make_shared<TextUnit>(s::make_unique<InputStream>(in, session),
+                                    true, false))
 {
   // an OPEN with STATUS='UNKNOWN' is an error for these (libgfortran)
   mUnits.emplace(0, s::make_shared<TextUnit>(s::make_unique<OutputStream>(err),

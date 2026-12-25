@@ -19,12 +19,14 @@ namespace f77i {
 // continuation line (TAB and a digit 1-9) are kept as typed.
 s::string repl_line(s::string_view line);
 
-// Interactive mode: reads lines from in until end of input; a blank line
-// ends a block. Prints the prompt and, with config.debug_tokenizer, each
-// block's tokens to out; with config.debug_parser it parses each block as
-// part of one session (Parser::parse_block) and prints the AST of its new
-// nodes, or the error to err, discarding the block. Returns the exit
-// status.
+// Interactive mode (ADR-057): reads lines from in, after a prompt on out; a
+// blank line or the end of input ends a block, which is compiled and run as
+// the next part of one program. The program's input is that of the REPL: a
+// READ takes the lines after its block. Errors go to err as "error: line N:
+// ..." for a block that is discarded and "runtime error: line N: ..." for one
+// that has run so far. With a debug option a block's tokens, AST or bytecode
+// go to out instead of running it. Returns the exit status, that of a STOP or
+// 0 at the end of input.
 int run_repl(s::istream& in, s::ostream& out, s::ostream& err,
              const Config& config);
 

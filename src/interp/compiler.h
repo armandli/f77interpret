@@ -8,6 +8,7 @@
 #include <array>
 #include <functional>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -47,6 +48,25 @@ struct Compiler {
 
   // The chunk keeps no reference to the tree. For one call only.
   Chunk compile(const TransUnit& file);
+
+  // An interactive session (ADR-057), instead of compile(): its blocks add to
+  // one chunk, whose program may use storage bytes. All nodes stay as they
+  // are until the compiler is gone, but for those of a block that throws,
+  // which leaves everything as it was.
+  void begin_session(s::uint64_t storage);
+  const Chunk& chunk() const { return mChunk; }
+  // The units of a block, compiled when they are first reached from main, the
+  // session's main program.
+  void define_units(
+      const s::vector<const ASTNode*>& units,
+      const Prog& main);
+  // Compiles the statements of main that the last call has not seen, and
+  // returns where their code starts. Those before the first executable one
+  // are only checked, without a result, and compiled with it.
+  s::optional<s::uint32_t> compile_block(const Prog& main);
+  // The last block failed when it ran: the statements before it go on with
+  // the block after it.
+  void pass_over();
 
 protected:
   // kind of expression task
@@ -233,6 +253,7 @@ protected:
     bool commons;             // it has COMMON statements
     bool alternates;          // it or an ENTRY has a dummy *
     bool entry;
+    bool dropped;             // another definition took its place
   };
 
   // A procedure of the file: a FUNCTION, a SUBROUTINE or an ENTRY of one.
@@ -308,9 +329,13 @@ protected:
   struct Area {
     s::string name;           // "/B/"; "EQUIVALENCE A"
     s::uint64_t size;         // the largest of all units
-    s::uint32_t offset;       // NO_CELLS until a unit that runs uses it
-    s::vector<Run> runs;      // its initial data
-    s::vector<Edge> edges;
+    s::vector<Run> runs{};    // its initial data
+    s::vector<Edge> edges{};
+    s::uint64_t room = 0;     // bytes it has where it is
+    s::uint32_t offset = NO_CELLS;    // until a unit that runs uses it
+    s::uint32_t settled = 0;  // its bytes before that have initial values
+    bool stored = false;      // the chunk has its initial data
+    bool touched = false;     // Undo has it as it was
   };
   static constexpr s::uint32_t NO_AREA = UINT32_MAX;
 
@@ -463,6 +488,80 @@ protected:
     bool equivalences = false;        // it has some
     bool runs = false;                // its code is compiled
     bool assigned_formats = false;    // it uses formats by assigned labels
+    bool compares = false;    // its DATA is only compared with what is stored
+  };
+
+  // What a block of a session changed that Chunk::cut does not take back.
+  struct Undo {
+    struct Unit {
+      UnitDesc desc;
+      Source source;
+      uset<s::uint32_t> callees;
+      s::uint32_t index;
+    };
+
+    Chunk::Extent extent;
+    s::vector<Unit> units;    // that got another definition
+    s::vector<s::pair<s::uint32_t, Area>> areas;
+    s::vector<s::pair<s::string, s::optional<Procedure>>> procedures;
+    s::vector<s::size_t> dropped;     // indexes into mFile
+    umap<s::uint32_t, s::size_t> stale;
+    s::optional<s::vector<FormatLabel>> format_labels;
+    // what the main program got
+    s::vector<s::string> cells;
+    s::vector<int> labels;
+    s::vector<int> formats;
+    s::vector<int> format_nodes;
+    s::vector<StmtFunction*> functions;
+    s::vector<const Data*> evaluated;
+    // numbers and sizes from before
+    s::size_t landing_labels = 0;
+    s::size_t assigned_gotos = 0;
+    s::size_t assigned = 0;
+    s::size_t statements = 0;
+    s::size_t depth = 0;
+    s::size_t exit = 0;       // word of the jump at the end of it
+    s::size_t areas_count = 0;
+    s::size_t files = 0;
+    s::size_t blocks = 0;
+    s::uint64_t data_steps = 0;
+    s::uint64_t records = 0;
+    s::uint64_t data_bytes = 0;
+    s::uint64_t shared_steps = 0;
+    s::uint32_t entry_room = 0;
+    s::uint32_t transfer_cell = NO_CELLS;
+    int clock = 0;
+    int main_clock = 0;
+    bool assigned_formats = false;
+    bool placed = false;      // a COMMON block got its place
+  };
+
+  // What a session keeps between its blocks (ADR-057).
+  struct Session {
+    // Blocks of the main program have numbers above those of all others:
+    // its body never ends, but theirs are not in it.
+    static constexpr int FIRST_CLOCK = 1 << 30;
+
+    UnitState main;           // while it is not mUnit
+    Undo undo;
+    // of Chunk::units, those that each refers to
+    s::vector<uset<s::uint32_t>> callees;
+    // units compiled from a definition that is dropped, and the index of the
+    // new one in mFile
+    umap<s::uint32_t, s::size_t> stale;
+    uset<s::uint32_t> reached;        // by the block's statements
+    uset<const Data*> evaluated;      // their steps have been counted
+    s::vector<int> assigned;  // the labels in ASSIGN statements before it
+    // words of the jumps to the next block of the main program, and those to
+    // the last one
+    s::vector<s::size_t> exits;
+    s::vector<s::size_t> entries;
+    s::size_t statements = 0;         // of the main program, compiled so far
+    s::size_t depth = 0;      // value stack slots it needs
+    int clock = FIRST_CLOCK;          // the main program's mClock
+    int body = 0;             // its outermost Block
+    bool in_main = false;     // mUnit is the main program
+    bool goes_back = false;   // the block may run code of earlier ones
   };
 
   [[noreturn]] void error(s::string_view message) const {
@@ -528,6 +627,7 @@ protected:
   }
 
   // units and what is done on entry (compiler_call.cpp)
+  Source unit_source(const ASTNode* unit);
   void collect_units(const TransUnit& file);
   void open_unit(const Source& source);
   s::uint32_t add_unit(const Source& source);
@@ -670,7 +770,10 @@ protected:
   void compile_intrinsic_unit(s::size_t index);
 
   // COMMON and DATA (compiler_data.cpp)
-  void measure_areas();
+  // runs work with an empty chunk in place of the program's
+  template <typename Work>
+  void aside(Work work);
+  void measure_areas(s::size_t first);
   void lay_out_areas();
   s::int64_t item_offset(const ASTNode* item);
   s::optional<StorageLayout::Error> lay_out(StorageLayout& layout);
@@ -680,10 +783,16 @@ protected:
       const s::vector<int>& lines);
   s::optional<Member> area_member(s::string_view name);
   s::uint32_t area_offset(s::uint32_t index);
-  void initialize_unit();
+  void initialize_unit(s::size_t first = 0);
+  void initialize_lists(const s::vector<const Data*>& lists);
   void initialize_others();
-  bool initializes_common(const s::vector<const Data*>& lists);
-  static s::vector<const Data*> data_lists(const CmpStmt& body);
+  template <typename Wanted>
+  bool uses_common(const CmpStmt& body, Wanted wanted) const;
+  template <typename Wanted>
+  bool initializes(const Data& list, Wanted wanted);
+  static s::vector<const Data*> data_lists(
+      const CmpStmt& body,
+      s::size_t first = 0);
   void initialize(const Data& node);
   void open_list(const Data& node);
   void add_item(const ASTNode* node);
@@ -719,7 +828,36 @@ protected:
       const s::vector<s::uint32_t>& hits);
   void store_run(const Run& run);
   s::vector<s::pair<s::uint32_t, s::uint32_t>> store_blanks(Area& area);
-  void store_areas();
+  void store_area(Area& area);
+
+  // sessions (compiler_session.cpp)
+  bool in_main() const { return mSession != nullptr and mSession->in_main; }
+  // the area is about to change
+  void touch(s::uint32_t index);
+  // the unit being compiled refers to unit
+  void note_callee(s::uint32_t unit);
+  void begin_block();
+  void finish_block();
+  void undo_block();
+  void undo_main();
+  void enter_main();
+  void leave_main();
+  void set_procedure(const s::string& key, s::optional<Procedure> procedure);
+  void drop_source(s::size_t index);
+  void add_definition(Source source);
+  void check_interface(s::uint32_t unit, const Source& source) const;
+  void check_late_data(s::size_t first);
+  void grow_areas();
+  void move_storage(const StorageMove& move);
+  void raise_rooms();
+  s::uint32_t compile_statements(const Prog& main);
+  void open_main(const Prog& main);
+  s::uint32_t compile_main(const Prog& main);
+  void resolve_block(s::uint32_t start);
+  void compile_reached();
+  void replace_unit(s::uint32_t index, s::size_t from);
+  // whether the name, a key, or its area has storage from an earlier block
+  bool is_placed_before(s::string_view name);
 
   // expressions
   Operand compile_expr(const ASTNode* node);
@@ -836,7 +974,8 @@ protected:
   void define_param(const Param& node);
 
   // statements
-  void compile_body(const s::vector<ASTNode*>& body);
+  static bool is_executable(const ASTNode* node);
+  void compile_body(const s::vector<ASTNode*>& body, s::size_t first = 0);
   void push_stmt(
       SK kind,
       const ASTNode* node,
@@ -899,6 +1038,12 @@ protected:
   s::uint32_t format_index(int label);
   void resolve_formats();
   void define_label(const ASTNode* node);
+  void add_label(int label, s::uint32_t target, int block) {
+    const Block& b = mBlocks[block];
+    mChunk.labels.push_back(LabelTarget{label, target,
+                                        static_cast<s::uint32_t>(b.enter),
+                                        static_cast<s::uint32_t>(b.exit)});
+  }
   void resolve_labels();
   int open_block() {
     mBlocks.push_back(Block{mClock++, INT32_MAX});
@@ -908,6 +1053,8 @@ protected:
 
 private:
   const SourceMap* mMap;  // nullptr: no included lines
+  s::unique_ptr<Session> mSession;  // nullptr: a file
+  s::uint64_t mStorageLimit = MAX_STORAGE;
   Chunk mChunk;
   UnitState mUnit;
   s::vector<Source> mFile;          // all units of the file

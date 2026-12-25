@@ -16,7 +16,8 @@ namespace f77i {
 struct Disassembler {
   explicit Disassembler(const Chunk& chunk) : mChunk(chunk) {}
 
-  s::ostream& print(s::ostream& out) const;
+  // from: only what was added since, for a session
+  s::ostream& print(s::ostream& out, const Chunk::Extent& from = {}) const;
   // prints the instruction at offset and returns the offset of the next
   s::size_t print_instruction(s::ostream& out, s::size_t offset) const;
 

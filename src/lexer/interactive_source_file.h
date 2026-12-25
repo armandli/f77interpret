@@ -1,6 +1,7 @@
 #ifndef F77INTERPRET_LEXER_INTERACTIVE_SOURCE_FILE_H
 #define F77INTERPRET_LEXER_INTERACTIVE_SOURCE_FILE_H
 
+#include <algorithm>
 #include <deque>
 #include <string>
 #include <alias.h>
@@ -16,6 +17,9 @@ struct InteractiveSourceFile : SourceBase {
 
   void append(s::string_view text);
   int lineCount() const { return mNextLno; }
+  // The next block is after the first count lines of input: the program has
+  // read those that no block has.
+  void skip_to(int count) { mNextLno = s::max(mNextLno, count); }
   const s::string& content() const override;
 
 protected:

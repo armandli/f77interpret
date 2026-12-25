@@ -88,6 +88,9 @@ struct Parser {
   // block's top-level nodes, owned by the parser. On a syntax_error the
   // block is discarded and the session is as before it.
   s::vector<const ASTNode*> parse_block(s::size_t first);
+  // Takes the last block back, whose nodes are deleted, for an error found
+  // after it was parsed. Only once, and not after a syntax_error.
+  void discard_block();
   const Prog* session() const { return mSession.get(); }
 
 protected:
@@ -261,6 +264,13 @@ protected:
     // for a name in one, since the last check_storage: an interactive
     // session rechecks storage only after blocks that may change it
     bool storage_changed = false;
+  };
+
+  // An interactive session's main program before a block.
+  struct SessionBefore {
+    SymbolTable symbols;
+    UnitState state;
+    s::size_t statements;
   };
 
   // An operator of parse_expr whose right operand is not complete.
@@ -973,6 +983,10 @@ private:
   s::unique_ptr<Prog> mSession;
   s::unique_ptr<TransUnit> mSessionUnits;
   UnitState mSessionState;
+  // what discard_block restores: the session before the last block; a block
+  // of units has no state here
+  s::optional<SessionBefore> mBefore;
+  s::size_t mUnitsBefore = 0;
   // dummy arguments of the statement function whose body is being parsed;
   // they shadow the unit's names there
   s::vector<s::string_view> mStmtArgs;

@@ -20,4 +20,64 @@ const OpInfo& op_info(Op op) {
   return OP_INFO[index];
 }
 
+bool names_storage(Op op) {
+  switch (op) {
+  case Op::LOAD_I1: case Op::LOAD_I2: case Op::LOAD_I4: case Op::LOAD_R4:
+  case Op::LOAD_8: case Op::LOAD_16: case Op::STORE_1: case Op::STORE_2:
+  case Op::STORE_4: case Op::STORE_8: case Op::STORE_16: case Op::REF_S:
+  case Op::ARG_CELL: case Op::DO_I: case Op::DO_R4: case Op::DO_R8:
+  case Op::NEXT_I: case Op::NEXT_I4: case Op::NEXT_R4: case Op::NEXT_R8:
+    return true;
+
+  default:
+    return false;
+  }
+}
+
+Chunk::Extent Chunk::extent() const {
+  return Extent{
+    .code = code.size(),
+    .constants = constants.size(),
+    .text = text.size(),
+    .arrays = arrays.size(),
+    .variables = variables.size(),
+    .initials = initials.size(),
+    .data = data.size(),
+    .names = names.size(),
+    .units = units.size(),
+    .functions = functions.size(),
+    .refs = refs.size(),
+    .labels = labels.size(),
+    .label_lists = label_lists.size(),
+    .formats = formats.size(),
+    .format_labels = format_labels.size(),
+    .lines = lines.size(),
+    .storage_size = storage_size,
+    .stack_size = stack_size,
+    .format_sites = format_sites,
+  };
+}
+
+void Chunk::cut(const Extent& to) {
+  cut_to(code, to.code);
+  cut_to(constants, to.constants);
+  text.resize(to.text);
+  cut_to(arrays, to.arrays);
+  cut_to(variables, to.variables);
+  cut_to(initials, to.initials);
+  data.resize(to.data);
+  cut_to(names, to.names);
+  cut_to(units, to.units);
+  cut_to(functions, to.functions);
+  cut_to(refs, to.refs);
+  cut_to(labels, to.labels);
+  cut_to(label_lists, to.label_lists);
+  cut_to(formats, to.formats);
+  cut_to(format_labels, to.format_labels);
+  cut_to(lines, to.lines);
+  storage_size = to.storage_size;
+  stack_size = to.stack_size;
+  format_sites = to.format_sites;
+}
+
 } // namespace f77i

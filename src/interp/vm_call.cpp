@@ -1,5 +1,7 @@
 #include <vm.h>
 
+#include <sys/mman.h>
+
 #include <cassert>
 #include <cstring>
 
@@ -35,35 +37,84 @@ void VM::TempText::next_block(s::size_t bytes) {
   top = Mark{top.block + 1, 0};
 }
 
+void VM::FreeStorage::operator()(void* p) const {
+  if (size == 0) s::free(p);
+  else ::munmap(p, size);
+}
+
 // Storage and the tables that change while the program runs.
 void VM::set_up() {
-  for (s::size_t i = 0; i < mUnits.size(); ++i) {
+  s::size_t size = s::max<s::size_t>(mChunk.storage_size, 1);
+  mStorage.reset(static_cast<unsigned char*>(s::calloc(size, 1)));
+  if (mStorage == nullptr)
+    fail(mChunk.code.data() + mChunk.units.front().entry,
+         "cannot allocate the program's storage of " + s::to_string(size) +
+         " bytes");
+  extend();
+}
+
+void VM::extend() {
+  s::size_t units = mUnits.size();
+  s::size_t arrays = mArrays.size();
+  const Unit* old_units = mUnits.data();
+  const Ref* old_refs = mRefs.data();
+  mStack.resize(mChunk.stack_size + 1);
+  mUnits.resize(mChunk.units.size());
+  mRefs.resize(mChunk.refs.size());
+  mArrays.resize(mChunk.arrays.size());
+  mBuffers.resize(mChunk.refs.size());
+  mReturns.resize(mChunk.functions.size());
+  mFormats.resize(mChunk.format_sites);
+  bool changed = mLoaded.revision != mChunk.revision;
+  bool moved = changed or mUnits.data() != old_units or
+               mRefs.data() != old_refs or
+               mLoaded.code != mChunk.code.data();
+  load_units(moved ? 0 : units);
+  load_arrays(changed ? 0 : arrays);
+  mLoaded.revision = mChunk.revision;
+  mLoaded.code = mChunk.code.data();
+  mUnit = mUnits.data();
+  mUnit->active = true;
+
+  unsigned char* storage = mStorage.get();
+  for (; mLoaded.moves < mChunk.moves.size(); ++mLoaded.moves) {
+    const StorageMove& move = mChunk.moves[mLoaded.moves];
+    s::memcpy(storage + move.to, storage + move.from, move.size);
+  }
+  for (; mLoaded.variables < mChunk.variables.size(); ++mLoaded.variables) {
+    const Variable& v = mChunk.variables[mLoaded.variables];
+    if (v.type.type == TY::CHARACTER)
+      s::memset(storage + v.offset, ' ', v.size);
+  }
+  for (; mLoaded.initials < mChunk.initials.size(); ++mLoaded.initials)
+    initialize(mChunk.initials[mLoaded.initials]);
+}
+
+void VM::load_units(s::size_t first) {
+  auto storage = reinterpret_cast<s::uintptr_t>(mStorage.get());
+  for (s::size_t i = first; i < mUnits.size(); ++i) {
     const UnitDesc& desc = mChunk.units[i];
     mUnits[i].entry = mChunk.code.data() + desc.entry;
     mUnits[i].params = desc.params;
     mUnits[i].owner = &mUnits[desc.owner];
-    if (desc.params != 0) mUnits[i].refs = mRefs.data() + desc.refs;
+    mUnits[i].refs = desc.params == 0 ? nullptr : mRefs.data() + desc.refs;
+    mUnits[i].result = storage + desc.cell;
   }
-  mUnit = mUnits.data();
-  mUnit->active = true;
-  s::size_t size = s::max<s::size_t>(mChunk.storage_size, 1);
-  mStorage.reset(static_cast<unsigned char*>(s::calloc(size, 1)));
-  if (mStorage == nullptr)
-    fail(mUnit->entry, "cannot allocate the program's storage of " +
-         s::to_string(size) + " bytes");
-  for (const Variable& v : mChunk.variables)
-    if (v.type.type == TY::CHARACTER)
-      s::memset(mStorage.get() + v.offset, ' ', v.size);
-  for (const InitialData& initial : mChunk.initials)
-    initialize(initial);
+}
+
+// The bounds of all arrays are in one table; when it moves all arrays are
+// loaded again. Those of a dummy are set on entry to its unit.
+void VM::load_arrays(s::size_t first) {
+  s::size_t dims = first == 0 ? 0 : mDims.size();
+  for (s::size_t i = first; i < mArrays.size(); ++i)
+    dims += mChunk.arrays[i].dims.size();
+  if (dims > mDims.capacity()) {
+    if (first != 0) return load_arrays(0);
+    mDims.reserve(s::max(dims, 2 * mDims.capacity()));
+  }
+  if (first == 0) mDims.clear();
   auto storage = reinterpret_cast<s::uintptr_t>(mStorage.get());
-  for (s::size_t i = 0; i < mUnits.size(); ++i)
-    mUnits[i].result = storage + mChunk.units[i].cell;
-  s::size_t dims = 0;
-  for (const ArrayDesc& desc : mChunk.arrays)
-    dims += desc.dims.size();
-  mDims.reserve(dims);
-  for (s::size_t i = 0; i < mArrays.size(); ++i) {
+  for (s::size_t i = first; i < mArrays.size(); ++i) {
     const ArrayDesc& desc = mChunk.arrays[i];
     mArrays[i] = Array{storage + desc.base, desc.extent,
                        desc.count, mDims.data() + mDims.size(),

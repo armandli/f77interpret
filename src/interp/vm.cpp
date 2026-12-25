@@ -94,17 +94,7 @@ VM::VM(
   : mChunk(chunk),
     mErr(err),
     mMap(map),
-    mFiles(in, out, err, options.flush_records),
-    mStorage(),
-    mStack(chunk.stack_size + 1),
-    mUnits(chunk.units.size()),
-    mRefs(chunk.refs.size()),
-    mArrays(chunk.arrays.size()),
-    mDims(),
-    mBuffers(chunk.refs.size()),
-    mReturns(chunk.functions.size()),
-    mFormats(chunk.format_sites),
-    mTemps(),
+    mFiles(in, out, err, options.flush_records, options.session),
     mTrace(options.trace) {}
 
 int VM::run() {
@@ -1073,6 +1063,9 @@ int VM::execute() {
 
   F77I_NEXT(); on_HALT:
     return 0;
+
+  F77I_NEXT(); on_SUSPEND:
+    return SUSPENDED;
 
   F77I_NEXT(); on_STOP:
     return stop({}, 0, false);

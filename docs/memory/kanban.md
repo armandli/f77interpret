@@ -3,12 +3,12 @@
 ```mermaid
 kanban
     open[Open]
-        interp-repl["interp-repl: Execute REPL blocks"]
         interp-gnu-intrinsics["interp-gnu-intrinsics: Remaining GNU intrinsic functions and subroutines"]
         interp-const-followups["interp-const-followups: Fix constant COMPLEX quotients and unfoldable KIND arguments"]
         parser-size-chains["parser-size-chains: Fold chains of SIZE in array bounds in linear time"]
     inprogress[In Progress]
     complete[Complete]
+        interp-repl["interp-repl: Execute REPL blocks"]
         interp-list-read["interp-list-read: List-directed READ"]
         interp-storage-association["interp-storage-association: EQUIVALENCE, ENTRY and alternate returns"]
         interp-formatted-io["interp-formatted-io: FORMAT execution and file I/O"]

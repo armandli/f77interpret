@@ -192,6 +192,14 @@ int TextUnit::get() {
   return mReader.get();
 }
 
+bool TextUnit::next_line(s::string& line) {
+  if (mMode != Mode::READING) {
+    mReader.start(0);
+    mMode = Mode::READING;
+  }
+  return mReader.next_line(line);
+}
+
 s::int64_t TextUnit::offset() {
   if (mMode == Mode::READING) return mReader.offset();
   return mStream->offset() + static_cast<s::int64_t>(mWriter.buffered());

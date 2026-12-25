@@ -63,24 +63,32 @@ s::string value_text(const InitialData& initial, const char* p) {
 
 } // namespace
 
-s::ostream& Disassembler::print(s::ostream& out) const {
+s::ostream& Disassembler::print(
+    s::ostream& out,
+    const Chunk::Extent& from) const
+{
   out << "storage " << mChunk.storage_size << " bytes, stack "
       << mChunk.stack_size << " slots\n";
-  for (const Variable& v : mChunk.variables)
+  for (s::size_t i = from.variables; i < mChunk.variables.size(); ++i) {
+    const Variable& v = mChunk.variables[i];
     out << s::setw(8) << v.offset << "  " << v.name << " (" << v.size
         << " bytes)\n";
-  for (const InitialData& initial : mChunk.initials)
-    print_initial(out, initial);
+  }
+  for (s::size_t i = from.initials; i < mChunk.initials.size(); ++i)
+    print_initial(out, mChunk.initials[i]);
   for (const LabelTarget& t : mChunk.labels)
-    out << "   label " << t.label << " -> " << t.target << " @" << t.enter
-        << ":" << t.exit << "\n";
+    if (t.target >= from.code)
+      out << "   label " << t.label << " -> " << t.target << " @" << t.enter
+          << ":" << t.exit << "\n";
   // the main program, unit 0, needs no code on entry and starts at 0
   for (s::size_t i = 1; i < mChunk.units.size(); ++i)
-    out << "    unit " << mChunk.units[i].name << " -> "
-        << mChunk.units[i].entry << "\n";
-  for (const FunctionDesc& f : mChunk.functions)
-    out << "function " << f.name << " -> " << f.entry << "\n";
-  for (s::size_t offset = 0; offset < mChunk.code.size();)
+    if (mChunk.units[i].entry >= from.code)
+      out << "    unit " << mChunk.units[i].name << " -> "
+          << mChunk.units[i].entry << "\n";
+  for (s::size_t i = from.functions; i < mChunk.functions.size(); ++i)
+    out << "function " << mChunk.functions[i].name << " -> "
+        << mChunk.functions[i].entry << "\n";
+  for (s::size_t offset = from.code; offset < mChunk.code.size();)
     offset = print_instruction(out, offset);
   return out;
 }
@@ -115,17 +123,15 @@ s::size_t Disassembler::print_instruction(
   if (repeated) out << s::setw(5) << "|";
   else out << s::setw(5) << line;
   out << "  ";
-  s::size_t operands = info.operands == VARIES
-      ? 1 + mChunk.code[offset + 1]
-      : static_cast<s::size_t>(info.operands);
-  if (operands == 0) {
+  s::size_t next = offset + mChunk.instruction_size(offset);
+  if (next == offset + 1) {
     out << info.name << "\n";
-    return offset + 1;
+    return next;
   }
   out << s::left << s::setw(12) << info.name << s::right;
   print_operands(out, offset);
   out << "\n";
-  return offset + 1 + operands;
+  return next;
 }
 
 void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {

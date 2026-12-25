@@ -864,8 +864,10 @@ s::uint32_t Compiler::intrinsic_unit(
     s::string_view name,
     const IntrinsicInfo& info)
 {
-  if (auto it = mIntrinsicUnits.find(name); it != mIntrinsicUnits.end())
+  if (auto it = mIntrinsicUnits.find(name); it != mIntrinsicUnits.end()) {
+    note_callee(it->second);
     return it->second;
+  }
   auto index = static_cast<s::uint32_t>(mChunk.units.size());
   s::vector<FunType> types = passed_types(name, info);
   auto refs = static_cast<s::uint32_t>(mChunk.refs.size());
@@ -882,6 +884,8 @@ s::uint32_t Compiler::intrinsic_unit(
   source.line = mLine;
   mChunk.units.push_back(s::move(unit));
   mSources.push_back(source);
+  if (mSession != nullptr) mSession->callees.resize(mSources.size());
+  note_callee(index);
   return index;
 }
 

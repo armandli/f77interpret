@@ -102,6 +102,11 @@ struct IoUnit {
     mBusy = false;
     return stop_write(failed);
   }
+  // The statement that writes does not end: its record is lost.
+  void cancel_write() {
+    mBusy = false;
+    drop_write();
+  }
   virtual IoStatus take_status() = 0;
 
   // Where the records of the statement that runs are: raw() of an unformatted
@@ -142,6 +147,7 @@ protected:
   virtual bool start_write(const Transfer& transfer, IoStatus& status) = 0;
   virtual void stop_read(IoError error) = 0;
   virtual bool stop_write(bool failed) = 0;
+  virtual void drop_write() { static_cast<void>(stop_write(true)); }
   virtual IoStatus move_to_start() = 0;
   virtual IoStatus move_back() = 0;
   virtual IoStatus end_file() = 0;
