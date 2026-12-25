@@ -15,8 +15,11 @@
 #include <alias.h>
 #include <chunk.h>
 #include <exception.h>
+#include <format_code.h>
+#include <format_output.h>
 #include <intrinsics.h>
 #include <list_output.h>
+#include <record_writer.h>
 #include <source_map.h>
 
 namespace f77i {
@@ -116,6 +119,29 @@ protected:
     s::uint64_t size = 0;
   };
 
+  // What the opcodes before an OUT_BEGIN say about its statement.
+  struct OutputControl {
+    const FormatCode* format = nullptr;       // list-directed
+    char* file = nullptr;     // an internal file; unit 6
+    s::size_t record = 0;     // bytes of a record of it
+    s::uint64_t records = 0;
+    unsigned char* iostat = nullptr;
+    s::uint32_t iostat_size = 0;
+  };
+
+  // An output statement that is running. A function in its list may run
+  // others.
+  struct OutputStatement {
+    ListOutput list;
+    FormatOutput format;
+    InternalWriter internal;
+    OutputEditor* editor;     // list or format
+    unsigned char* iostat;
+    s::uint32_t iostat_size;
+    s::uint32_t handled;      // HANDLE_*
+    bool uses_unit;           // it writes to unit 6
+  };
+
   template <bool TRACE>
   int execute();
   void set_up();
@@ -202,6 +228,20 @@ protected:
 
   // the code offset of label for the assigned GO TO at ip
   s::uint32_t label_target(const s::uint32_t* ip, s::int64_t label) const;
+
+  // output statements (vm_io.cpp)
+  const FormatCode& run_time_format(s::string_view text, s::uint32_t site);
+  const FormatCode& label_format(
+      const s::uint32_t* ip,
+      s::uint32_t unit,
+      s::int64_t label) const;
+  void begin_output(const s::uint32_t* ip, s::uint32_t handled);
+  void end_output(const s::uint32_t* ip);
+  // the error of the current statement: into IOSTAT=, or the program's
+  void output_failed(const s::uint32_t* ip) const;
+  void check_output(const s::uint32_t* ip) const {
+    if (mOutput->editor->failed()) output_failed(ip);
+  }
   void output_array(const s::uint32_t* ip, s::uint32_t index);
   void put_array(const s::uint32_t* ip, s::uint32_t index, Slot* at) const;
   int stop(s::string_view code, int status, bool message = true);
@@ -213,7 +253,7 @@ private:
   s::istream& mIn;
   s::ostream& mErr;
   const SourceMap* mMap;
-  ListOutput mOutput;
+  UnitWriter mStdout;
   // calloc'ed: pages of a large array that nothing uses are never touched
   s::unique_ptr<unsigned char, Free> mStorage;
   s::vector<Slot> mStack;
@@ -223,12 +263,20 @@ private:
   s::vector<ArrayDim> mDims;       // of all arrays
   s::vector<Buffer> mBuffers;      // by ref
   s::vector<const s::uint32_t*> mReturns;  // of the statement functions
+  s::vector<FormatCode> mFormats;  // the last one of each statement whose
+                                   // format is in a variable
+  s::vector<s::unique_ptr<OutputStatement>> mStatements;  // kept for reuse
+  s::size_t mOpen = 0;             // of them running
+  OutputStatement* mOutput = nullptr;      // the innermost of these
+  OutputControl mControl;
   const Native* mNatives = natives().data();
   Unit* mUnit = nullptr;           // the active one that waits for no other
   Unit* mReturned = nullptr;
   const s::uint32_t* mNativeIp = nullptr;  // past the NATIVE that runs
   TempText mTemps;
   bool mTrace;
+  bool mOutputFailed = false;      // the last statement had an error that
+                                   // ERR= takes
   unsigned char mMissing = 0;      // the address of refs without an argument
 };
 

@@ -1,0 +1,24 @@
+   42        |
+ ab 007ghijkl|
+  ab T c     |
+line  1     |
+line  2     |
+line  3     |
+unchanged   |
+line  1     |
+line x      |
+line  3     |
+line  9     |
+  1  0.25   |
+  2  0.50   |
+  3  0.75   |
+  4  1.00   |
+ 010409
+ xyxycd      |
+ <5>         <6>         
+<7>          <8>         
+ <1>   <2>   |
+    -1    -1    -1    -1    -1
+    -1    -1    -1    -1  5006
+    -1  5006    -2    -2    -2
+ unchanged   |

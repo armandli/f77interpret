@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #include <algorithm>
 #include <charconv>
@@ -73,28 +74,18 @@ s::string complex_text(Complex<Real> value) {
 
 } // namespace
 
-void ListOutput::end() {
-  mBuffer += '\n';
-  mRecord = mBuffer.size();
-  mPartial = false;
-  mOpen = false;
-  if (mEachRecord or mBuffer.size() >= BUFFER_SIZE) flush();
-}
-
-void ListOutput::write(s::size_t count) {
-  mOut.write(mBuffer.data(), static_cast<s::streamsize>(count));
-  mOut.flush();
-  if (count > mRecord) mPartial = mOpen;
-  mBuffer.erase(0, count);
-  mRecord -= s::min(mRecord, count);
-}
-
 // The item right-justified in width columns after the blank that separates
-// it from the one before.
+// it from the one before. The blank stays when the item does not fit.
 void ListOutput::item(s::string_view value, s::size_t width) {
-  flush_partial();
-  mBuffer.append(width + 1 - s::min(width, value.size()), ' ');
-  mBuffer += value;
+  width = s::max(width, value.size());
+  char* to = take(1, width);
+  if (to == nullptr) return;
+  *to = ' ';
+  to = take(width);
+  if (to == nullptr) return;
+  s::size_t blanks = width - value.size();
+  s::memset(to, ' ', blanks);
+  s::memcpy(to + blanks, value.data(), value.size());
   mAfterText = false;
 }
 
@@ -122,9 +113,14 @@ void ListOutput::complex(Complex<double> value) {
 }
 
 void ListOutput::text(s::string_view value) {
-  flush_partial();
-  if (not mAfterText) mBuffer += ' ';
-  mBuffer += value;
+  if (not mAfterText) {
+    char* blank = take(1, value.size());
+    if (blank == nullptr) return;
+    *blank = ' ';
+  }
+  char* to = take(value.size());
+  // the value may be a part of the internal file
+  if (to != nullptr) s::memmove(to, value.data(), value.size());
   mAfterText = true;
 }
 

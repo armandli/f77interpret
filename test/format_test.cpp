@@ -15,8 +15,9 @@ namespace f77i {
 namespace {
 
 // canonical items of spec, or "error: <message>"
-std::string canonical(const std::string& spec, bool trailing = false) {
-  auto items = parse_format(spec, trailing);
+std::string canonical(const std::string& spec, FormatSource source =
+                          FormatSource::STATEMENT) {
+  auto items = parse_format(spec, source);
   if (not items) return "error: " + items.error();
   return format_items_text(spec, *items);
 }
@@ -62,7 +63,7 @@ TEST(FormatTest, BlanksAndCaseAreInsignificant) {
   EXPECT_EQ(canonical("(\f1X)"), "1X");
   EXPECT_EQ(canonical("(1X\f)"), "1X");
   std::string holl = "(3Ha\fb)";
-  auto items = parse_format(holl, false);
+  auto items = parse_format(holl, FormatSource::STATEMENT);
   ASSERT_TRUE(items.has_value()) << items.error();
   ASSERT_EQ(items->size(), 1u);
   EXPECT_EQ(holl.substr((*items)[0].offset, (*items)[0].length), "a\fb");
@@ -185,7 +186,7 @@ TEST(FormatTest, BareHollerithAndHugeNumbersAreRejected) {
 
 TEST(FormatTest, CharacterAndHollerithText) {
   std::string spec = "(5Hab,cd,I3,'it''s',\"say \"\"x\"\"\",3H(),1H )";
-  auto items = parse_format(spec, false);
+  auto items = parse_format(spec, FormatSource::STATEMENT);
   ASSERT_TRUE(items.has_value()) << items.error();
   ASSERT_EQ(items->size(), 6u);
   auto text = [&](std::size_t i) {
@@ -211,7 +212,7 @@ TEST(FormatTest, CharacterAndHollerithText) {
 
 TEST(FormatTest, GroupsAreAFlatPreorderList) {
   std::string spec = "(I5, 2(3(F10.2, 1X), A), L2)";
-  auto items = parse_format(spec, false);
+  auto items = parse_format(spec, FormatSource::STATEMENT);
   ASSERT_TRUE(items.has_value()) << items.error();
   ASSERT_EQ(items->size(), 7u);
   EXPECT_EQ((*items)[1].kind, FD::GROUP);
@@ -232,10 +233,13 @@ TEST(FormatTest, GroupsAreAFlatPreorderList) {
 
 TEST(FormatTest, TrailingTextOnlyAfterAConstantFormat) {
   // gfortran ignores text after the ')' of a character-constant format
-  EXPECT_EQ(canonical("  (I5) junk", true), "I5");
-  EXPECT_EQ(canonical("(I5) junk", false),
+  EXPECT_EQ(canonical("  (I5) junk", FormatSource::CONSTANT), "I5");
+  EXPECT_EQ(canonical("(I5) junk", FormatSource::STATEMENT),
             "error: unexpected text after the format");
-  EXPECT_EQ(canonical("(I5)   ", false), "I5");
+  EXPECT_EQ(canonical("(I5)   ", FormatSource::STATEMENT), "I5");
+  std::size_t size = 0;
+  ASSERT_TRUE(parse_format(" (I5) junk", FormatSource::RUN_TIME, &size));
+  EXPECT_EQ(size, 5U);
 }
 
 TEST(FormatTest, DeepAndLongFormatsParseFast) {
@@ -249,7 +253,7 @@ TEST(FormatTest, DeepAndLongFormatsParseFast) {
     return text + ")";
   };
   auto print = [](const std::string& text) {
-    auto items = parse_format(text, false);
+    auto items = parse_format(text, FormatSource::STATEMENT);
     ASSERT_TRUE(items.has_value());
     format_items_text(text, *items);
   };
@@ -257,7 +261,7 @@ TEST(FormatTest, DeepAndLongFormatsParseFast) {
   std::string large = deep(100000);
   parser_test::expect_linear_time([&] { print(small); },
                                   [&] { print(large); }, "nested groups");
-  auto items = parse_format(large, false);
+  auto items = parse_format(large, FormatSource::STATEMENT);
   ASSERT_TRUE(items.has_value());
   EXPECT_EQ(items->size(), 100001u);
   EXPECT_EQ(items->front().length, 100000u);
@@ -266,9 +270,22 @@ TEST(FormatTest, DeepAndLongFormatsParseFast) {
   large = wide(100000);
   parser_test::expect_linear_time([&] { print(small); },
                                   [&] { print(large); }, "descriptors");
-  items = parse_format(large, false);
+  items = parse_format(large, FormatSource::STATEMENT);
   ASSERT_TRUE(items.has_value());
   EXPECT_EQ(items->size(), 100001u);
+}
+
+// libgfortran takes these at run time, gfortran does not when it compiles.
+TEST(Format, RunTimeFormatsAreLessStrict) {
+  for (const char* spec : {"(I5,)", "(2(I5,),A)", "(I5$)"}) {
+    EXPECT_TRUE(canonical(spec, FormatSource::CONSTANT).starts_with("error"))
+        << spec;
+    EXPECT_FALSE(canonical(spec, FormatSource::RUN_TIME).starts_with("error"))
+        << spec;
+  }
+  EXPECT_EQ(canonical("(I5,)", FormatSource::RUN_TIME), "I5");
+  EXPECT_TRUE(canonical("(I5,,A)", FormatSource::RUN_TIME)
+                  .starts_with("error"));
 }
 
 } // namespace f77i

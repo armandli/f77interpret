@@ -388,10 +388,13 @@ protected:
     s::vector<LandingLabel> landing_labels;
     s::size_t assigned_gotos = 0;     // compiled so far
     s::vector<int> assigned_labels;
+    umap<int, const Format*> format_nodes;    // by label
+    umap<int, s::uint32_t> formats;   // index into Chunk::formats by label
     // which loop's branch a terminal copy serves; one cell for all of them
     s::uint32_t return_cell = NO_CELLS;
     bool laid_out = false;            // members and area_sizes are set
     bool runs = false;                // its code is compiled
+    bool assigned_formats = false;    // it uses formats by assigned labels
   };
 
   [[noreturn]] void error(s::string_view message) const {
@@ -800,9 +803,16 @@ protected:
   void assigned_goto(const Goto& node);
   void assign_label(const AssignLabel& node);
   void stop(const ASTNode* message, bool pause);
+  // I/O (compiler_io.cpp)
   void io_statement(const IoStmt& node);
-  void output_unit(const IoStmt& node);
+  bool output_unit(const ASTNode* unit);
+  void output_format(const IoStmt& node, const IoSpec& spec);
   void output_item(const ASTNode* item);
+  void output_end(const IoStmt& node);
+  void compile_ref(const ASTNode* variable);
+  s::uint32_t array_index(const ASTNode& array);
+  s::uint32_t format_index(int label);
+  void resolve_formats();
   void define_label(const ASTNode* node);
   void resolve_labels();
   int open_block() {

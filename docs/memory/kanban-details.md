@@ -25,11 +25,19 @@ From the last review of interp-procedures slice C. (1) `fold_complex` (const_fol
 
 ## interp-formatted-io
 
-FORMAT execution with format reversion, internal files, file units, sequential and direct access; formats arrive parsed as flat FormatItem lists (Format::items, ADR-032), constant character formats on IoStmt::format, variable ones must be parsed at run time with parse_format(text, true); OPEN and INQUIRE (moved from parser-io-followups-2): ACCESS='APPEND' is sequential access positioned at the end, INQUIRE ACCESS= then returns SEQUENTIAL and POSITION= APPEND (gfortran), implement STATUS='REPLACE', ACTION= and POSITION= (IOS::ACTION, IOS::POSITION); substring bounds that are not constant are checked at run time only; from interp-core: units other than 6 (also through a variable, opcode UNIT), ERR=, IOSTAT= and unformatted output are compile errors now
+FORMAT execution with format reversion, internal files, file units, sequential and direct access, in three slices
+
+Slice A, done (ADR-051): formatted output by WRITE and PRINT to unit 6, `*` and internal files; formats of FORMAT statements, constants, CHARACTER values, arrays, array elements and assigned labels; list-directed output to internal files; IOSTAT= and ERR= on these statements
+
+Slice B, open: units other than 6 (also through a variable: opcode UNIT and `Compiler::output_unit`), OPEN, CLOSE, REWIND, BACKSPACE, ENDFILE, formatted READ from files, standard input and internal files, END=. `UnitWriter` is one unit; a unit table replaces `VM::mStdout`, and `OutputControl` then names the unit. `FormatWalker` and `FormatCode` serve input too; an input editor needs its own positions, BN, BZ and the digits of a Hollerith item in the format. ACCESS='APPEND' is sequential access positioned at the end, STATUS='REPLACE', ACTION= and POSITION= (IOS::ACTION, IOS::POSITION) come from parser-io-followups-2. IOSTAT= values of file errors go into `IoError`; READ must store IOSTAT= and jump as OUT_BEGIN and JUMP_ERROR do, END= only for -1
+
+Slice C, open: direct access (REC=), unformatted I/O, INQUIRE (after ACCESS='APPEND', ACCESS= returns SEQUENTIAL and POSITION= APPEND, as gfortran)
+
+Small gaps: gfortran rejects a constant format with `G0.0` ("Positive width required"), the parser takes it; a run-time format may not have `DC DP RN` and the other descriptors of Fortran 2003, nor `*(...)`, as in ADR-032
 
 ## interp-storage-association
 
-EQUIVALENCE, ENTRY, alternate returns, ASSIGN and assigned GOTO; EQUIVALENCE between variables, arrays and COMMON adds areas and places to `Compiler::lay_out_commons` and `common_member` (ADR-049 (1)), DATA through it then needs only the area; the parser rejects DATA in BLOCK DATA for a name equivalenced to COMMON only through a third one (EQUIVALENCE (I, K), (L, K) with I in COMMON, DATA L), gfortran accepts it; BLOCK DATA is done (interp-procedures, slice B); ASSIGN and assigned GO TO to statement labels are done (interp-core), an ASSIGNed FORMAT label is stored and waits for formatted I/O
+EQUIVALENCE, ENTRY, alternate returns, ASSIGN and assigned GOTO; EQUIVALENCE between variables, arrays and COMMON adds areas and places to `Compiler::lay_out_commons` and `common_member` (ADR-049 (1)), DATA through it then needs only the area; the parser rejects DATA in BLOCK DATA for a name equivalenced to COMMON only through a third one (EQUIVALENCE (I, K), (L, K) with I in COMMON, DATA L), gfortran accepts it; BLOCK DATA is done (interp-procedures, slice B); ASSIGN and assigned GO TO to statement labels are done (interp-core), so are ASSIGNed FORMAT labels (interp-formatted-io, slice A)
 
 ## interp-list-read
 

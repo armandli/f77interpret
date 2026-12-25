@@ -12,7 +12,7 @@ namespace f77i {
 
 namespace {
 
-// of initial data, most values shown and most characters of one
+// of initial data, most values shown; most characters shown of a text
 constexpr s::size_t MAX_VALUES = 8;
 constexpr s::size_t MAX_TEXT = 40;
 
@@ -166,6 +166,10 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
   case Op::LENGTH: case Op::SET_LENGTH: case Op::SET_TEXT: case Op::ALLOCATE:
     out << " " << args[0] << " ; " << mChunk.refs[args[0]];
 
+  break; case Op::FORMAT:
+    out << " " << args[0] << " ; "
+        << s::string_view(mChunk.formats[args[0]].source).substr(0, MAX_TEXT);
+
   break; case Op::NATIVE:
     out << " " << args[0] << " ; " << native_name(natives()[args[0]]);
 
@@ -194,6 +198,7 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
     out << " " << args[0] << " ; " << mChunk.functions[args[0]].name;
 
   break; case Op::ELEM1: case Op::ELEM2: case Op::ELEM: case Op::OUT_ARRAY:
+  case Op::INTERNAL_ARRAY: case Op::FORMAT_ARRAY:
   case Op::ARG_ELEM: case Op::SHAPE: case Op::BIND: case Op::ARRAY_DATA:
     out << " " << args[0] << " ; " << mChunk.arrays[args[0]].name;
 
@@ -203,7 +208,7 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
         << mChunk.names[args[1]];
 
   break; case Op::AND: case Op::OR: case Op::JUMP: case Op::JUMP_TRUE:
-  case Op::JUMP_FALSE:
+  case Op::JUMP_FALSE: case Op::JUMP_ERROR:
     target(args[0]);
 
   break; case Op::SIGN_JUMP_I: case Op::SIGN_JUMP_R4: case Op::SIGN_JUMP_R8:

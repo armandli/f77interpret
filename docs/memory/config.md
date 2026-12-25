@@ -28,7 +28,7 @@ or any authentication tokens.
 | `--debug-bytecode` | flag, needs a file | print the bytecode without running it (`Config::debug_bytecode`) |
 | `--debug-trace` | flag, needs a file | value stack and instruction to stderr before each step (`Config::debug_trace`) |
 
-## Execution (ADR-047 to ADR-050)
+## Execution (ADR-047 to ADR-051)
 
 | Key | Value | Notes |
 |-----|-------|-------|
@@ -38,8 +38,10 @@ or any authentication tokens.
 | DATA of a program | 200000000 steps of implied DOs, 4000000 records with 268435456 bytes of values | `MAX_DATA_STEPS`, `MAX_DATA_RECORDS`, `MAX_DATA_BYTES`: a compile error beyond (ADR-049 (4)); a trip takes a step for each item and one for its end, so (A(I), I = 1, N) may give values to 100000000 elements |
 | Automatic array, CHARACTER length | 4294967295 bytes, 4294967294 characters | per object, checked on entry to the unit |
 | Depth of calls | number of units | no recursion; run-time errors name the last 8 calls |
-| Output buffer | 65536 bytes | `ListOutput::BUFFER_SIZE`; each record is written at once on a terminal |
-| Output unit | 6 and `*` | other units: interp-formatted-io |
+| Output buffer | 65536 bytes | `UnitWriter::BUFFER_SIZE`; grows for a longer record of formatted output; each record is written at once on a terminal |
+| Longest record | 2147483647 bytes | `UnitWriter::MAX_RECORD`, formatted output; beyond it end of record (IOSTAT -2) |
+| Output unit | 6 and `*`, internal files | other units: interp-formatted-io, slice B |
+| IOSTAT= values | 0; -1 more records than the internal file has; -2 record too short; 5006 format or type of an item; 5021 recursive I/O | `IoError`, those of libgfortran; ERR= takes the positive ones only |
 | Status of CALL ABORT | 134 | `ABORT_STATUS`; CALL EXIT(I) gives I & 255 |
 | Clock of SYSTEM_CLOCK | 1000 per second, INTEGER*8: 1000000000 | as gfortran on macOS |
 | Compile option | `-ffp-contract=off` | two roundings for a*b+c |

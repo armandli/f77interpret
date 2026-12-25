@@ -219,7 +219,7 @@ s::unique_ptr<ASTNode> Parser::parse_format_stmt() {
   s::string text;
   while (at(TT::FORMAT_SPEC))
     text += tok(mPos++).value;
-  auto items = parse_format(text, false);
+  auto items = parse_format(text, FormatSource::STATEMENT);
   if (not items) error(start, items.error());
   return s::make_unique<Format>(s::move(text), s::move(*items), mLabel);
 }
@@ -369,7 +369,7 @@ void Parser::parse_format_id(IoStmt& node) {
           "label, not " + type_text(fmt.type));
   if (type == TY::CHARACTER) {
     if (s::optional<s::string> text = const_chars(value)) {
-      auto items = parse_format(*text, true);
+      auto items = parse_format(*text, FormatSource::CONSTANT);
       if (not items) error(t, items.error());
       auto parsed = s::make_unique<Format>(s::move(*text), s::move(*items));
       node.format = parsed.release();

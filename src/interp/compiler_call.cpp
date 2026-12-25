@@ -124,6 +124,7 @@ void Compiler::compile_unit(s::size_t index) {
   close_block(mOpenBlocks.back());
   mOpenBlocks.pop_back();
   resolve_labels();
+  resolve_formats();
   compile_functions();
   mChunk.units[index].entry = compile_entry(start);
   // the slots of a unit are above those of the units that wait for it

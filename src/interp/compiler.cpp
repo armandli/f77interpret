@@ -106,16 +106,6 @@ s::string_view statement_name(const ASTNode* node) {
   return {};
 }
 
-s::string_view spec_name(IOS kind) {
-  switch (kind) {
-  case IOS::REC:    return "the REC= specifier";
-  case IOS::IOSTAT: return "the IOSTAT= specifier";
-  case IOS::ERR:    return "the ERR= specifier";
-  case IOS::END:    return "the END= specifier";
-  default:          return "this I/O specifier";
-  }
-}
-
 // Whether a branch may go to the statement.
 bool is_executable(const ASTNode* node) {
   return dynamic_cast<const Assign*>(node) != nullptr or
@@ -1316,7 +1306,7 @@ void Compiler::compile_body(const s::vector<ASTNode*>& body) {
       close_loop();
 
     break; case SK::IO_END:
-      emit(Op::OUT_END);
+      output_end(static_cast<const IoStmt&>(*task.node));
 
     break; default:
       assert(false); // should never get here
@@ -1361,6 +1351,10 @@ void Compiler::statement(const ASTNode* node) {
   if (dynamic_cast<const Print*>(node) != nullptr or
       dynamic_cast<const Write*>(node) != nullptr)
     return io_statement(static_cast<const IoStmt&>(*node));
+  if (auto* n = dynamic_cast<const Format*>(node)) {
+    mUnit.format_nodes.emplace(n->label, n);
+    return;
+  }
   if (auto* n = dynamic_cast<const Return*>(node)) return return_statement(*n);
   if (auto* n = dynamic_cast<const Call*>(node)) return call_statement(*n);
   if (auto* n = dynamic_cast<const Param*>(node)) return define_param(*n);
@@ -1728,7 +1722,7 @@ void Compiler::resolve_labels() {
 }
 
 // ------------------------------------------------------------------
-// STOP, PAUSE and output
+// STOP and PAUSE
 // ------------------------------------------------------------------
 
 void Compiler::stop(const ASTNode* message, bool pause) {
@@ -1741,75 +1735,6 @@ void Compiler::stop(const ASTNode* message, bool pause) {
   } else {
     compile_as(message, FunType(TY::INTEGER, 8));
     emit(pause ? Op::PAUSE_I : Op::STOP_I);
-  }
-  free_temps();
-}
-
-// PRINT *, list and WRITE (6 or *, *) list
-void Compiler::io_statement(const IoStmt& node) {
-  const IoSpec* format = node.spec(IOS::FMT);
-  if (format == nullptr) unsupported("unformatted output");
-  if (dynamic_cast<const Star*>(format->value) == nullptr)
-    unsupported("formatted output");
-  for (const IoSpec& spec : node.specs)
-    if (spec.kind != IOS::UNIT and spec.kind != IOS::FMT)
-      unsupported(spec_name(spec.kind));
-  output_unit(node);
-  emit(Op::OUT_BEGIN);
-  push_stmt(SK::IO_END, &node);
-  push_stmt(SK::ITEMS, nullptr, &node.items);
-}
-
-void Compiler::output_unit(const IoStmt& node) {
-  const IoSpec* unit = node.spec(IOS::UNIT);
-  if (unit == nullptr or dynamic_cast<const Star*>(unit->value) != nullptr)
-    return;
-  if (node_type(unit->value).type == TY::CHARACTER)
-    unsupported("output to an internal file");
-  require(unit->value, {TY::INTEGER}, "UNIT");
-  Operand number = compile_as(unit->value, FunType(TY::INTEGER, 8));
-  if (number.kind != OK::CONSTANT) return emit(Op::UNIT);
-  drop(number);
-  if (number.value.integer != 6)
-    unsupported("output to unit " +
-                s::to_string(static_cast<long long>(number.value.integer)));
-}
-
-void Compiler::output_item(const ASTNode* item) {
-  if (auto* implied = dynamic_cast<const ImpliedDo*>(item)) {
-    open_do(implied->variable, implied->first, implied->last, implied->step,
-            nullptr, kInvalidLabel);
-    push_stmt(SK::IMPLIED_END, implied);
-    push_stmt(SK::ITEMS, nullptr, &implied->items);
-    return;
-  }
-  if (is_array(item)) {
-    auto& var = static_cast<const Var&>(*item);
-    emit(Op::OUT_ARRAY, {cell(var.name, var.rtype).array});
-    return;
-  }
-  Operand value = compile_expr(item);
-  check_type(value.type);
-  auto size = static_cast<s::uint32_t>(value.type.size);
-  switch (value.type.type) {
-  case TY::INTEGER:
-    emit(Op::OUT_I, {size});
-
-  break; case TY::LOGICAL:
-    emit(Op::OUT_L);
-
-  break; case TY::REAL:
-    emit(Op::OUT_R4);
-
-  break; case TY::DOUBLE:
-    emit(Op::OUT_R8);
-
-  break; case TY::COMPLEX:
-    emit(size == 8 ? Op::OUT_C8 : Op::OUT_C16);
-
-  break; default:
-    if (value.hollerith) pad_hollerith(value);
-    emit(Op::OUT_S);
   }
   free_temps();
 }
