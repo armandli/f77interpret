@@ -1487,6 +1487,80 @@ TEST_F(ParserTest, ChainsOfArrayBounds) {
                      "      END\n"), "");
 }
 
+// Also a bound without a value is folded once: chains that start at an
+// adjustable or assumed-size array, at an array dimensioned later or never,
+// and circles. A later statement drops only the bounds that it changes.
+TEST_F(ParserTest, ChainsOfUnknownArrayBounds) {
+  // A0 to An, the bound of each made from text with # for the one before
+  auto chain = [](int n, const std::string& text) {
+    std::string out;
+    for (int i = 1; i <= n; ++i) {
+      std::string bound = text;
+      for (std::size_t at; (at = bound.find('#')) != std::string::npos;)
+        bound.replace(at, 1, "A" + std::to_string(i - 1));
+      out += "      DIMENSION A" + std::to_string(i) + "(" + bound + ")\n";
+    }
+    return out;
+  };
+  const std::string size = "SIZE(#)";
+  struct Case { std::string first; std::string bound; };
+  // each in a unit of its own; many programs would take longer to time
+  expect_linear_parse([&](int n) {
+    std::string out;
+    for (const Case& c :
+         {Case{"      DIMENSION A0(N)\n", size},
+          Case{"      DIMENSION A0(N)\n", "SIZE(#)+SIZE(#)-N"},
+          Case{"      DIMENSION A0(N)\n", "LBOUND(#, 1):UBOUND(#, 1)"},
+          Case{"      DIMENSION A0(*)\n", size}, Case{"", size}})
+      out += "      SUBROUTINE S" + std::to_string(out.size()) + "(A0, N)\n" +
+             c.first + chain(n, c.bound) + "      END\n";
+    return out;
+  }, 120);
+  // the bounds are still known after the unit of an INTERFACE body
+  expect_linear_parse([](int n) {
+    std::string out = "      SUBROUTINE S(A0, N)\n      DIMENSION A0(N)\n";
+    for (int i = 1; i <= n; ++i) {
+      std::string k = std::to_string(i);
+      out += "      INTERFACE\n      SUBROUTINE T" + k + "(X)\n      END\n"
+             "      END INTERFACE\n      DIMENSION A" + k + "(SIZE(A" +
+             std::to_string(i - 1) + "))\n";
+    }
+    return out + "      END\n";
+  }, 120);
+  // each pair makes an array of a scalar that a bound before it uses
+  expect_linear_parse([&](int n) {
+    std::string out;
+    for (const char* use : {"(SIZEOF(X", "(SIZE(X"}) {
+      std::string last = "(SIZE(A" + std::to_string(n) + "))\n";
+      out += "      SUBROUTINE S" + std::to_string(out.size()) + "(A0, N)\n"
+             "      DIMENSION A0(N), C0(3)\n" + chain(n, size);
+      for (int i = 1; i <= n; ++i) {
+        std::string k = std::to_string(i);
+        out += "      DIMENSION C" + k + "(SIZE(C" + std::to_string(i - 1) +
+               ")), B" + k + use + k + "))\n      DIMENSION X" + k + last;
+      }
+      out += "      END\n";
+    }
+    return out;
+  }, 100);
+  // in reverse, without a value at the end; every array is asked for
+  expect_linear_parse([](int n) {
+    std::string out;
+    for (const char* end : {"A0", "X"}) {
+      out += "      SUBROUTINE S" + std::to_string(out.size()) + "(Y)\n";
+      std::string uses;
+      for (int i = 0; i <= n; ++i) {
+        std::string next = i < n ? "A" + std::to_string(i + 1) : end;
+        out += "      DIMENSION A" + std::to_string(i) + "(SIZE(" + next +
+               "))\n";
+        uses += "      I = SIZE(A" + std::to_string(i / 2) + ")\n";
+      }
+      out += uses + "      END\n";
+    }
+    return out;
+  }, 100);
+}
+
 // check_constants keeps its table of folded values from one statement to the
 // next; clearing one that a huge expression grew took time in all of them.
 TEST_F(ParserTest, HugeExpressionDoesNotSlowLaterOnes) {

@@ -2147,6 +2147,54 @@ TEST_F(ParserSpecTest, BoundsOfArraysDimensionedLater) {
   });
 }
 
+// A bound without a value gets one when the names it needs become arrays or
+// PARAMETERs, however many bounds asked for it before.
+TEST_F(ParserSpecTest, UnknownBoundsBecomeKnown) {
+  const char* s = "SUBROUTINE S(N)";
+  const char* chain = "DIMENSION D(SIZE(B)), E(SIZE(D))";
+  const char* past = "DATA E(4) /1.0/";
+  struct Case { std::vector<std::string> lines; int error; };
+  const Case cases[] = {
+    {{s, "DIMENSION B(SIZE(A))", chain, "DIMENSION A(3)", past}, 5},
+    {{s, "DIMENSION B(SIZE(A))", chain, "REAL A(3)", past}, 5},
+    {{s, "DIMENSION B(SIZE(A))", chain, "COMMON A(3)", past}, 5},
+    {{s, "DIMENSION B(IABS(K))", chain, "PARAMETER (K = 3)", past}, 5},
+    {{s, "DIMENSION B(SIZE(G, K))", chain, "DIMENSION G(3)",
+      "PARAMETER (K = 1)", past}, 6},
+    // a second name still unknown
+    {{s, "DIMENSION B(SIZE(A)+SIZE(G))", chain, "DIMENSION A(2)",
+      "PARAMETER (M = 1)", "DIMENSION H(SIZE(E)), G(1)", past}, 7},
+    // an array of an INTERFACE body is another one
+    {{s, "DIMENSION B(SIZE(A))", chain, "INTERFACE", "SUBROUTINE T(A)",
+      "DIMENSION A(9), B(SIZE(A))", "END", "END INTERFACE", "DIMENSION A(3)",
+      past}, 10},
+    // the dummy IABS hides the intrinsic in the statement function only
+    {{s, "DIMENSION B(IABS(-3)*SIZE(A)/SIZE(A))", chain, "DIMENSION A(3)",
+      "F(IABS) = SIZE(E)", past}, 6},
+    // values that change with X
+    {{s, "DIMENSION B(SIZEOF(X))", chain, "DIMENSION X(8)",
+      "DATA E(32) /1.0/"}, 0},
+    {{s, "DIMENSION B(SIZEOF(X)-1)", chain, past}, 4},
+  };
+  for (const Case& c : cases) {
+    std::string text;
+    for (const std::string& line : c.lines)
+      text += source({line});
+    std::string line = "line " + std::to_string(c.error);
+    EXPECT_EQ(error_of(text + source({"END"})),
+              c.error == 0 ? "" : line + ": DATA element of 'E' above the "
+                                         "array upper bound") << text;
+  }
+  // B keeps its value when X changes D, so IABS hidden by the dummy does not
+  // matter (gfortran: "Division by zero"); without D the same
+  for (const char* other : {"DIMENSION D(SIZEOF(X))", "INTEGER D"})
+    expect_errors({
+      {{s, "DIMENSION B(IABS(-3)*SIZEOF(Y)/SIZEOF(Y))", other,
+        "DIMENSION X(8)", "Q(IABS) = 1/(SIZE(B)-3)"},
+       "line 5: division by zero in a constant expression"},
+    });
+}
+
 // An INTEGER operand of a REAL*4 or COMPLEX*8 operation is rounded to REAL*4
 // first, an exponent is not (gfortran's values).
 TEST_F(ParserSpecTest, IntegerOperandsAreConvertedFirst) {

@@ -398,8 +398,7 @@ void Parser::set_dims(const Token& name, const s::vector<ASTNode*>& dims) {
   if (sym.external or sym.intrinsic)
     error(name, "procedure " + quoted(name.value) + " cannot be an array");
   sym.dims = &dims;
-  if (mBoundScalars.erase(SymbolTable::key(name.value)) != 0)
-    mBoundValues.clear();
+  forget_bounds(name.value);
   note_storage(sym);
   note_untyped(name, name.value);
 }
@@ -706,6 +705,7 @@ void Parser::parse_parameter(CmpStmt& body) {
     node->real_value = real_value;
     node->imag_value = imag_value;
     sym.param = node.get();
+    forget_bounds(name);
     sym.type = type;
     sym.typed = true;
     // folded now, when the PARAMETERs it names are folded already: at its

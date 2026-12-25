@@ -453,6 +453,30 @@ TEST(SessionTest, DataOfUsedCommonsTakesNoTime) {
   EXPECT_LT(times[1], 3 * times[0]);
 }
 
+// A block that the compiler rejects takes what is known of its array bounds
+// with it.
+TEST(SessionTest, BoundsOfDiscardedBlocksAreForgotten) {
+  std::string text = "DIMENSION X(SIZEOF(Y))\n\n";
+  std::string errors;
+  std::string printed;
+  for (int k = 2; k <= 20; ++k) {
+    std::string n = std::to_string(k);
+    text += "DIMENSION A(1+" + n + "), B(SIZE(A)), Y(2), C(SIZE(X))\n"
+            "CALL NONE\n\n"
+            "DIMENSION D" + n + "(2+" + n + "), E" + n + "(SIZE(D" + n +
+            "))\nDATA E" + n + "(" + std::to_string(k + 2) + ") /1.0/\n\n";
+    errors += "error: line " + std::to_string(6 * k - 8) +
+              ": the procedure 'NONE' " + UNDEFINED;
+    printed += " " + std::to_string(k + 2);
+  }
+  text += "PRINT *, SIZE(X)\n";
+  for (int k = 2; k <= 20; ++k)
+    text += "PRINT *, SIZE(E" + std::to_string(k) + ")\n";
+  Session s = run(text);
+  EXPECT_EQ(s.err, errors);
+  EXPECT_EQ(s.out, "4" + printed);
+}
+
 // A substring gives a COMMON element that is CHARACTER blanks around it, but
 // not again when it has another value.
 TEST(SessionTest, SameInitialValueOfPartOfText) {

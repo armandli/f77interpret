@@ -376,10 +376,7 @@ s::vector<const ASTNode*> Parser::parse_block(s::size_t first) {
   mStmtName = {};
   mBareArg = BareArg::NONE;
   mInterface = false;
-  // a failed earlier block may have freed the nodes they key
-  mParamChars.clear();
-  mBoundValues.clear();
-  mBoundScalars.clear();
+  mParamChars.clear();  // a failed earlier block may have freed its keys
   // a session has no file-wide checks (Parser::check_global_refs,
   // check_global_names)
   mGlobalRefs.clear();
@@ -387,8 +384,12 @@ s::vector<const ASTNode*> Parser::parse_block(s::size_t first) {
   mBefore.reset();
   mUnitsBefore = mSessionUnits->units.size();
   if (not next_statement()) return {};
-  if (at_unit_header()) return parse_session_units();
-  return parse_session_statements();
+  // nothing before this makes or frees nodes: a block of comments keeps them
+  if (not s::exchange(mBoundsKept, false)) mBounds = BoundCache{};
+  s::vector<const ASTNode*> added = at_unit_header()
+      ? parse_session_units() : parse_session_statements();
+  mBoundsKept = true;
+  return added;
 }
 
 // Units are kept only when the whole block parses.
@@ -466,6 +467,7 @@ void Parser::discard_block() {
   mSession->symbols = s::move(mBefore->symbols);
   mSessionState = s::move(mBefore->state);
   mBefore.reset();
+  mBoundsKept = false;
 }
 
 // ------------------------------------------------------------------
@@ -501,6 +503,7 @@ void Parser::begin_statement() {
   mPending.clear();
   mFolded.clear();
   mBoundChain = 0;
+  mBoundUser = nullptr;
   mExecStmt = false;
   mParamValue = false;
   mLengthAt = 0;
@@ -821,7 +824,16 @@ bool Parser::at_unit_header() const {
   }
 }
 
+// Parses a unit with array bounds of its own, those of the unit around an
+// INTERFACE body or of the session's main program set aside.
 s::unique_ptr<ASTNode> Parser::parse_unit() {
+  BoundCache outer = s::exchange(mBounds, BoundCache{});
+  s::unique_ptr<ASTNode> unit = parse_unit_kind();
+  mBounds = s::move(outer);
+  return unit;
+}
+
+s::unique_ptr<ASTNode> Parser::parse_unit_kind() {
   if (classify() == StmtKind::KEYWORD) {
     switch (peek().type) {
     case TT::PROGRAM:
