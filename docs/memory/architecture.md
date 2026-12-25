@@ -658,7 +658,7 @@ classDiagram
             <<enumeration>>
             BOUND_VAR ASSUMED_LENGTH SAVED_BLOCK ASSIGNED_GOTO ASSIGNED_FORMAT
             BLOCK_DATA_COMMON LENGTH_VAR AUTOMATIC ASSUMED_FUNCTION ENTRY_DUMMY
-            UNTYPED_ARG BOUND_ARG UNTYPED_NAME
+            UNTYPED_ARG BOUND_ARG UNTYPED_NAME ASSUMED_SIZE SAVED_NAME
         }
         class LR {
             <<enumeration>>
@@ -774,6 +774,7 @@ classDiagram
             +sign_type(operand FunType) FunType
             +sized_type(type TY, len size_t) optional~FunType~
             +real_of_size(size size_t) FunType
+            +storage_alignment(type FunType) size_t
             +find_intrinsic(name string_view) optional~reference_wrapper~const IntrinsicInfo~~
             +find_gnu_intrinsic(name string_view) optional~reference_wrapper~const IntrinsicInfo~~
             +is_gnu_intrinsic_subroutine(name string_view) bool
@@ -934,6 +935,8 @@ classDiagram
             #check_unit() void
             #finish_entries() void
             #retype_equivalenced() void
+            #check_equivalenced(item ASTNode, at Token) void
+            #assumed_size_error(name Token) void
             #equivalent_to_common() uset~string~
             #check_storage() void
             #storage_size(name string_view, at Token) optional~long long~
@@ -1210,6 +1213,28 @@ classDiagram
         +uint32_t extent
         +uint32_t length
     }
+    class StorageLayout {
+        +add_block(text string_view) uint32_t
+        +add_name(text string_view, size uint64_t, align uint64_t) uint32_t
+        +add_member(block uint32_t, name uint32_t) void
+        +add_group() void
+        +add_item(name uint32_t, offset int64_t) void
+        +lay_out() optional~Error~
+        +name(id uint32_t) const Name&
+        +sizes() const vector~int64_t~&
+        #lay_out_block(block uint32_t) optional~Error~
+        #grow() optional~Error~
+        #join(at Key, group uint32_t) optional~Error~
+        #align_segment() pair~int64_t, optional~Error~~
+        -vector~Name~ mNames
+        -vector~Item~ mItems
+        -vector~Group~ mGroups
+        -vector~Block~ mBlocks
+        -vector~int64_t~ mSizes
+        -set~Key~ mSegment
+        -set~Key~ mWaiting
+        -uint32_t mArea
+    }
     class UnitDesc {
         +string name
         +FunType result
@@ -1217,6 +1242,12 @@ classDiagram
         +uint32_t refs
         +uint32_t params
         +uint32_t cell
+        +uint32_t owner
+        +uint32_t dummies
+        +uint32_t results
+        +uint32_t dummy_count
+        +uint32_t arrays
+        +uint32_t array_count
     }
     class FunctionDesc {
         +string name
@@ -1371,14 +1402,24 @@ classDiagram
         -vector~Loop~ mLoops
         #compile_unit(index size_t) void
         #compile_entry(body uint32_t) uint32_t
+        #compile_entries(index size_t) void
+        #add_dummies(index size_t) void
+        #step_needs(step EntryStep) StepNeeds
+        #skip_step(step EntryStep) void
+        #call_statement(node Call) void
+        #check_alternates(node Call, unit uint32_t) void
+        #return_statement(index ASTNode*) void
         #compile_functions() void
         #visit_call(node Call) void
         #argument(node ASTNode*) void
         #measure_areas() void
-        #common_member(name string) optional~Member~
+        #lay_out_areas() void
+        #area_member(name string) optional~Member~
+        #check_shared(runs span~const Run~) void
+        #check_window(window SharedWindow, order vector~const Run*~, hits vector~uint32_t~) void
         #initialize_unit() void
         #initialize_others() void
-        #add_values(written Written, offset uint64_t, count uint64_t) void
+        #add_values(variable uint32_t, offset uint64_t, count uint64_t) void
         #store_areas() void
         #place_inquired(name string) void
         #intrinsic(name string) optional~reference_wrapper~const IntrinsicInfo~~
@@ -1401,7 +1442,11 @@ classDiagram
         -umap~const ASTNode*, FunType~ mTypes
         -UnitState mUnit
         -vector~Source~ mFile
-        -KeyMap~Source~ mProcedures
+        -KeyMap~Procedure~ mProcedures
+        -vector~Written~ mWritten
+        -vector~Partial~ mPartials
+        -uint64_t mSharedSteps
+        -uint32_t mEntryRoom
         -vector~Area~ mAreas
         -DataList mData
         -vector~Run~ mRuns
@@ -1424,7 +1469,51 @@ classDiagram
         +umap~int, const Format*~ format_nodes
         +umap~int, uint32_t~ formats
         +bool assigned_formats
+        +KeySet results
+        +vector~uint32_t~ starts
+        +uset~uint32_t~ given
+        +vector~string~ unplaced
         +uint32_t return_cell
+        +bool laying_out
+        +bool laid_out
+        +bool equivalences
+    }
+    class Source {
+        +const ASTNode* node
+        +const CmpStmt* body
+        +const SymbolTable* symbols
+        +const vector~string_view~* parameters
+        +const Function* function
+        +string_view name
+        +vector~const Entry*~ entries
+        +uint32_t room
+        +int line
+        +bool commons
+        +bool alternates
+        +bool entry
+    }
+    class Procedure {
+        +size_t source
+        +size_t entry
+        +uint32_t unit
+    }
+    class SharedWindow {
+        +uint64_t SIZE$
+        +vector~Byte~ bytes
+        +vector~Byte~ next
+        +uint64_t begin
+        +uint32_t mark
+    }
+    class Written {
+        +string_view name
+        +size_t last
+        +uint64_t end
+        +uint32_t area
+    }
+    class Partial {
+        +uint32_t variable
+        +uint32_t begin
+        +uint32_t end
     }
     class Area {
         +string name
@@ -1450,11 +1539,14 @@ classDiagram
         +uint32_t element
         +uint32_t repeated
         +uint32_t area
+        +uint32_t variable
         +TY type
         +int line
         +bool fresh
         +bool redundant
         +same_data(other Run) bool
+        +end() uint64_t
+        +touches(begin uint64_t, end uint64_t) bool
     }
     class DataList {
         +vector~DataItem~ items
@@ -1474,6 +1566,7 @@ classDiagram
         +EN kind
         +bool open
         +bool done
+        +bool skipped
     }
     class Loop {
         +const vector~ASTNode*~* body
@@ -1834,6 +1927,7 @@ classDiagram
         #fail(ip uint32_t*, message string) void
         #array_bound(ip uint32_t*, index uint32_t, dim int64_t) int64_t
         #put_array(ip uint32_t*, index uint32_t, at Slot*) void
+        #clear(unit UnitDesc) void
         #end(message string_view, status int) int
         #run_time_format(text string_view, site uint32_t) const FormatCode&
         #label_format(ip uint32_t*, unit uint32_t, label int64_t) const FormatCode&
@@ -1879,6 +1973,8 @@ classDiagram
         +Ref* refs
         +Slot result
         +Mark temps
+        +Unit* owner
+        +Slot index
         +uint32_t params
         +bool active
     }
@@ -1926,7 +2022,14 @@ classDiagram
     Compiler --> UnitState : the unit being compiled
     UnitState --> EntryStep : steps
     UnitState --> Member : names in COMMON
-    Compiler --> Area : COMMON blocks
+    Compiler --> Area : COMMON blocks and EQUIVALENCE groups
+    Compiler --> StorageLayout : places in the areas
+    Compiler --> Procedure : units and ENTRYs of the file
+    Compiler --> Source : units used
+    Compiler --> Written : variables with initial values
+    Compiler ..> SharedWindow : compares values of shared storage
+    Compiler --> Partial : blanks of CHARACTER elements
+    Parser --> StorageLayout : checks EQUIVALENCE
     Area --> Run : initial data
     Area --> Edge : where it may be blank
     Compiler --> DataList : the DATA list being assigned

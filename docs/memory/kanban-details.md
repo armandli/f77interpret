@@ -37,7 +37,13 @@ Left out by decision (ADR-032): a run-time format may not have `DC DP RN` and th
 
 ## interp-storage-association
 
-EQUIVALENCE, ENTRY, alternate returns, ASSIGN and assigned GOTO; EQUIVALENCE between variables, arrays and COMMON adds areas and places to `Compiler::lay_out_commons` and `common_member` (ADR-049 (1)), DATA through it then needs only the area; the parser rejects DATA in BLOCK DATA for a name equivalenced to COMMON only through a third one (EQUIVALENCE (I, K), (L, K) with I in COMMON, DATA L), gfortran accepts it; BLOCK DATA is done (interp-procedures, slice B); ASSIGN and assigned GO TO to statement labels are done (interp-core), so are ASSIGNed FORMAT labels (interp-formatted-io, slice A)
+EQUIVALENCE, ENTRY, alternate returns, ASSIGN and assigned GOTO
+
+Done (ADR-054): EQUIVALENCE of variables, arrays, elements and substrings of all types, alone and with COMMON, with the places of gfortran; the errors of gfortran for groups that contradict each other or COMMON; initial values through every name, with an error for different ones; BLOCK DATA through names that other names join to COMMON
+
+Done (ADR-055): ENTRY in SUBROUTINEs and FUNCTIONs with their own lists and result types, as arguments and from any unit; `*` dummies, `*label` arguments, RETURN with an index, also in ENTRYs and through dummy procedures
+
+Done before: BLOCK DATA (interp-procedures, slice B), ASSIGN and assigned GO TO (interp-core), ASSIGNed FORMAT labels (interp-formatted-io, slice A)
 
 ## interp-list-read
 

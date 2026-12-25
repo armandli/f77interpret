@@ -82,10 +82,12 @@ TEST(Data, CompileErrors) {
       {{"COMMON /B/ I, A(3)", "DATA I /1/", "CALL S", "END", "SUBROUTINE S",
         "COMMON /B/ I", "DATA I /2/", "END"},
        "line 7: the COMMON block '/B/' has other initial values at line 2"},
-      {{"BLOCK DATA", "COMMON /B/ I", "EQUIVALENCE (I, L)", "DATA L /1/",
-        "END", "COMMON /B/ I", "PRINT *, I", "END"},
-       "line 4: initializing COMMON through the EQUIVALENCE of 'L' is not "
-       "supported yet"},
+      // gfortran: Rank mismatch in array reference
+      {{"DIMENSION A(2,2)", "DATA A(1) /1.0/", "END"},
+       "line 2: the array 'A' has 2 dimensions"},
+      {{"DIMENSION A(2,2)", "DATA (A(I), I = 1, 2) /2*1.0/", "PRINT *, A",
+        "END"},
+       "line 2: the array 'A' has 2 dimensions"},
       {{"DIMENSION A(9)", "DATA (A(MOD(I,9)+1), I = 1, 9) /9*1/",
         "PRINT *, A", "END"},
        "line 2: a reference to the function 'MOD' in a DATA list is not "

@@ -165,6 +165,7 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
   case Op::STOREA_2: case Op::STOREA_4: case Op::STOREA_8:
   case Op::STOREA_16: case Op::REFA_S: case Op::REFAX_S: case Op::ARG_REF:
   case Op::LENGTH: case Op::SET_LENGTH: case Op::SET_TEXT: case Op::ALLOCATE:
+  case Op::LOSE_REF:
     out << " " << args[0] << " ; " << mChunk.refs[args[0]];
 
   break; case Op::FORMAT:
@@ -192,7 +193,11 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
     out << " " << args[0] << " " << args[1] << " ; "
         << mChunk.refs[args[0]];
 
-  break; case Op::ARG_UNIT:
+  break; case Op::COPY_REF:
+    out << " " << args[0] << " " << args[1] << " " << args[2] << " ; "
+        << mChunk.refs[args[0]];
+
+  break; case Op::ARG_UNIT: case Op::CLEAR:
     out << " " << args[0] << " ; " << mChunk.units[args[0]].name;
 
   break; case Op::CALL_FUNC: case Op::RETURN_FUNC:

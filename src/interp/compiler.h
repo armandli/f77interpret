@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -24,6 +25,7 @@
 #include <intrinsics.h>
 #include <parser_util.h>
 #include <source_map.h>
+#include <storage_layout.h>
 #include <symbol_table.h>
 #include <typing.h>
 
@@ -211,7 +213,10 @@ protected:
   using KeyMap = s::unordered_map<s::string, T, SymbolTable::KeyHash,
                                   s::equal_to<>>;
 
-  // A unit of the file.
+  using KeySet = s::unordered_set<s::string, SymbolTable::KeyHash,
+                                  s::equal_to<>>;
+
+  // A unit of the file, or one of its ENTRYs.
   struct Source {
     const ASTNode* node;
     const CmpStmt* body;
@@ -220,9 +225,21 @@ protected:
     const s::vector<s::string_view>* parameters;
     const Function* function;                     // nullptr: no function
     s::string_view name;      // empty for a main program
-    bool commons;             // it has COMMON statements
+    s::vector<const Entry*> entries;              // not of an ENTRY
+    s::uint32_t room;         // characters any of a CHARACTER function's
+                              // results may store
     int line;                 // of an intrinsic function that is passed,
                               // which has no node: where first
+    bool commons;             // it has COMMON statements
+    bool alternates;          // it or an ENTRY has a dummy *
+    bool entry;
+  };
+
+  // A procedure of the file: a FUNCTION, a SUBROUTINE or an ENTRY of one.
+  struct Procedure {
+    s::size_t source;         // index into mFile
+    s::size_t entry;          // 0, or 1 + its index into Source::entries
+    s::uint32_t unit;         // index into Chunk::units, NO_CELLS until used
   };
 
   // Values DATA gives to one variable: count copies of bytes, each stride
@@ -233,6 +250,10 @@ protected:
              stride == other.stride and type == other.type and
              bytes == other.bytes;
     }
+    s::uint64_t end() const {
+      return offset + s::uint64_t{stride} * (count - 1) + bytes.size();
+    }
+    bool touches(s::uint64_t begin, s::uint64_t end) const;
 
     s::string bytes;
     s::uint32_t offset;
@@ -241,6 +262,7 @@ protected:
     s::uint32_t element;      // bytes of a value
     s::uint32_t repeated;     // equal values at the end of bytes
     s::uint32_t area;         // or NO_AREA
+    s::uint32_t variable;     // index into mWritten
     TY type;
     int line;
     bool fresh;               // nothing had a value where it begins or
@@ -256,10 +278,35 @@ protected:
     EG kind;
   };
 
-  // Storage that several names share: a COMMON block, one for all units. (An
-  // EQUIVALENCE group will be one of its unit, or a part of a block.)
+  // Characters of an element that get blanks because DATA gives the element
+  // a value only in part.
+  struct Partial {
+    s::uint32_t variable;     // index into mWritten
+    s::uint32_t begin;
+    s::uint32_t end;
+  };
+
+  // Bytes of the storage for which variables that share it are compared.
+  struct SharedWindow {
+    static constexpr s::uint64_t SIZE = 4096;
+
+    struct Byte {
+      s::uint32_t mark = 0;
+      s::uint32_t variable = 0;       // index into mWritten
+      char value = 0;
+    };
+
+    s::vector<Byte> bytes = s::vector<Byte>(SIZE);    // of all variables
+    s::vector<Byte> next = s::vector<Byte>(SIZE);     // of one
+    s::uint64_t begin = 0;
+    s::uint32_t mark = 0;     // of the last variable in the last window
+  };
+  static constexpr s::uint32_t NO_VARIABLE = UINT32_MAX;
+
+  // Storage that several names share: a COMMON block, one for all units, or
+  // variables that EQUIVALENCE joins, of one unit.
   struct Area {
-    s::string name;           // "/B/"
+    s::string name;           // "/B/"; "EQUIVALENCE A"
     s::uint64_t size;         // the largest of all units
     s::uint32_t offset;       // NO_CELLS until a unit that runs uses it
     s::vector<Run> runs;      // its initial data
@@ -282,6 +329,7 @@ protected:
 
   // what DATA has written of a variable
   struct Written {
+    s::string_view name;
     s::size_t last = SIZE_MAX;        // its last run
     s::uint64_t end = 0;      // after the last byte that is not redundant
     s::uint32_t area = NO_AREA;
@@ -290,8 +338,9 @@ protected:
   struct DataItem {
     const ASTNode* node;
     Cell cell;
-    Written* written;         // nullptr: nothing needs the variable
     s::uint64_t count;        // ARRAY: of elements
+    s::uint32_t written;      // index into mWritten, or NO_VARIABLE when
+                              // nothing needs the variable
     // index of its expressions in DataList::ends: first, last and step of a
     // LOOP, the subscripts of an ELEMENT and then its substring bounds
     s::uint32_t index;
@@ -340,6 +389,14 @@ protected:
     EN kind;
     bool open = false;        // its names are being looked at
     bool done = false;
+    // it needs a dummy that is not in the list of the ENTRY
+    bool skipped = false;
+  };
+
+  // What an entry step needs.
+  struct StepNeeds {
+    s::vector<s::size_t> steps;
+    bool missing;             // a dummy that is not in the list of the ENTRY
   };
 
   // Where a name's declaration is, and the length it gives (Decl::length).
@@ -360,11 +417,17 @@ protected:
     Source source{};
     s::size_t index = 0;              // into Chunk::units
     KeyMap<Cell> cells;
-    // the names in COMMON and the unit's own size of its blocks, once needed
+    // the names in COMMON and EQUIVALENCE and the unit's own size of its
+    // areas, once needed
     KeyMap<Member> members;
     umap<s::uint32_t, s::uint64_t> area_sizes;        // by index into mAreas
     KeyMap<s::optional<ParamValue>> params;   // nullopt: value not supported
-    KeyMap<s::uint32_t> refs;   // of the dummies and a CHARACTER result
+    KeyMap<s::uint32_t> refs;   // of the dummies and CHARACTER results
+    KeySet results;             // names of a function's other results
+    // of a unit with ENTRYs: where the code at each starts, the unit's first,
+    // and the refs with an argument at the one being compiled
+    s::vector<s::uint32_t> starts;
+    uset<s::uint32_t> given;
     KeyMap<Declaration> declarations;
     // length expressions of IMPLICIT by first letter
     s::array<const ASTNode*, 26> implicit_lengths{};
@@ -391,9 +454,13 @@ protected:
     s::vector<int> assigned_labels;
     umap<int, const Format*> format_nodes;    // by label
     umap<int, s::uint32_t> formats;   // index into Chunk::formats by label
+    // members that a bound inquires about while they are laid out
+    s::vector<s::string> unplaced;
     // which loop's branch a terminal copy serves; one cell for all of them
     s::uint32_t return_cell = NO_CELLS;
+    bool laying_out = false;
     bool laid_out = false;            // members and area_sizes are set
+    bool equivalences = false;        // it has some
     bool runs = false;                // its code is compiled
     bool assigned_formats = false;    // it uses formats by assigned labels
   };
@@ -465,7 +532,9 @@ protected:
   void open_unit(const Source& source);
   s::uint32_t add_unit(const Source& source);
   s::uint32_t unit_index(s::string_view name);
+  s::uint32_t add_entry(const Source& source, FunType result);
   void compile_unit(s::size_t index);
+  void add_dummies(s::size_t index);
   void read_declarations(const CmpStmt& body);
   Declaration declaration(s::string_view name) const;
   s::uint32_t add_ref(s::string_view name) {
@@ -476,8 +545,11 @@ protected:
   s::uint32_t length_ref(s::string_view name, FunType type);
   void add_step(EN kind, s::string_view name, FunType type, s::uint32_t index);
   s::uint32_t compile_entry(s::uint32_t body);
+  void compile_entries(s::size_t index);
+  void compile_steps();
   void order_step(s::size_t index);
-  void push_step_names(const EntryStep& step, s::vector<s::size_t>& out);
+  StepNeeds step_needs(const EntryStep& step);
+  void skip_step(const EntryStep& step);
   void compile_step(const EntryStep& step);
 
   // calls
@@ -496,23 +568,12 @@ protected:
   void element_argument(const Indexing& node);
   void substring_argument(const Substring& node);
   void value_argument();
-  void call_statement(const Call& node) {
-    if (not intrinsic_call(node)) compile_expr(&node);
-    free_temps();
-  }
-  void return_statement(const Return& node) {
-    if (node.expr != nullptr) unsupported("an alternate RETURN");
-    // a main program's RETURN is its END (gfortran)
-    emit(mUnit.source.parameters == nullptr ? Op::HALT : Op::RETURN);
-  }
+  void call_statement(const Call& node);
+  void check_alternates(const Call& node, s::uint32_t unit);
+  void return_statement(const ASTNode* index);
 
   // storage
   void check_type(FunType type) const;
-  static s::uint64_t alignment(FunType type) {
-    if (type.type == TY::CHARACTER) return 1;
-    if (type.type == TY::UNKNOWN) return 8;
-    return type.type == TY::COMPLEX ? type.size / 2 : type.size;
-  }
   s::uint32_t allocate(s::string_view name, FunType type, s::uint64_t size);
   bool is_function_dummy(s::string_view name) const {
     return not mFunctionCells.empty() and
@@ -610,9 +671,14 @@ protected:
 
   // COMMON and DATA (compiler_data.cpp)
   void measure_areas();
-  void lay_out_commons();
-  void lay_out_common(const Common& node);
-  s::optional<Member> common_member(s::string_view name);
+  void lay_out_areas();
+  s::int64_t item_offset(const ASTNode* item);
+  s::optional<StorageLayout::Error> lay_out(StorageLayout& layout);
+  void add_areas(
+      const StorageLayout& layout,
+      const s::vector<s::uint32_t>& blocks,
+      const s::vector<int>& lines);
+  s::optional<Member> area_member(s::string_view name);
   s::uint32_t area_offset(s::uint32_t index);
   void initialize_unit();
   void initialize_others();
@@ -639,9 +705,18 @@ protected:
       const DataItem& item,
       s::uint64_t offset,
       s::uint64_t size);
-  void add_values(Written& written, s::uint64_t offset, s::uint64_t count);
+  void add_values(
+      s::uint32_t variable,
+      s::uint64_t offset,
+      s::uint64_t count);
   void count_record(s::uint64_t size, s::uint64_t records = 1);
   void keep_runs();
+  void check_shared(s::span<const Run> runs);
+  void count_shared(s::uint64_t steps);
+  void check_window(
+      SharedWindow& window,
+      const s::vector<const Run*>& order,
+      const s::vector<s::uint32_t>& hits);
   void store_run(const Run& run);
   s::vector<s::pair<s::uint32_t, s::uint32_t>> store_blanks(Area& area);
   void store_areas();
@@ -836,17 +911,20 @@ private:
   Chunk mChunk;
   UnitState mUnit;
   s::vector<Source> mFile;          // all units of the file
-  // FUNCTIONs and SUBROUTINEs of the file, index into Chunk::units once used
-  KeyMap<s::pair<Source, s::optional<s::uint32_t>>> mProcedures;
+  KeyMap<Procedure> mProcedures;
+  s::uint32_t mEntryRoom = 0;       // the largest Source::room of the file
   KeyMap<s::uint32_t> mAreaNames;           // index into mAreas
   s::vector<Area> mAreas;
   DataList mData;
   s::vector<Run> mRuns;             // of the unit
-  umap<s::uint32_t, Written> mWritten;      // by offset of the variable
+  s::vector<Written> mWritten;
+  umap<s::string_view, s::uint32_t> mWrittenNames;  // index into mWritten
+  s::vector<Partial> mPartials;
   // of the program's DATA so far
   s::uint64_t mDataSteps = 0;       // of implied DOs
   s::uint64_t mRecords = 0;
   s::uint64_t mDataBytes = 0;       // of their patterns
+  s::uint64_t mSharedSteps = 0;     // to compare values of shared storage
   s::vector<Source> mSources;       // of Chunk::units
   KeyMap<s::uint32_t> mIntrinsicUnits;      // index into Chunk::units
   umap<const ASTNode*, FunType> mTypes;     // of those the parser left UNKNOWN

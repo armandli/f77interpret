@@ -18,6 +18,7 @@
 
 #include <exception.h>
 #include <parser_util.h>
+#include <storage_layout.h>
 #include <typing.h>
 
 namespace f77i {
@@ -601,7 +602,10 @@ void Parser::check_unit() {
     mUnit.storage_changed = false;
   }
   uset<s::string> common_storage;
-  if (mUnit.kind == UK::BLOCK_DATA) common_storage = equivalent_to_common();
+  if (mUnit.kind == UK::BLOCK_DATA or
+      s::ranges::find(mUnit.deferred, DK::SAVED_NAME, &Deferred::kind) !=
+          mUnit.deferred.end())
+    common_storage = equivalent_to_common();
   for (const Deferred& d : mUnit.deferred) {
     auto sym = mSymbols->find(d.name);
     bool dummy = sym and sym->get().dummy;
@@ -655,6 +659,15 @@ void Parser::check_unit() {
                mUnit.entry_names.contains(SymbolTable::key(d.name))))
         error(*d.at, "'" + s::string(d.name) + "' of length (*) must be a "
               "dummy argument, PARAMETER or a function result");
+
+    break; case DK::ASSUMED_SIZE:
+      if (not dummy) assumed_size_error(*d.at);
+
+    // gfortran: "COMMON attribute conflicts with SAVE attribute"
+    break; case DK::SAVED_NAME:
+      if (common_storage.contains(SymbolTable::key(d.name)))
+        error(*d.at, quoted(d.name) + ", which EQUIVALENCE joins to a COMMON "
+              "variable, cannot be saved");
 
     break; case DK::SAVED_BLOCK:
       if (not mUnit.common_blocks.contains(SymbolTable::key(d.name)))
@@ -1316,6 +1329,7 @@ void Parser::retype_equivalenced() {
         check_substring(*sub, mSymbols->type_of(var->name), group.at, true);
         item = sub->target;
       }
+      check_equivalenced(item, group.at);
       if (auto* e = dynamic_cast<Indexing*>(item)) {
         e->rtype = mSymbols->type_of(e->variable->name);
         e->variable->rtype = e->rtype;
@@ -1326,20 +1340,61 @@ void Parser::retype_equivalenced() {
   }
 }
 
-// SymbolTable keys of the names sharing an EQUIVALENCE group with a COMMON
-// variable; gfortran counts them as COMMON storage in BLOCK DATA, but not
-// through a chain of groups.
+// The array an EQUIVALENCE item names has constant bounds, and an element as
+// many subscripts (gfortran: "Array 'a' at (1) with non-constant bounds
+// cannot be an EQUIVALENCE object", "Rank mismatch in array reference").
+void Parser::check_equivalenced(const ASTNode* item, const Token& at) const {
+  s::string_view name = item_var(item)->name;
+  auto sym = mSymbols->find(name);
+  auto* element = dynamic_cast<const Indexing*>(item);
+  if (not sym or not sym->get().is_array()) {
+    if (element != nullptr)
+      error(at, quoted(name) + " in EQUIVALENCE is not an array");
+    return;
+  }
+  const s::vector<ASTNode*>& dims = *sym->get().dims;
+  for (const ASTNode* node : dims) {
+    auto* bound = static_cast<const Bound*>(node);
+    for (const ASTNode* limit : {bound->lower, bound->upper})
+      if (limit != nullptr and non_constant(limit) != nullptr)
+        error(at, "array " + quoted(name) + " in EQUIVALENCE must have "
+              "constant bounds");
+  }
+  if (element == nullptr) return;
+  s::size_t rank = element->indexes->indexes.size();
+  if (rank != dims.size())
+    error(at, "element of " + quoted(name) + " in EQUIVALENCE has " +
+          s::to_string(rank) + (rank == 1 ? " subscript" : " subscripts") +
+          ", the array " + s::to_string(dims.size()) +
+          (dims.size() == 1 ? " dimension" : " dimensions"));
+}
+
+// SymbolTable keys of the names that EQUIVALENCE joins to a COMMON variable,
+// also through other names. gfortran accepts such a chain only when its
+// groups follow each other from the COMMON variable on.
 uset<s::string> Parser::equivalent_to_common() const {
+  KeyMap<s::vector<const Equivalence*>> groups;
   uset<s::string> names;
+  uset<const Equivalence*> joined;
+  s::vector<s::string> waiting;
+  auto add = [&](s::string key) {
+    if (names.insert(key).second) waiting.push_back(s::move(key));
+  };
   for (const PendingEquivalence& group : mUnit.equivalences) {
-    bool common = false;
     for (const ASTNode* item : group.node->items) {
-      auto sym = mSymbols->find(item_var(item)->name);
-      common = common or (sym and sym->get().in_common);
+      s::string key = SymbolTable::key(item_var(item)->name);
+      auto sym = mSymbols->find(key);
+      if (sym and sym->get().in_common) add(key);
+      groups[s::move(key)].push_back(group.node);
     }
-    if (not common) continue;
-    for (const ASTNode* item : group.node->items)
-      names.insert(SymbolTable::key(item_var(item)->name));
+  }
+  while (not waiting.empty()) {
+    s::string key = s::move(waiting.back());
+    waiting.pop_back();
+    for (const Equivalence* group : groups[key])
+      if (joined.insert(group).second)
+        for (const ASTNode* item : group->items)
+          add(SymbolTable::key(item_var(item)->name));
   }
   return names;
 }
@@ -1410,131 +1465,51 @@ s::optional<long long> Parser::storage_offset(
   return offset;
 }
 
-// Storage association as gfortran checks it: COMMON members lie at their
-// offsets in the block, EQUIVALENCE groups relate the bases of their
-// names, and the two must agree ("Equivalence for 'y' does not match
-// ordering of COMMON 'b'", "Inconsistent equivalence rules"), may not join
-// two COMMON blocks ("Attempt to indirectly overlap COMMON blocks") and may
-// not extend a block before its first member ("invalid extension to
-// COMMON"). A weighted union-find over names and blocks, O(n) amortized;
-// a group with a size or offset not known statically is skipped.
+// Storage association as gfortran checks it (StorageLayout): "Equivalence
+// for 'y' does not match ordering of COMMON 'b'", "Inconsistent equivalence
+// rules", "Attempt to indirectly overlap COMMON blocks", "invalid extension
+// to COMMON", "violates alignment requirements". A unit with a size or offset
+// that is not known statically is left to the interpreter.
 void Parser::check_storage() {
   if (mUnit.equivalences.empty() or mUnit.body == nullptr) return;
-  // base(x) = base(parent) + delta bytes; block: index into blocks for a
-  // root whose set holds a COMMON block, else -1
-  struct Node {
-    long long delta;
-    int parent;
-    int block;
-  };
-  s::vector<Node> nodes;
-  umap<s::string, int> ids;
-  s::vector<s::string_view> blocks;
-  auto id = [&](s::string key) {
-    auto [it, inserted] =
-        ids.try_emplace(s::move(key), static_cast<int>(nodes.size()));
-    if (inserted) nodes.push_back(Node{0, it->second, -1});
-    return it->second;
-  };
-  // the root of x and base(x) - base(root), compressing the path
-  auto find = [&](int x) {
-    long long offset = 0;
-    int root = x;
-    for (; nodes[root].parent != root; root = nodes[root].parent)
-      offset += nodes[root].delta;
-    for (long long rest = offset; x != root;) {
-      Node& node = nodes[x];
-      int next = node.parent;
-      long long delta = node.delta;
-      node.parent = root;
-      node.delta = rest;
-      rest -= delta;
-      x = next;
-    }
-    return s::pair<int, long long>{root, offset};
-  };
-  auto block_text = [&](int b) {
-    return blocks[b].empty() ? s::string("blank COMMON")
-                             : "COMMON /" + s::string(blocks[b]) + "/";
-  };
-  // COMMON members at their offsets; "/B/" keys cannot clash with names
-  umap<s::string, long long> block_end;
   const Token& at = mUnit.equivalences.front().at;
+  StorageLayout layout;
+  KeyMap<s::uint32_t> names;
+  KeyMap<s::uint32_t> blocks;
+  auto id = [&](s::string_view name) -> s::optional<s::uint32_t> {
+    if (auto it = find_key(names, name); it != names.end()) return it->second;
+    s::optional<long long> size = storage_size(name, at);
+    if (not size) return s::nullopt;
+    s::uint32_t id = layout.add_name(
+        name, static_cast<s::uint64_t>(*size),
+        storage_alignment(mSymbols->type_of(name)));
+    names.emplace(SymbolTable::key(name), id);
+    return id;
+  };
   for (const ASTNode* stmt : mUnit.body->stmts) {
     auto* common = dynamic_cast<const Common*>(stmt);
     if (common == nullptr) continue;
-    s::string key = "/" + SymbolTable::key(common->name) + "/";
-    int block = id(key);
-    if (nodes[block].block < 0) {
-      nodes[block].block = static_cast<int>(blocks.size());
-      blocks.push_back(common->name);
-    }
-    auto end = block_end.try_emplace(key, 0).first;
+    auto [block, inserted] =
+        blocks.try_emplace(SymbolTable::key(common->name), 0);
+    if (inserted) block->second = layout.add_block(common->name);
     for (s::string_view name : common->variables) {
-      s::optional<long long> size = storage_size(name, at);
-      // later members' offsets are not known
-      if (not size) return;
-      Node& member = nodes[id(SymbolTable::key(name))];
-      member.parent = block;
-      member.delta = end->second;
-      end->second += *size;
+      s::optional<s::uint32_t> member = id(name);
+      if (not member) return;
+      layout.add_member(block->second, *member);
     }
   }
   for (const PendingEquivalence& group : mUnit.equivalences) {
-    const s::vector<ASTNode*>& items = group.node->items;
-    s::optional<long long> first = storage_offset(items[0], group.at);
-    if (not first) continue;
-    s::string_view first_name = item_var(items[0])->name;
-    int a = id(SymbolTable::key(first_name));
-    for (s::size_t i = 1; i < items.size(); ++i) {
-      s::optional<long long> offset = storage_offset(items[i], group.at);
-      if (not offset) continue;
-      s::string_view name = item_var(items[i])->name;
-      int b = id(SymbolTable::key(name));
-      // base(b) = base(a) + first - offset
-      auto [ra, fa] = find(a);
-      auto [rb, fb] = find(b);
-      long long want = *first - *offset;
-      if (ra == rb) {
-        if (fb - fa == want) continue;
-        auto in_common = [&](s::string_view n) {
-          auto sym = mSymbols->find(n);
-          return sym and sym->get().in_common;
-        };
-        // gfortran words it so when either item is in COMMON, naming
-        // the COMMON one (the second when both are)
-        if (nodes[ra].block >= 0 and
-            (in_common(first_name) or in_common(name)))
-          error(group.at, "EQUIVALENCE of " +
-                quoted(in_common(name) ? name : first_name) + " does not "
-                "match the ordering of " + block_text(nodes[ra].block));
-        error(group.at, "inconsistent EQUIVALENCE of " +
-              quoted(first_name) + " and " + quoted(name));
-      }
-      if (nodes[ra].block >= 0 and nodes[rb].block >= 0)
-        error(group.at, "EQUIVALENCE joins " +
-              block_text(nodes[ra].block) + " and " +
-              block_text(nodes[rb].block));
-      nodes[rb].parent = ra;
-      nodes[rb].delta = fa + want - fb;
-      if (nodes[ra].block < 0) nodes[ra].block = nodes[rb].block;
-    }
-  }
-  // no name of a block's set may start before the block
-  for (const PendingEquivalence& group : mUnit.equivalences) {
+    layout.add_group();
     for (const ASTNode* item : group.node->items) {
-      s::string_view name = item_var(item)->name;
-      auto [root, offset] = find(id(SymbolTable::key(name)));
-      if (nodes[root].block < 0) continue;
-      s::string key = "/" +
-          SymbolTable::key(blocks[nodes[root].block]) + "/";
-      long long start = find(id(key)).second;
-      if (offset < start)
-        error(group.at, "EQUIVALENCE of " + quoted(name) + " extends " +
-              block_text(nodes[root].block) + " before its first "
-              "element");
+      s::optional<long long> offset = storage_offset(item, group.at);
+      s::optional<s::uint32_t> name = id(item_var(item)->name);
+      if (not offset or not name) return;
+      layout.add_item(*name, *offset);
     }
   }
+  s::optional<StorageLayout::Error> error = layout.lay_out();
+  if (error and not error->message.empty())
+    this->error(mUnit.equivalences[error->group].at, error->message);
 }
 
 // Dispatch on the leading keyword of a statement that yields one node.

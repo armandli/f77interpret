@@ -41,6 +41,7 @@ void VM::set_up() {
     const UnitDesc& desc = mChunk.units[i];
     mUnits[i].entry = mChunk.code.data() + desc.entry;
     mUnits[i].params = desc.params;
+    mUnits[i].owner = &mUnits[desc.owner];
     if (desc.params != 0) mUnits[i].refs = mRefs.data() + desc.refs;
   }
   mUnit = mUnits.data();
@@ -112,6 +113,9 @@ void VM::check_data(
 {
   if (is_missing(ref))
     fail(ip, "the dummy argument " + quoted(name) + " has no actual argument");
+  if (is_lost(ref))
+    fail(ip, quoted(name) + " cannot be used: its length or bounds depend on "
+         "a dummy argument that has no actual argument");
   if (is_procedure(ref))
     fail(ip, "the dummy argument " + quoted(name) +
          " is a procedure, not a variable");
@@ -123,9 +127,9 @@ void VM::bad_ref(
     s::uint64_t needed) const
 {
   check_data(ip, mChunk.refs[ref], mRefs[ref]);
-  const UnitDesc& unit = mChunk.units[mUnit - mUnits.data()];
-  if (unit.result.type == TY::CHARACTER and ref == unit.refs)
-    fail(ip, "the function " + quoted(unit.name) + " of length " +
+  const UnitDesc& unit = mChunk.units[mUnit->owner - mUnits.data()];
+  if (ref - unit.dummies < unit.results)
+    fail(ip, "the function " + quoted(mChunk.refs[ref]) + " of length " +
          s::to_string(needed) + " is referenced as one of length " +
          s::to_string(mRefs[ref].extent));
   fail(ip, "the dummy argument " + quoted(mChunk.refs[ref]) + " of " +
@@ -135,6 +139,7 @@ void VM::bad_ref(
 
 void VM::bad_length(const s::uint32_t* ip, s::uint32_t ref) const {
   s::string name = quoted(mChunk.refs[ref]);
+  if (is_lost(mRefs[ref])) check_data(ip, mChunk.refs[ref], mRefs[ref]);
   if (is_missing(mRefs[ref]))
     fail(ip, "the dummy argument " + name + " has no actual argument");
   fail(ip, "the actual argument of the dummy procedure " + name +
@@ -148,6 +153,7 @@ void VM::bad_index(
     s::int64_t index) const
 {
   const ArrayDesc& desc = mChunk.arrays[array];
+  if (desc.ref != NO_REF) check_data(ip, desc.name, mRefs[desc.ref]);
   const ArrayDim& d = mArrays[array].dims[dim];
   bool open = desc.assumed and dim + 1 == desc.dims.size();
   if (index >= d.lower and (open or index <= d.upper)) bad_element(ip, array);
@@ -179,20 +185,33 @@ const s::uint32_t* VM::call(
     s::size_t count,
     const s::uint32_t* ip)
 {
-  if (unit.active)
+  if (unit.owner->active)
     fail(ip, "recursive call of " +
          quoted(mChunk.units[&unit - mUnits.data()].name));
   s::size_t given = s::min<s::size_t>(count, unit.params);
   if (given != 0) s::memcpy(unit.refs, args, given * sizeof(Ref));
   for (s::size_t i = given; i < unit.params; ++i)
-    unit.refs[i] = Ref{reinterpret_cast<s::uintptr_t>(&mMissing), 0,
-                       NO_LENGTH};
-  unit.active = true;
+    unit.refs[i] = no_ref(mMissing);
+  unit.owner->active = true;
   unit.return_ip = ip;
   unit.caller = mUnit;
   unit.temps = mTemps.top;
   mUnit = &unit;
   return unit.entry;
+}
+
+void VM::clear(const UnitDesc& unit) {
+  s::fill_n(mRefs.begin() + unit.dummies, unit.dummy_count, no_ref(mMissing));
+  for (s::uint32_t i = unit.arrays; i < unit.arrays + unit.array_count; ++i) {
+    if (mChunk.arrays[i].ref == NO_REF) continue;
+    Array& array = mArrays[i];
+    array.address = reinterpret_cast<s::uintptr_t>(&mMissing);
+    array.extent = 0;
+    array.count = 1;
+    if (array.text) array.size = 1;
+    for (s::uint32_t dim = 0; dim < array.rank; ++dim)
+      array.dims[dim].extent = 0;
+  }
 }
 
 // The procedure of a CALL_REF with its operands at ip. A CALL of a function
@@ -328,6 +347,10 @@ s::int64_t VM::array_bound(
 {
   const ArrayDesc& desc = mChunk.arrays[index];
   const Array& array = mArrays[index];
+  // CLEAR took the bounds of one that is not in the list of the ENTRY
+  if (desc.ref != NO_REF and
+      mChunk.units[mUnit->owner - mUnits.data()].dummy_count != 0)
+    check_data(ip, desc.name, mRefs[desc.ref]);
   if (dim == 0) return static_cast<s::int64_t>(array.count);
   if (dim < 1 or dim > array.rank)
     fail(ip, "the array " + quoted(desc.name) + " has no dimension " +

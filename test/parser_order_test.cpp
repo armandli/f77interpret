@@ -222,7 +222,10 @@ TEST_F(ParserOrderTest, BlockDataHoldsSpecificationsOnly) {
      "line 2: BLOCK DATA initializes 'X', which is not in COMMON"},
     {{"BLOCK DATA", "INTEGER N /1/"},
      "line 2: BLOCK DATA initializes 'N', which is not in COMMON"},
+    // gfortran accepts it only with the groups in the other order
     {{"BLOCK DATA", "COMMON /C/ X", "EQUIVALENCE (Y, Z), (Z, X)",
+      "DATA Y /1.0/"}, ""},
+    {{"BLOCK DATA", "COMMON /C/ X", "EQUIVALENCE (Y, Z), (W, X)",
       "DATA Y /1.0/"},
      "line 4: BLOCK DATA initializes 'Y', which is not in COMMON"},
     {{"BLOCK DATA", "COMMON /C/ X", "EQUIVALENCE (X, Y)", "DATA Y /1.0/"},

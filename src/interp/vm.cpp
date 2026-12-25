@@ -986,10 +986,11 @@ int VM::execute() {
 
   F77I_NEXT(); on_RESULT_S: {
     auto size = static_cast<s::uint32_t>(top[-1]);
-    char* text = temp_text(ip, size);
-    s::memset(text, ' ', size);
+    s::uint32_t extent = s::max(size, *ip++);
+    char* text = temp_text(ip, extent);
+    s::memset(text, ' ', extent);
     put_text(top - 1, text, size);
-    put_ref(top + 1, Ref{address_of(text), size, size});
+    put_ref(top + 1, Ref{address_of(text), extent, size});
     top += 3;
   }
 
@@ -1006,10 +1007,16 @@ int VM::execute() {
 
   F77I_NEXT(); on_RETURN:
     mTemps.release(mUnit->temps);
-    mUnit->active = false;
+    mUnit->owner->active = false;
     mReturned = mUnit;
     ip = mUnit->return_ip;
     mUnit = mUnit->caller;
+
+  F77I_NEXT(); on_SET_INDEX:
+    mUnit->index = *--top;
+
+  F77I_NEXT(); on_RETURN_INDEX:
+    *top++ = mReturned->index;
 
   F77I_NEXT(); on_CALL_FUNC: {
     s::uint32_t function = *ip++;
@@ -1053,6 +1060,16 @@ int VM::execute() {
     s::uint32_t index = *ip++;
     bind(ip, index, top);
   }
+
+  F77I_NEXT(); on_CLEAR:
+    clear(mChunk.units[*ip++]);
+
+  F77I_NEXT(); on_COPY_REF:
+    s::fill_n(refs + ip[1], ip[2], refs[ip[0]]);
+    ip += 3;
+
+  F77I_NEXT(); on_LOSE_REF:
+    refs[*ip++] = no_ref(mLost);
 
   F77I_NEXT(); on_HALT:
     return 0;

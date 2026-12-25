@@ -459,7 +459,8 @@ s::unique_ptr<ASTNode> Parser::parse_entry() {
     Symbol& dummy = mSymbols->declare(p);
     if (mUnit.entry_names.contains(SymbolTable::key(p)) or dummy.is_param() or
         dummy.in_common or dummy.intrinsic or
-        dummy.stmt_func or dummy.saved or dummy.initialized)
+        dummy.stmt_func or dummy.saved or dummy.initialized or
+        dummy.equivalenced)
       error(name_tok, quoted(p) + " cannot be a dummy argument of ENTRY " +
             quoted(name));
     if (dummy.exec_used and not dummy.dummy)

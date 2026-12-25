@@ -686,6 +686,12 @@ FunType real_of_size(s::size_t size) {
       ? FunType(TY::DOUBLE) : FunType(TY::REAL, size);
 }
 
+s::size_t storage_alignment(FunType type) {
+  if (type.type == TY::CHARACTER) return 1;
+  if (type.type == TY::UNKNOWN) return 8;
+  return type.type == TY::COMPLEX ? type.size / 2 : type.size;
+}
+
 s::optional<s::reference_wrapper<const IntrinsicInfo>> find_gnu_intrinsic(
     s::string_view name)
 {

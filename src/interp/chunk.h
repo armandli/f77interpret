@@ -292,8 +292,9 @@ using Slot = s::uint64_t;
   F77I_OP(ARG_COPY, 0, 2, 2)                                                  \
   F77I_OP(ARG_UNIT, 1, 1, 2)                                                  \
   /* pops a length, pushes a blank text of it and a Ref to that for the       \
-     result of a CHARACTER function */                                        \
-  F77I_OP(RESULT_S, 0, 1, 4)                                                  \
+     result of a CHARACTER function; the text has at least as many characters \
+     as the operand, which other results of the function may store */         \
+  F77I_OP(RESULT_S, 1, 1, 4)                                                  \
   /* Calls: index into Chunk::units, or the ref of a dummy procedure, number  \
      of Refs on the stack; CALL_REF also the type and size expected of the    \
      result. RESULT_X gives the address of the result of the unit that        \
@@ -302,6 +303,10 @@ using Slot = s::uint64_t;
   F77I_OP(CALL_REF, 4, VARIES, 0)                                             \
   F77I_OP(RESULT_X, 0, 0, 1)                                                  \
   F77I_OP(RETURN, 0, 0, 0)                                                    \
+  /* alternate returns: SET_INDEX that of the next RETURN, 0 for a plain one, \
+     RETURN_INDEX pushes the one of the unit that returned last */            \
+  F77I_OP(SET_INDEX, 0, 1, 0)                                                 \
+  F77I_OP(RETURN_INDEX, 0, 0, 1)                                              \
   /* a statement function, index into Chunk::functions; its value stays on    \
      the stack */                                                             \
   F77I_OP(CALL_FUNC, 1, 0, 0)                                                 \
@@ -316,6 +321,13 @@ using Slot = s::uint64_t;
   F77I_OP(ALLOCATE, 1, 0, 0)                                                  \
   F77I_OP(SHAPE, 1, VARIES, 0)                                                \
   F77I_OP(BIND, 1, 0, 0)                                                      \
+  /* The same for a unit with ENTRYs: CLEAR takes everything from the refs of \
+     its body and the arrays they stand for; COPY_REF gives an argument, a    \
+     ref, to so many refs from the second operand on; LOSE_REF is for a name  \
+     whose length or bounds need a dummy without an argument */               \
+  F77I_OP(CLEAR, 1, 0, 0)                                                     \
+  F77I_OP(COPY_REF, 3, 0, 0)                                                  \
+  F77I_OP(LOSE_REF, 1, 0, 0)                                                  \
   /* CALL FLUSH (pops the unit, negative: all), EXIT (the status), ABORT;     \
      END and STOP */                                                          \
   F77I_OP(FLUSH, 0, 1, 0)                                                     \
@@ -402,7 +414,8 @@ struct ArrayDesc {
   bool open;            // A(*) only: it has no last upper bound
 };
 
-// A program unit. The main program is the first.
+// A program unit, or an ENTRY of one: these follow it, and what is said of the
+// body is there only. The main program is the first.
 struct UnitDesc {
   s::string name;
   FunType result;       // VOID for a subroutine
@@ -411,6 +424,13 @@ struct UnitDesc {
                         // result, then the dummy arguments
   s::uint32_t params;   // number of these
   s::uint32_t cell;     // storage of another function's result
+  s::uint32_t owner;    // the unit of an ENTRY, else itself
+  s::uint32_t dummies;  // the refs the body uses: refs, or in a unit with
+                        // ENTRYs those that the arguments are copied to
+  s::uint32_t results;  // of them, first, those of CHARACTER results
+  s::uint32_t dummy_count;  // all of them, 0 without ENTRYs
+  s::uint32_t arrays;   // the body's in Chunk::arrays
+  s::uint32_t array_count;
 };
 
 // A statement function.
