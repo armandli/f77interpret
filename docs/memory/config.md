@@ -27,8 +27,9 @@ or any authentication tokens.
 | `--debug-parser` | flag | print the AST of the file or of each REPL block; wins over the two below (`Config::debug_parser`) |
 | `--debug-bytecode` | flag | print the bytecode of the file, or what each REPL block adds, without running it (`Config::debug_bytecode`) |
 | `--debug-trace` | flag | value stack and instruction to stderr before each step (`Config::debug_trace`) |
+| `--` | words after it | the arguments of the program (`Config::arguments`); the first is the file if none came before (ADR-003); argument 0 is the file's name, `f77interpret` in a session |
 
-## Execution (ADR-047 to ADR-057)
+## Execution (ADR-047 to ADR-058)
 
 | Key | Value | Notes |
 |-----|-------|-------|
@@ -51,5 +52,8 @@ or any authentication tokens.
 | Scratch files | `TMPDIR`, `TMP`, `TEMP`, else `/tmp` | the first variable that is set names the directory; the file has no name once it is open |
 | IOSTAT= values | 0; -1 end of the file, or more records than the internal file has; -2 record too short; errno of the system below 5000; 5001 statement that does not fit the unit, ENDFILE after the end; 5002 value or conflict of a specifier, REC= of no record; 5003 RECL= or REC= missing; 5005 no unit number; 5006 format or type of an item; 5007 ACTION= does not allow it; 5008 READ after the end; 5009 partial record marker; 5010 wrong value; 5011 value too large; 5015 WRITE beyond RECL=, direct access; 5016 unformatted record too short; 5017 file ends within an unformatted record; 5021 recursive I/O | `IoError`, those of libgfortran; ERR= takes the positive ones, END= only -1 |
 | Status of CALL ABORT | 134 | `ABORT_STATUS`; CALL EXIT(I) gives I & 255 |
-| Clock of SYSTEM_CLOCK | 1000 per second, INTEGER*8: 1000000000 | as gfortran on macOS |
+| Clock of SYSTEM_CLOCK | 1000 per second; 1000000000 if all arguments have 8 bytes, REAL ones included; none (rate 0) if one has fewer than 4 | as gfortran on macOS |
+| Seed of RANDOM_SEED | 8 INTEGER*4 | `RandomState::SEED_SIZE`, as libgfortran |
+| MALLOC | at most 1099511627776 bytes at once | 0 beyond, and when the system refuses |
+| Commands of SYSTEM and EXECUTE_COMMAND_LINE | `/bin/sh -c` | with the environment of the interpreter |
 | Compile option | `-ffp-contract=off` | two roundings for a*b+c |

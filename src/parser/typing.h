@@ -116,9 +116,55 @@ s::optional<s::reference_wrapper<const IntrinsicInfo>> find_intrinsic(
 // names, binary search), with its result type, argument counts and types.
 s::optional<s::reference_wrapper<const IntrinsicInfo>> find_gnu_intrinsic(
     s::string_view name);
-// A subroutine gfortran knows (EXIT, FLUSH, GETARG, ETIME, SLEEP, ...; 74
-// names probed with CALL, binary search).
+
+// How an intrinsic subroutine uses an argument.
+enum class DU : s::uint8_t {
+  VALUE,    // any expression
+  VARIABLE, // a variable that the subroutine reads or writes in place
+  RESULT,   // a variable that gets the value the function of this name has, or
+            // would have (STATUS of CHDIR)
+};
+
+// A dummy argument of an intrinsic subroutine (ADR-058).
+struct DummyInfo {
+  s::string_view name;          // its keyword
+  s::uint8_t domain;            // bit per TY
+  // the kinds it takes: the sum of their bytes, 0 for all
+  s::uint8_t kinds;
+  // least number of elements of an array, which must be a whole one with one
+  // dimension; 0 for a scalar
+  s::uint8_t elements;
+  DU use;
+  bool optional;
+  bool any_shape;               // a scalar or a whole array (HARVEST)
+  s::int8_t missing;            // the value of an omitted VALUE
+
+  bool accepts(FunType type) const;
+};
+
+struct SubroutineInfo {
+  static constexpr s::size_t MAX_DUMMIES = 5;
+
+  s::span<const DummyInfo> arguments() const {
+    s::size_t count = 0;
+    while (count < MAX_DUMMIES and not dummies[count].name.empty())
+      ++count;
+    return {dummies, count};
+  }
+
+  s::string_view name;
+  DummyInfo dummies[MAX_DUMMIES];
+};
+
+// A subroutine gfortran knows that a FORTRAN 77 program can call (EXIT,
+// GETARG, ETIME, RANDOM_SEED, ...).
+s::optional<s::reference_wrapper<const SubroutineInfo>>
+find_intrinsic_subroutine(s::string_view name);
+// The same with those that no such program can call, because their arguments
+// must be ALLOCATABLE or coarrays (74 names probed with CALL).
 bool is_gnu_intrinsic_subroutine(s::string_view name);
+// "REAL", "INTEGER*4", ...: what the argument may be
+s::string dummy_text(const DummyInfo& dummy);
 // argument i (from 0) of count typed ones may be of type type
 bool intrinsic_accepts(
     const IntrinsicInfo& info,

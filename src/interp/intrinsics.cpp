@@ -1,6 +1,7 @@
 #include <intrinsics.h>
 
 #include <sys/resource.h>
+#include <unistd.h>
 
 #include <cfenv>
 #include <cmath>
@@ -16,6 +17,10 @@
 #include <type_traits>
 
 #include <arith.h>
+#include <calendar.h>
+#include <random_state.h>
+#include <special_functions.h>
+#include <system_calls.h>
 #include <typing.h>
 
 // The functions are gfortran's (GCC 16) as it compiles them for ARM64
@@ -370,12 +375,6 @@ s::int64_t position(s::size_t at) {
   return at == s::string_view::npos ? 0 : static_cast<s::int64_t>(at) + 1;
 }
 
-s::string_view without_blanks(s::string_view text) {
-  while (text.ends_with(' '))
-    text.remove_suffix(1);
-  return text;
-}
-
 s::string_view adjusted(NativeEnv& env, s::string_view text, bool left) {
   s::string_view kept = without_blanks(text);
   if (left) {
@@ -388,6 +387,20 @@ s::string_view adjusted(NativeEnv& env, s::string_view text, bool left) {
   s::copy(kept.begin(), kept.end(),
           left ? to : to + (text.size() - kept.size()));
   return {to, text.size()};
+}
+
+// text up to size, or with characters fill after it
+s::string_view resized(
+    NativeEnv& env,
+    s::string_view text,
+    s::size_t size,
+    char fill)
+{
+  if (text.size() >= size) return text.substr(0, size);
+  char* to = env.native_text(size);
+  s::copy(text.begin(), text.end(), to);
+  s::memset(to + text.size(), fill, size - text.size());
+  return {to, size};
 }
 
 s::string_view repeated(NativeEnv& env, s::string_view text, s::int64_t n) {
@@ -405,6 +418,81 @@ s::string_view repeated(NativeEnv& env, s::string_view text, s::int64_t n) {
     for (s::size_t at = 0; at < size; at += text.size())
       s::memcpy(to + at, text.data(), text.size());
   return {to, size};
+}
+
+// MAX and MIN: the first of equal texts, and blanks up to the longer one's
+// length
+template <bool MAXIMUM>
+s::string_view extreme_text(
+    NativeEnv& env,
+    s::string_view a,
+    s::string_view b)
+{
+  int order = compare_text(b, a);
+  s::string_view best = (MAXIMUM ? order > 0 : order < 0) ? b : a;
+  return resized(env, best, s::max(a.size(), b.size()), ' ');
+}
+
+// TRANSFER to a CHARACTER value, and the address of the bytes of another
+// one; zero bytes follow those of a shorter value.
+s::string_view transfer_text(
+    NativeEnv& env,
+    s::int64_t size,
+    s::string_view from)
+{
+  auto length = static_cast<s::size_t>(s::max<s::int64_t>(size, 0));
+  // the bytes may be those of a cell that the next TRANSFER uses
+  char* to = env.native_text(length);
+  s::string_view kept = from.substr(0, length);
+  s::copy(kept.begin(), kept.end(), to);
+  s::memset(to + kept.size(), 0, length - kept.size());
+  return {to, length};
+}
+
+s::int64_t transfer_value(
+    NativeEnv& env,
+    s::string_view from,
+    s::int64_t size)
+{
+  s::string_view bytes =
+      resized(env, from, static_cast<s::size_t>(size), '\0');
+  return static_cast<s::int64_t>(
+      reinterpret_cast<s::uintptr_t>(bytes.data()));
+}
+
+// SELECTED_CHAR_KIND
+s::int64_t character_kind(s::string_view name) {
+  s::string upper(without_blanks(name));
+  s::ranges::transform(upper, upper.begin(), [](char c) {
+    return c >= 'a' and c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+  });
+  if (upper == "ASCII" or upper == "DEFAULT") return 1;
+  return upper == "ISO_10646" ? 4 : -1;
+}
+
+// SPLIT: moves pos to the next character of text that is in set, or to the
+// one before.
+void next_separator(
+    NativeEnv& env,
+    s::string_view text,
+    s::string_view set,
+    Target pos,
+    bool back)
+{
+  s::int64_t from = pos.integer();
+  auto length = static_cast<s::int64_t>(text.size());
+  if (back ? from < 1 or from > length + 1 : from < 0 or from > length)
+    env.native_error("POS of SPLIT must be from " +
+                     s::string(back ? "1 to the length of STRING + 1"
+                                    : "0 to the length of STRING") +
+                     ", not " + s::to_string(from) + " with a length of " +
+                     s::to_string(length));
+  if (back) {
+    s::string_view before = text.substr(0, static_cast<s::size_t>(from - 1));
+    return pos.set_integer(position(before.find_last_of(set)));
+  }
+  s::size_t at = text.find_first_of(set, static_cast<s::size_t>(from));
+  pos.set_integer(at == s::string_view::npos ? length + 1 : position(at));
 }
 
 // ------------------------------------------------------------------
@@ -594,6 +682,11 @@ s::int64_t integer_kind(s::int64_t digits) {
        : digits <= 18 ? 8 : 16;
 }
 
+s::int64_t logical_kind(s::int64_t bits) {
+  return bits <= 8 ? 1 : bits <= 16 ? 2 : bits <= 32 ? 4 : bits <= 64 ? 8
+       : bits <= 128 ? 16 : -1;
+}
+
 s::int64_t real_kind(s::int64_t digits, s::int64_t range, s::int64_t radix) {
   if (radix != 0 and radix != 2) return -5;
   auto kind = [](s::int64_t n, int one, int two, int four) {
@@ -613,12 +706,40 @@ s::int64_t real_kind(s::int64_t digits, s::int64_t range, s::int64_t radix) {
 // how a value of type T lies in slots
 template <typename T>
 constexpr s::size_t SLOTS =
-    s::is_same_v<T, Complex<double>> or s::is_same_v<T, s::string_view> ? 2
-                                                                        : 1;
+    s::is_same_v<T, Target> ? 3
+    : s::is_same_v<T, Complex<double>> or
+          s::is_same_v<T, s::string_view> ? 2 : 1;
+
+// The variable or array of three slots, see Target. What it stands for may be
+// smaller than the reference says: a dummy argument's actual one.
+Target target_at(NativeEnv& env, const Slot* at) {
+  if (at[0] == 0) return {};
+  s::int64_t form = slot_int(at[2]);
+  s::int64_t size = form % Target::COUNTED;
+  s::int64_t needed = form / Target::LEAST;
+  Target target{reinterpret_cast<unsigned char*>(
+                    static_cast<s::uintptr_t>(at[0])), 1, size};
+  if ((form & Target::COUNTED) != 0) {
+    target.count = slot_int(at[1]);
+  } else {
+    Ref ref = s::bit_cast<Ref>(s::array<Slot, 2>{at[0], at[1]});
+    if (size == 0) target.size = ref.length;
+    if (target.size > ref.extent)
+      env.native_error("an argument of the intrinsic is smaller than its "
+                       "type");
+    if (needed != 0) target.count = ref.extent / size;
+  }
+  if (target.count < needed)
+    env.native_error("an array argument of the intrinsic has " +
+                     s::to_string(target.count) + " elements, but " +
+                     s::to_string(needed) + " are needed");
+  return target;
+}
 
 template <typename T>
-T get(const Slot* at) {
-  if constexpr (s::is_same_v<T, float>) return slot_r4(*at);
+T get(NativeEnv& env, const Slot* at) {
+  if constexpr (s::is_same_v<T, Target>) return target_at(env, at);
+  else if constexpr (s::is_same_v<T, float>) return slot_r4(*at);
   else if constexpr (s::is_same_v<T, double>) return slot_r8(*at);
   else if constexpr (s::is_same_v<T, Complex<float>>) return slot_c8(*at);
   else if constexpr (s::is_same_v<T, Complex<double>>)
@@ -657,8 +778,9 @@ constexpr s::size_t slot_of(s::size_t at) {
 template <auto F, bool ENV, typename Result, typename... Args>
 void call_native(NativeEnv& env, Slot* at) {
   auto apply = [&]<s::size_t... I>(s::index_sequence<I...>) -> Result {
-    if constexpr (ENV) return F(env, get<Args>(at + slot_of<Args...>(I))...);
-    else return F(get<Args>(at + slot_of<Args...>(I))...);
+    if constexpr (ENV)
+      return F(env, get<Args>(env, at + slot_of<Args...>(I))...);
+    else return F(get<Args>(env, at + slot_of<Args...>(I))...);
   };
   if constexpr (s::is_void_v<Result>)
     apply(s::index_sequence_for<Args...>{});
@@ -735,6 +857,13 @@ __extension__ typedef double _Complex ComplexDouble;
                                                                 R4),          \
   native<+[](double x, double y) -> double { return expression; }>(IF::name,  \
                                                                    R8),
+// the same with x as REAL*8 for both, the value rounded
+#define F77I_HALF_TURNS(name, expression)                                     \
+  native<+[](float number) {                                                  \
+    double x = number;                                                        \
+    return static_cast<float>(expression);                                    \
+  }>(IF::name, R4),                                                           \
+  native<+[](double x) -> double { return expression; }>(IF::name, R8),
 // to INTEGER, of the kind Int
 #define F77I_REAL_TO_INT(name, expression)                                    \
   F77I_REAL_TO(name, s::int32_t, I4, expression)                              \
@@ -1093,6 +1222,33 @@ constexpr Native NATIVES[] = {
   }>(IF::ADJUSTR, TEXT, TEXT),
   env_native<+repeated>(IF::REPEAT, TEXT, TEXT),
 
+  env_native<+extreme_text<true>>(IF::MAX, TEXT, TEXT),
+  env_native<+extreme_text<false>>(IF::MIN, TEXT, TEXT),
+  env_native<+transfer_text>(IF::TRANSFER, INT, TEXT),
+  env_native<+transfer_value>(IF::TRANSFER, TEXT, I8),
+  native<+character_kind>(IF::SELECTED_CHAR_KIND, TEXT, I4),
+  native<+logical_kind>(IF::SELECTED_LOGICAL_KIND, INT, I4),
+  native<+[](double x, s::int64_t size, bool rounded) {
+    return is_out_of_range(x, size, rounded);
+  }>(IF::OUT_OF_RANGE, R8, L4),
+  native<+[](s::int64_t x, s::int64_t size, bool rounded) {
+    return is_out_of_range(x, size, rounded);
+  }>(IF::OUT_OF_RANGE, INT, L4),
+
+  F77I_REAL(ERFC_SCALED, scaled_erfc(x))
+  F77I_HALF_TURNS(SINPI, sine_pi(x))
+  F77I_HALF_TURNS(COSPI, cosine_pi(x))
+  F77I_HALF_TURNS(TANPI, tangent_pi(x))
+  F77I_HALF_TURNS(ASINPI, half_turns(s::asin(x)))
+  F77I_HALF_TURNS(ACOSPI, half_turns(s::acos(x)))
+  F77I_HALF_TURNS(ATANPI, half_turns(s::atan(x)))
+  native<+[](float y, float x) {
+    return static_cast<float>(half_turns(s::atan2(double{y}, double{x})));
+  }>(IF::ATAN2PI, R4),
+  native<+[](double y, double x) {
+    return half_turns(s::atan2(y, x));
+  }>(IF::ATAN2PI, R8),
+
   // values of one and of two slots
   native<+[](s::int64_t a, s::int64_t b, bool mask) { return mask ? a : b; }>(
       IF::MERGE, INT),
@@ -1155,6 +1311,76 @@ constexpr Native NATIVES[] = {
       IF::MCLOCK, NONE, I8),
   native<+system_clock<s::int32_t, 1000>>(IF::SYSTEM_CLOCK, INT, I4),
   native<+system_clock<s::int64_t, 1'000'000'000>>(IF::SYSTEM_CLOCK, INT, I8),
+
+  // the state of the program: only the result tells natives of one name
+  // apart
+  env_native<+check_access>(IF::ACCESS, NONE, I4),
+  env_native<+set_alarm>(IF::ALARM, NONE, I4),
+  env_native<+argument_count>(IF::ARGUMENT_COUNT, NONE, I4),
+  env_native<+print_calls>(IF::BACKTRACE, NONE, NONE),
+  env_native<+change_directory>(IF::CHDIR, NONE, I4),
+  env_native<+change_mode>(IF::CHMOD, NONE, I4),
+  env_native<+time_text>(IF::CTIME, NONE, TEXT),
+  env_native<+store_time_text>(IF::CTIME, NONE, NONE),
+  env_native<+store_date_and_time>(IF::DATE_AND_TIME, NONE, NONE),
+  env_native<+execute_command>(IF::EXECUTE_COMMAND_LINE, NONE, NONE),
+  env_native<+date_text>(IF::FDATE, NONE, TEXT),
+  env_native<+store_date_text>(IF::FDATE, NONE, NONE),
+  env_native<+[](NativeEnv& env, Target c) {
+    return get_character(env, 5, c);
+  }>(IF::FGET, NONE, I4),
+  env_native<+get_character>(IF::FGETC, NONE, I4),
+  env_native<+unit_descriptor>(IF::FNUM, NONE, I4),
+  env_native<+[](NativeEnv& env, s::string_view c) {
+    return put_character(env, 6, c);
+  }>(IF::FPUT, NONE, I4),
+  env_native<+put_character>(IF::FPUTC, NONE, I4),
+  env_native<+free_memory>(IF::FREE, NONE, NONE),
+  env_native<+move_unit>(IF::FSEEK, NONE, I4),
+  env_native<+unit_status>(IF::FSTAT, NONE, I4),
+  env_native<+unit_offset>(IF::FTELL, NONE, I8),
+  env_native<+get_error_text>(IF::GERROR, NONE, NONE),
+  env_native<+get_argument>(IF::GETARG, NONE, NONE),
+  env_native<+get_directory>(IF::GETCWD, NONE, I4),
+  env_native<+get_environment>(IF::GETENV, NONE, NONE),
+  native<+[] { return static_cast<s::int64_t>(::getgid()); }>(
+      IF::GETGID, NONE, I4),
+  env_native<+login_name>(IF::GETLOG, NONE, NONE),
+  native<+[] { return static_cast<s::int64_t>(::getpid()); }>(
+      IF::GETPID, NONE, I4),
+  native<+[] { return static_cast<s::int64_t>(::getuid()); }>(
+      IF::GETUID, NONE, I4),
+  env_native<+get_command>(IF::GET_COMMAND, NONE, NONE),
+  env_native<+get_command_argument>(IF::GET_COMMAND_ARGUMENT, NONE, NONE),
+  env_native<+get_environment_variable>(IF::GET_ENVIRONMENT_VARIABLE, NONE,
+                                        NONE),
+  env_native<+store_utc>(IF::GMTIME, NONE, NONE),
+  env_native<+host_name>(IF::HOSTNM, NONE, I4),
+  env_native<+store_date>(IF::IDATE, NONE, NONE),
+  env_native<+last_error>(IF::IERRNO, NONE, I4),
+  env_native<+is_terminal>(IF::ISATTY, NONE, L4),
+  env_native<+store_time>(IF::ITIME, NONE, NONE),
+  env_native<+send_signal>(IF::KILL, NONE, I4),
+  env_native<+link_file>(IF::LINK, NONE, I4),
+  env_native<+link_status>(IF::LSTAT, NONE, I4),
+  env_native<+store_local>(IF::LTIME, NONE, NONE),
+  env_native<+allocate_memory>(IF::MALLOC, NONE, I8),
+  env_native<+print_error>(IF::PERROR, NONE, NONE),
+  env_native<+initialize_random>(IF::RANDOM_INIT, NONE, NONE),
+  env_native<+fill_random>(IF::RANDOM_NUMBER, NONE, NONE),
+  env_native<+seed_random>(IF::RANDOM_SEED, NONE, NONE),
+  env_native<+rename_file>(IF::RENAME, NONE, I4),
+  env_native<+seconds_since>(IF::SECNDS, NONE, R4),
+  env_native<+set_signal>(IF::SIGNAL, NONE, I4),
+  native<+wait_seconds>(IF::SLEEP, NONE, NONE),
+  env_native<+next_separator>(IF::SPLIT, NONE, NONE),
+  env_native<+file_status>(IF::STAT, NONE, I4),
+  env_native<+link_symbolic>(IF::SYMLNK, NONE, I4),
+  env_native<+run_command>(IF::SYSTEM, NONE, I4),
+  env_native<+terminal_name>(IF::TTYNAM, NONE, TEXT),
+  env_native<+get_terminal_name>(IF::TTYNAM, NONE, NONE),
+  native<+set_file_mask>(IF::UMASK, NONE, I4),
+  env_native<+unlink_file>(IF::UNLINK, NONE, I4),
   env_native<+remainder>(IF::MOD, INT, INT, Op::MOD_I),
 };
 
@@ -1187,6 +1413,7 @@ struct Names {
 constexpr Names NAMES[] = {
   {IF::ABS, "IABS DABS CABS CDABS ZABS"},
   {IF::ACOS, "DACOS"}, {IF::ACOSD, "DACOSD"}, {IF::ACOSH, "DACOSH"},
+  {IF::ARGUMENT_COUNT, "IARGC COMMAND_ARGUMENT_COUNT"},
   {IF::AIMAG, "DIMAG IMAG IMAGPART"}, {IF::AINT, "DINT"},
   {IF::ANINT, "DNINT"}, {IF::ASIN, "DASIN"}, {IF::ASIND, "DASIND"},
   {IF::ASINH, "DASINH"}, {IF::ATAN, "DATAN"}, {IF::ATAN2, "DATAN2"},
@@ -1215,7 +1442,7 @@ constexpr Names NAMES[] = {
   {IF::SIN, "DSIN CSIN CDSIN ZSIN"}, {IF::SIND, "DSIND"},
   {IF::SINH, "DSINH"}, {IF::SQRT, "DSQRT CSQRT CDSQRT ZSQRT"},
   {IF::TAN, "DTAN"}, {IF::TAND, "DTAND"}, {IF::TANH, "DTANH"},
-  {IF::TIME, "TIME8"}, {IF::ZERO, "IARGC COMMAND_ARGUMENT_COUNT"},
+  {IF::TIME, "TIME8"},
 };
 
 constexpr s::string_view FUNCTION_NAMES[] = {
@@ -1232,8 +1459,8 @@ s::optional<IF> intrinsic_function(s::string_view name) {
     for (s::size_t i = 0; i < FUNCTIONS; ++i)
       all.emplace(FUNCTION_NAMES[i], static_cast<IF>(i));
     // names of the implementation, not of functions
-    for (s::string_view own : {"CONVERT", "ZERO", "INQUIRY", "ELAPSED",
-                               "ROTATE"})
+    for (s::string_view own : {"ARGUMENT_COUNT", "CONVERT", "INQUIRY",
+                               "ELAPSED", "ROTATE"})
       all.erase(own);
     for (const Names& entry : NAMES)
       for (s::string_view rest = entry.names; not rest.empty();) {

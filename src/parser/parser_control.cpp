@@ -537,7 +537,11 @@ s::unique_ptr<ASTNode> Parser::parse_call() {
   if (intrinsic) check_passed(name_tok, s::nullopt);
   add_global_ref(name_tok, FunType(TY::VOID), true, intrinsic);
   s::vector<Expr> args;
-  if (at(TT::LPAREN)) args = parse_arg_list(name_tok, true);
+  s::span<const DummyInfo> dummies;
+  if (auto info = find_intrinsic_subroutine(name); intrinsic and info)
+    dummies = info->get().arguments();
+  if (at(TT::LPAREN))
+    args = parse_arg_list(name_tok, true, 0, 0, BareArg::PROCEDURE, dummies);
   return s::make_unique<Call>(
       name, release_all(s::move(args)), FunType(TY::VOID), mLabel);
 }

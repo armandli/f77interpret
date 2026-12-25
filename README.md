@@ -44,12 +44,18 @@ Outputs: `build/bin/f77interpret`, `build/bin/f77interpret_test`, `build/compile
 ./build/bin/f77interpret --debug-bytecode      # REPL that prints bytecode
 ./build/bin/f77interpret --debug-trace         # REPL that traces its blocks
 ./build/bin/f77interpret -I inc -I lib file.f   # INCLUDE search paths
+./build/bin/f77interpret file.f -- a -b 3      # arguments of the program
 ```
+
+What follows `--` belongs to the program, which gets it with `GETARG` or
+`GET_COMMAND_ARGUMENT`; `f77interpret -- file.f a -b 3` is the same. Argument
+0 is the name of the file.
 
 Programs run with all F77 types, arrays, control flow, `STOP`, `PAUSE`,
 subroutines, functions and statement functions of the same file (arguments by
 reference, adjustable and assumed-size arrays, procedures as arguments), the
-intrinsic functions of F77 and most of GNU Fortran's for scalars, `COMMON`,
+intrinsic functions of F77 and GNU Fortran's for scalars, its subroutines
+(files, processes, time, environment, random numbers, `FSEEK`), `COMMON`,
 `EQUIVALENCE` (with the storage layout of gfortran), `SAVE`, `DATA`,
 `BLOCK DATA`, `ENTRY`, alternate returns, formatted `READ`, `WRITE` and
 `PRINT` (`FORMAT` labels, constant and run-time formats, or list-directed), on
@@ -59,7 +65,7 @@ files, formatted and unformatted (`OPEN`, `CLOSE`, `INQUIRE`, `REWIND`,
 values and bytes of gfortran; unformatted files can be exchanged with its
 programs.
 Not implemented yet, and reported with their line before anything runs:
-some GNU intrinsics (file system, system calls, array results).
+GNU intrinsics with array results, and procedures as signal handlers.
 
 The exit status is the `STOP` code (0 without one), 1 for syntax errors and
 unsupported features, and 70 for run-time errors, which name the line and,

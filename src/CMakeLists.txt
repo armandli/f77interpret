@@ -5,6 +5,7 @@ add_library(f77interpret_lib STATIC
     app/run_file.cpp
     interp/arith.cpp
     interp/byte_stream.cpp
+    interp/calendar.cpp
     interp/chunk.cpp
     interp/compiler.cpp
     interp/compiler_call.cpp
@@ -26,9 +27,13 @@ add_library(f77interpret_lib STATIC
     interp/list_input.cpp
     interp/list_output.cpp
     interp/marked_unit.cpp
+    interp/native_env.cpp
+    interp/random_state.cpp
     interp/real_text.cpp
     interp/record_reader.cpp
     interp/record_writer.cpp
+    interp/special_functions.cpp
+    interp/system_calls.cpp
     interp/text_unit.cpp
     interp/unit_table.cpp
     interp/vm.cpp

@@ -81,8 +81,9 @@ TEST(Call, CompileErrors) {
        "line 2: the procedure 'G' is not defined in the file"},
       {{"F(X) = G(X)", "G(X) = F(X)", "Y = F(1.0)", "END"},
        "line 1: the statement function 'F' refers to itself"},
-      {{"CALL S", "END", "SUBROUTINE S", "PRINT *, CTIME(1)", "END"},
-       "line 4: the intrinsic function 'CTIME' is not supported yet"}}, 1);
+      {{"CALL S", "END", "SUBROUTINE S", "REAL A(2)", "PRINT *, NORM2(A)",
+        "END"},
+       "line 5: the intrinsic function 'NORM2' is not supported yet"}}, 1);
 }
 
 // No more than gfortran -fcheck=recursion allows.
@@ -333,7 +334,7 @@ TEST(Call, LocalsAndLabelsBelongToTheirUnit) {
 TEST(Call, Trace) {
   std::string program = source({"CALL S(1)", "END", "SUBROUTINE S(I)",
                                 "J = I", "END"});
-  Result r = run(program, "", VMOptions{true});
+  Result r = run(program, "", VMOptions{.trace = true});
   EXPECT_EQ(r.error, "");
   EXPECT_NE(r.err.find("CALL         1 1 ; S\n"), std::string::npos);
   EXPECT_NE(r.err.find("LOADA_I4     0 ; I\n"), std::string::npos);

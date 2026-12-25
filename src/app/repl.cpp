@@ -74,7 +74,10 @@ struct Session {
       mParser(mSource.tokens()),
       mCompiler(),
       mVM(mCompiler.chunk(), in, out, err, nullptr,
-          VMOptions{config.debug_trace, isatty(STDOUT_FILENO) != 0, true})
+          VMOptions{.arguments = {"f77interpret"},
+                    .trace = config.debug_trace,
+                    .flush_records = isatty(STDOUT_FILENO) != 0,
+                    .session = true})
   {
     mCompiler.begin_session(mVM.reserve_storage());
   }

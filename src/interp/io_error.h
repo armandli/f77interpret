@@ -30,6 +30,10 @@ enum class IoError : int {
   RECURSIVE = 5021,
 };
 
+constexpr bool is_system_error(IoError error) {
+  return error > IoError::NONE and error < IoError::OPTION_CONFLICT;
+}
+
 // What became of an operation on a unit; message only after an error.
 struct IoStatus {
   bool failed() const { return error != IoError::NONE; }

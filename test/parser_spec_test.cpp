@@ -1251,6 +1251,32 @@ TEST_F(ParserSpecTest, KindAndLenOfTypedArguments) {
                              "END"})), "");
 }
 
+// each argument of an intrinsic subroutine has a keyword (ADR-058)
+TEST_F(ParserSpecTest, KeywordArgumentsOfSubroutines) {
+  mTree = parse(source({
+    "CHARACTER*4 C", "CALL GETARG(VALUE=C, POS=1)",
+    "CALL GET_COMMAND_ARGUMENT(1, STATUS=I)", "END",
+  }));
+  std::string text = printed();
+  EXPECT_NE(text.find("(omitted)\n"), std::string::npos) << text;
+  // in the order of the arguments
+  EXPECT_LT(text.find("Lit { type=INTEGER, value=\"1\""),
+            text.find("Var { name=\"C\"")) << text;
+  expect_errors({
+    {{"CALL GETARG(1, FOO=C)"}, "line 1: 'GETARG' has no argument 'FOO'"},
+    {{"CALL GETARG(1, VALUE=C, VALUE=C)"},
+     "line 1: the argument 'VALUE' of 'GETARG' is given twice"},
+    {{"CALL GETARG(1, POS=2)"},
+     "line 1: the argument 'POS' of 'GETARG' is given twice"},
+    {{"CALL GETARG(POS=1, C)"},
+     "line 1: argument without a keyword after one with a keyword in call to "
+     "'GETARG'"},
+    {{"EXTERNAL GETARG", "CALL GETARG(POS=1)"},
+     "line 2: keyword argument 'POS' of 'GETARG' is not supported (only "
+     "KIND= of the intrinsic functions that take it)"},
+  });
+}
+
 // KIND= (Fortran 90) stands at the KIND argument's position; an optional
 // argument omitted before it has no node (gfortran -std=legacy).
 TEST_F(ParserSpecTest, KindKeywordArgument) {
@@ -1697,8 +1723,8 @@ TEST_F(ParserSpecTest, IntrinsicArgumentTypeErrorsThrow) {
     {"ICHAR(S)", "argument of ICHAR must be of length one"},
     {"SQRT(4HABCD)", "argument of SQRT must be REAL or COMPLEX, not "
                      "HOLLERITH"},
-    {"MAX(1, 1HA)", "argument 2 of MAX must be INTEGER or REAL, not "
-                    "HOLLERITH"},
+    {"MAX(1, 1HA)", "argument 2 of MAX must be INTEGER, REAL or CHARACTER, "
+                    "not HOLLERITH"},
     {"CMPLX(C, 1.0)",
      "a second argument of CMPLX is not allowed when the first is COMPLEX"},
     // a complex constant with a DOUBLE PRECISION part is COMPLEX*16

@@ -46,6 +46,29 @@ bool IoUnit::begin_write(const Transfer& transfer, IoStatus& status) {
   return mBusy = start_write(transfer, status);
 }
 
+int IoUnit::read_character() {
+  if (not mReadable) return -1;
+  opened_at = Position::MOVED;
+  return get_byte();
+}
+
+bool IoUnit::write_character(char c) {
+  if (not mWritable) return false;
+  opened_at = Position::MOVED;
+  return put_byte(c);
+}
+
+bool IoUnit::seek(s::int64_t offset, Whence whence) {
+  // far beyond any file; sums of two of them do not overflow
+  static constexpr s::int64_t MAX_OFFSET = INT64_MAX / 4;
+  if (offset < -MAX_OFFSET or offset > MAX_OFFSET or tell() < 0) return false;
+  if (whence == Whence::POSITION) offset += tell();
+  else if (whence == Whence::END) offset += size();
+  if (offset < 0 or offset > MAX_OFFSET or not move_to(offset)) return false;
+  opened_at = Position::MOVED;
+  return true;
+}
+
 IoStatus IoUnit::rewind() {
   if (mBusy) return recursive_use();
   IoStatus result = move_to_start();

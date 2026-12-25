@@ -157,6 +157,18 @@ void VM::fail(const s::uint32_t* ip, s::string message) const {
   throw execution_error(line_at(ip) + ": " + message);
 }
 
+s::string VM::native_calls() {
+  s::string calls;
+  const s::uint32_t* ip = mNativeIp;
+  for (const Unit* unit = mUnit; unit != nullptr; unit = unit->caller) {
+    const s::string& name = mChunk.units[unit - mUnits.data()].name;
+    calls += line_at(ip) + " of " +
+             (name.empty() ? "the main program" : quoted(name)) + "\n";
+    ip = unit->return_ip;
+  }
+  return calls;
+}
+
 void VM::check_data(
     const s::uint32_t* ip,
     const s::string& name,

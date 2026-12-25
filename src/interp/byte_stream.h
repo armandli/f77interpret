@@ -36,6 +36,8 @@ struct ByteStream {
   virtual bool is_file() const { return false; }
   // that size, negative after an error; 0 for others
   virtual s::int64_t size() const { return 0; }
+  // the system's number of the file, -1 if it has none
+  virtual int descriptor() const { return -1; }
   virtual bool close() { return true; }
 };
 
@@ -53,6 +55,7 @@ struct FileStream final : ByteStream {
   bool truncate(s::int64_t offset) override;
   bool is_file() const override { return mFile; }
   s::int64_t size() const override;
+  int descriptor() const override { return mDescriptor; }
   bool close() override;
 
 private:
@@ -74,15 +77,18 @@ struct InputStream final : ByteStream {
   bool seek(s::int64_t offset) override {
     return mIn.rdbuf()->pubseekoff(offset, s::ios::beg, s::ios::in) >= 0;
   }
+  int descriptor() const override { return 0; }
 
 private:
   s::istream& mIn;
   bool mSession;
 };
 
-// Standard output and the error stream, which have no way back.
+// Standard output and the error stream. Its offsets are those of the
+// descriptor, which other programs may share, if out is what goes there and
+// the descriptor has offsets (it is redirected to a file).
 struct OutputStream final : ByteStream {
-  explicit OutputStream(s::ostream& out) : mOut(out) {}
+  explicit OutputStream(s::ostream& out, int descriptor = -1);
 
   s::size_t write(const char* from, s::size_t size) override {
     mOut.write(from, static_cast<s::streamsize>(size)).flush();
@@ -90,14 +96,20 @@ struct OutputStream final : ByteStream {
     errno = EIO;
     return 0;
   }
-  s::int64_t offset() override { return -1; }
-  bool seek(s::int64_t) override {
-    errno = ESPIPE;
-    return false;
-  }
+  s::int64_t offset() override;
+  bool seek(s::int64_t offset) override;
+  bool seek_end() override;
+  bool truncate(s::int64_t offset) override;
+  // not one that is open for appending: what it had stays
+  bool is_file() const override { return mFile; }
+  s::int64_t size() const override;
+  int descriptor() const override { return mDescriptor; }
 
 private:
   s::ostream& mOut;
+  int mDescriptor;
+  bool mMoves = false;          // it has offsets
+  bool mFile = false;
 };
 
 } // namespace f77i

@@ -60,7 +60,7 @@ VM::IoControl VM::begin_statement(s::uint32_t handled) {
 }
 
 void VM::end_statement() {
-  mLastError = mStatement->editor->error();
+  set_last_error(mStatement->editor->error());
   --mOpen;
   mStatement = mOpen == 0 ? nullptr : mStatements[mOpen - 1].get();
 }
@@ -233,7 +233,7 @@ void VM::file_statement(
   break; default:
     status = mFiles.endfile(control.unit);
   }
-  mLastError = status.error;
+  set_last_error(status.error);
   if (errors.iostat != nullptr)
     store_int(errors.iostat, errors.iostat_size, 0);
   if (status.failed()) io_failed(ip, errors, status.error, status.message);

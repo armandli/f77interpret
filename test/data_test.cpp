@@ -88,10 +88,6 @@ TEST(Data, CompileErrors) {
       {{"DIMENSION A(2,2)", "DATA (A(I), I = 1, 2) /2*1.0/", "PRINT *, A",
         "END"},
        "line 2: the array 'A' has 2 dimensions"},
-      {{"DIMENSION A(9)", "DATA (A(MOD(I,9)+1), I = 1, 9) /9*1/",
-        "PRINT *, A", "END"},
-       "line 2: a reference to the function 'MOD' in a DATA list is not "
-       "supported yet"},
       {{"COMMON /B/ X", "REAL*16 X", "PRINT *, X", "END"},
        "line 3: the type REAL*16 is not supported yet"},
       {{"COMMON /B/ A(1000000000), B(1000000000)", "A(1) = 1", "END"},

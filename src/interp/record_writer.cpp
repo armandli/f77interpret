@@ -52,6 +52,17 @@ bool UnitWriter::next_record() {
 
 void UnitWriter::end_statement() { next_record(); }
 
+bool UnitWriter::put_character(char c) {
+  open(false);
+  char* place = take(1);
+  if (place == nullptr) return false;
+  *place = c;
+  keep_open();
+  next_record();
+  if (mStart - mData.get() >= s::ptrdiff_t{BUFFER_SIZE}) flush();
+  return not failed();
+}
+
 void UnitWriter::abandon() {
   mPos = mEnd = mStart;
   mOpenEnd = false;

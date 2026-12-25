@@ -73,8 +73,8 @@ protected:
   enum class EK : int {
     VISIT, CONVERT, BINARY, UNARY, DECIDE, LOGICAL, CONCAT, ELEMENT, SUBSTR,
     ARGUMENT, ARG_ELEMENT, ARG_SUBSTR, REF_TEXT, ARG_VALUE, CALL,
-    CALL_FUNCTION, FUNCTION, EXTREME, REF_FUNCTION, DEFAULT, BOZ, COMPLEX,
-    BOUND, TRANSFER,
+    CALL_FUNCTION, FUNCTION, EXTREME, REF_FUNCTION, TARGET, DEFAULT, BOZ,
+    COMPLEX, BOUND, TRANSFER,
   };
   // what is known of an operand: nothing, its value, or, of a CHARACTER
   // variable or part of one, its place in storage
@@ -91,7 +91,8 @@ protected:
   // element that DATA gives a value only in part
   enum class EG : int { TEXT, OTHER, PARTIAL };
   // an operation of an IndexOp
-  enum class IK : int { CONSTANT, LOOP, NEGATE, ADD, SUB, MUL, DIV, POW };
+  enum class IK : int { CONSTANT, LOOP, CALL, NEGATE, ADD, SUB, MUL, DIV,
+                         POW };
   // kind of statement task
   enum class SK : int {
     BLOCK, BRANCH, LOOP_END, TERMINAL_COPY_END, ITEMS, IMPLIED_END, IO_END,
@@ -102,8 +103,9 @@ protected:
     // CONVERT: the type to convert to; of intrinsic functions that of the
     // value or, for DEFAULT and BOZ, of the argument
     FunType type;
-    s::size_t count;          // CONCAT, FUNCTION: the number of operands;
-                              // DEFAULT: the value; BOUND: BOUND_*
+    s::size_t count;          // CONCAT, FUNCTION, REF_FUNCTION: the number of
+                              // operands; DEFAULT: the value; BOUND: BOUND_*;
+                              // TARGET: see Target
     EK kind;
     IF function;              // FUNCTION, EXTREME, REF_FUNCTION
   };
@@ -348,7 +350,8 @@ protected:
   // A step of the INTEGER expressions in a DATA list, in postfix order.
   struct IndexOp {
     s::int64_t value;         // CONSTANT; LOOP: the number of open implied
-                              // DOs outside the one whose variable it is
+                              // DOs outside the one whose variable it is;
+                              // CALL: index into DataList::calls
     IK kind;
   };
 
@@ -379,12 +382,21 @@ protected:
     s::uint64_t left;         // trips after this one
   };
 
+  // A reference to an intrinsic in a subscript or bound, computed again for
+  // each trip of the implied DOs with the variables loops.
+  struct DataCall {
+    const Call* call;
+    s::vector<s::string_view> loops;
+  };
+
   // One nlist/clist/ of a DATA statement while its values are assigned.
   struct DataList {
     s::vector<DataItem> items;
     s::vector<IndexOp> ops;
     s::vector<s::size_t> ends;        // of the expressions, in ops
     s::vector<DataLoop> loops;
+    s::vector<DataCall> calls;
+    const DataCall* active = nullptr;         // that is computed
     // while the list is read, the variables and items of the implied DOs
     // around the next item
     s::vector<s::pair<s::string_view, s::uint32_t>> open;
@@ -746,7 +758,19 @@ protected:
   s::pair<Slot, Slot> constant_slots(const Constant& value, FunType type) const;
   Constant slot_constant(const Slot* at, FunType type);
   void finish_complex(FunType type);
-  void finish_ref_function(IF f, FunType result);
+  // A reference to f, whose natives take Refs or Targets of variables. Its
+  // tasks go before those of the arguments, count of which are values.
+  void push_ref_function(IF f, FunType result, s::size_t count);
+  void finish_ref_function(IF f, s::size_t count, FunType result);
+  // f uses the state of the program (ADR-058); dummies are those of the
+  // subroutine of the same name.
+  void visit_system(
+      IF f,
+      const Call& node,
+      s::span<const DummyInfo> dummies,
+      FunType result);
+  void push_target(const ASTNode* node, const DummyInfo& dummy);
+  void finish_target(const ASTNode* node, s::size_t form);
   void visit_inquiry(s::string_view name, const ASTNode* node, FunType result);
   void visit_len(const ASTNode* node, FunType result);
   void visit_sizeof(const Call& node, FunType result);
@@ -758,9 +782,25 @@ protected:
       const Call& node,
       s::size_t count,
       FunType result);
+  void visit_out_of_range(
+      const Call& node,
+      s::size_t count,
+      FunType result);
   void visit_transfer(const Call& node, s::size_t count, FunType result);
+  // The top operand is the value whose bytes are those of the result.
   void finish_transfer(FunType type);
+  void finish_text_transfer(FunType type);
+  void text_of_transfer();
+  void store_transfer(FunType type);
   bool intrinsic_call(const Call& node);
+  void check_subroutine_arguments(
+      const Call& node,
+      const SubroutineInfo& info);
+  void check_dummy_argument(
+      const Call& node,
+      s::size_t i,
+      const DummyInfo& dummy);
+  void system_call(IF f, const Call& node, const SubroutineInfo& info);
   void subroutine_argument(const Call& node, s::size_t i, FunType type);
   void store_result(const Call& node, s::size_t i, FunType type);
   s::uint32_t intrinsic_unit(s::string_view name, const IntrinsicInfo& info);
@@ -797,6 +837,11 @@ protected:
   void open_list(const Data& node);
   void add_item(const ASTNode* node);
   void add_index(const ASTNode* node, s::int64_t missing);
+  bool uses_loop(const Call& call) const;
+  s::int64_t call_value(const DataCall& call);
+  s::int64_t data_integer(const Call& call, const Operand& operand);
+  // of the variable name of an implied DO of mData.active
+  s::optional<Constant> loop_value(s::string_view name) const;
   IndexOp index_leaf(const ASTNode* node);
   s::int64_t index_value(s::size_t index);
   bool enter_loop(const DataItem& item, s::size_t at);

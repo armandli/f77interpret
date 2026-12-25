@@ -700,6 +700,41 @@ TEST(SessionTest, PromptFollowsOutput) {
 }
 
 // ------------------------------------------------------------------
+// the state of intrinsics (ADR-058)
+// ------------------------------------------------------------------
+
+// The block after the one with the FGET is what it has left of the input.
+TEST(SessionTest, FgetTakesLinesOfTheSession) {
+  EXPECT_EQ(output("CHARACTER*1 C\nCALL FGET(C)\nPRINT *, C\n\nxyz\n"
+                   "PRINT *, 5\n\n"
+                   "CALL FSEEK(5, 0, 0, I)\nPRINT *, I, FTELL(5)\n\n"
+                   "PRINT *, 6\n"),
+            "x 5 -1 -1 6");
+}
+
+TEST(SessionTest, StateOfIntrinsicsStays) {
+  std::string seed = "CALL RANDOM_SEED(PUT=K)\nCALL RANDOM_NUMBER(X)\n\n";
+  std::string numbers = "REAL X, Y(2)\nINTEGER K(8)\nDATA K /8*5/\n\n";
+  Session s = run(numbers + seed + "CALL RANDOM_NUMBER(Y(1))\n\n" +
+                  // an error takes nothing back
+                  "OPEN (9, FILE='no such file', STATUS='OLD')\n\n" +
+                  "PRINT *, IERRNO() .NE. 0\n\n" +
+                  "CALL RANDOM_NUMBER(Y(2))\n\n" + seed +
+                  "CALL RANDOM_NUMBER(X)\nPRINT *, X .EQ. Y(1)\n"
+                  "CALL RANDOM_NUMBER(X)\nPRINT *, X .EQ. Y(2)\n");
+  EXPECT_EQ(s.out, "T T T");
+  EXPECT_NE(s.err.find("no such file"), std::string::npos) << s.err;
+}
+
+TEST(SessionTest, ArgumentsAndCommands) {
+  EXPECT_EQ(output("CHARACTER*12 C\nCALL GETARG(0, C)\n"
+                   "PRINT *, C, IARGC()\n\n"
+                   "I = SIGNAL(30, 1)\nCALL SYSTEM('exit 2', J)\n\n"
+                   "PRINT *, I, J, SIGNAL(30, 0)\n"),
+            "f77interpret 0 0 512 1");
+}
+
+// ------------------------------------------------------------------
 // options
 // ------------------------------------------------------------------
 

@@ -38,8 +38,13 @@ int run_file(
       Disassembler(chunk).print(out);
       return 0;
     }
-    VMOptions options{config.debug_trace, isatty(STDOUT_FILENO) != 0};
-    return VM(chunk, in, out, err, &sf.source_map(), options).run();
+    s::vector<s::string> arguments{config.source_file};
+    arguments.insert(arguments.end(), config.arguments.begin(),
+                     config.arguments.end());
+    VMOptions options{.arguments = s::move(arguments),
+                      .trace = config.debug_trace,
+                      .flush_records = isatty(STDOUT_FILENO) != 0};
+    return VM(chunk, in, out, err, &sf.source_map(), s::move(options)).run();
   } catch (const execution_error& e) {
     err << config.source_file << ": runtime error: " << e.what() << "\n";
     return RUNTIME_ERROR_STATUS;

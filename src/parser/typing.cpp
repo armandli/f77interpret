@@ -209,8 +209,8 @@ umap<s::string, IntrinsicInfo> f77_intrinsics() {
     {"MOD", generic(IR::SAME, INT_REAL, 2, 2)},
     {"SIGN", generic(IR::SAME, INT_REAL, 2, 2, 0, true)},
     {"DIM", generic(IR::SAME, INT_REAL, 2, 2)},
-    {"MAX", generic(IR::SAME, INT_REAL, 2, N)},
-    {"MIN", generic(IR::SAME, INT_REAL, 2, N)},
+    {"MAX", generic(IR::SAME, INT_REAL | CHR, 2, N)},
+    {"MIN", generic(IR::SAME, INT_REAL | CHR, 2, N)},
     {"AINT", generic(IR::SAME, REAL_ONLY, 1, 2, 1)},
     {"ANINT", generic(IR::SAME, REAL_ONLY, 1, 2, 1)},
     {"LOG10", generic(IR::SAME, REAL_ONLY)},
@@ -409,7 +409,7 @@ constexpr s::array<NamedIntrinsic, 233> GNU_RESULTS = {{
   {"MODULO", gnu(IR::SAME, 2, 2)}, {"NEAREST", gnu(IR::FIRST, 2, 2)},
   {"NEW_LINE", gnu(CH, 1, 1)}, {"NORM2", gnu(IR::FIRST, 1, 2)},
   {"NOT", gnu(IR::FIRST, 1, 1)}, {"OR", gnu(IR::FIRST, 2, 2)},
-  {"OUT_OF_RANGE", gnu(IR::OTHER, 2, 3)}, {"PACK", gnu(IR::OTHER, 2, 3)},
+  {"OUT_OF_RANGE", gnu(L4, 2, 3)}, {"PACK", gnu(IR::OTHER, 2, 3)},
   {"PARITY", gnu(L4, 1, 2)}, {"POPCNT", declarable(I4, 1, 1)},
   {"POPPAR", declarable(I4, 1, 1)}, {"PRECISION", gnu(I4, 1, 1)},
   {"PRODUCT", gnu(IR::FIRST, 1, 3)}, {"RADIX", gnu(I4, 1, 1)},
@@ -563,27 +563,149 @@ constexpr s::array<NamedIntrinsic, 233> GNU_INTRINSICS = [] {
   return entries;
 }();
 
+constexpr DummyInfo value(
+    s::string_view name,
+    s::uint8_t domain,
+    s::uint8_t kinds = 0)
+{
+  return {name, domain, kinds, 0, DU::VALUE, false, false, 0};
+}
+
+constexpr DummyInfo variable(
+    s::string_view name,
+    s::uint8_t domain,
+    s::uint8_t kinds = 0)
+{
+  return {name, domain, kinds, 0, DU::VARIABLE, false, false, 0};
+}
+
+constexpr DummyInfo array(
+    s::string_view name,
+    s::uint8_t domain,
+    s::uint8_t kinds,
+    s::uint8_t elements)
+{
+  return {name, domain, kinds, elements, DU::VARIABLE, false, false, 0};
+}
+
+constexpr DummyInfo result(
+    s::string_view name,
+    s::uint8_t domain,
+    s::uint8_t kinds = 0)
+{
+  return {name, domain, kinds, 0, DU::RESULT, false, false, 0};
+}
+
+constexpr DummyInfo optional(DummyInfo dummy, s::int8_t missing = 0) {
+  dummy.optional = true;
+  dummy.missing = missing;
+  return dummy;
+}
+
+constexpr DummyInfo STATUS = optional(result("STATUS", INT));
+constexpr DummyInfo STATUS4 = optional(result("STATUS", INT, 4));
+constexpr DummyInfo UNIT = value("UNIT", INT);
+
 // Subroutines gfortran -std=legacy knows, sorted: each name was probed as
 // INTRINSIC NAME then CALL NAME (the candidates are the lowercase names in
 // gfortran 16's f951, as for GNU_INTRINSICS); a CALL of one that is not
-// EXTERNAL is no reference to a global name.
-constexpr s::array<s::string_view, 74> GNU_INTRINSIC_SUBROUTINES = {
-  "ABORT", "ALARM", "ATOMIC_ADD", "ATOMIC_AND", "ATOMIC_CAS", "ATOMIC_DEFINE",
-  "ATOMIC_FETCH_ADD", "ATOMIC_FETCH_AND", "ATOMIC_FETCH_OR", "ATOMIC_FETCH_XOR",
-  "ATOMIC_OR", "ATOMIC_REF", "ATOMIC_XOR", "BACKTRACE", "CHDIR", "CHMOD",
-  "CO_BROADCAST", "CO_MAX", "CO_MIN", "CO_REDUCE", "CO_SUM", "CPU_TIME",
-  "CTIME", "DATE_AND_TIME", "DTIME", "ETIME", "EVENT_QUERY",
-  "EXECUTE_COMMAND_LINE", "EXIT", "FDATE", "FGET", "FGETC", "FLUSH", "FPUT",
-  "FPUTC", "FREE", "FSEEK", "FSTAT", "FTELL", "GERROR", "GETARG", "GETCWD",
-  "GETENV", "GETLOG", "GET_COMMAND", "GET_COMMAND_ARGUMENT",
-  "GET_ENVIRONMENT_VARIABLE", "GMTIME", "HOSTNM", "IDATE", "ITIME", "KILL",
-  "LINK", "LSTAT", "LTIME", "MOVE_ALLOC", "MVBITS", "PERROR", "RANDOM_INIT",
-  "RANDOM_NUMBER", "RANDOM_SEED", "RENAME", "SECOND", "SIGNAL", "SLEEP",
-  "SPLIT", "SRAND", "STAT", "SYMLNK", "SYSTEM", "SYSTEM_CLOCK", "TTYNAM",
-  "UMASK", "UNLINK",
+// EXTERNAL is no reference to a global name. The keywords and kinds of the
+// arguments were probed too (ADR-058).
+constexpr SubroutineInfo SUBROUTINES[] = {
+  {"ABORT", {}},
+  {"ALARM", {value("SECONDS", INT), value("HANDLER", INT), STATUS4}},
+  {"BACKTRACE", {}},
+  {"CHDIR", {value("NAME", CHR), STATUS}},
+  {"CHMOD", {value("NAME", CHR), value("MODE", CHR), STATUS}},
+  {"CPU_TIME", {result("TIME", REAL_ONLY)}},
+  {"CTIME", {value("TIME", INT), variable("RESULT", CHR)}},
+  {"DATE_AND_TIME",
+   {optional(variable("DATE", CHR)), optional(variable("TIME", CHR)),
+    optional(variable("ZONE", CHR)),
+    optional(array("VALUES", INT, 2 + 4 + 8, 8))}},
+  {"DTIME", {array("VALUES", REAL_ONLY, 4, 2), result("TIME", REAL_ONLY, 4)}},
+  {"ETIME", {array("VALUES", REAL_ONLY, 4, 2), result("TIME", REAL_ONLY, 4)}},
+  {"EXECUTE_COMMAND_LINE",
+   {value("COMMAND", CHR), optional(value("WAIT", LOG, 4), 1),
+    optional(variable("EXITSTAT", INT, 4)),
+    optional(variable("CMDSTAT", INT, 4)),
+    optional(variable("CMDMSG", CHR))}},
+  {"EXIT", {optional(value("STATUS", INT))}},
+  {"FDATE", {variable("DATE", CHR)}},
+  {"FGET", {variable("C", CHR), STATUS4}},
+  {"FGETC", {UNIT, variable("C", CHR), STATUS4}},
+  {"FLUSH", {optional(UNIT, -1)}},
+  {"FPUT", {value("C", CHR), STATUS4}},
+  {"FPUTC", {UNIT, value("C", CHR), STATUS4}},
+  {"FREE", {value("PTR", INT)}},
+  {"FSEEK", {UNIT, value("OFFSET", INT), value("WHENCE", INT), STATUS4}},
+  {"FSTAT", {UNIT, array("VALUES", INT, 4 + 8, 13), STATUS}},
+  {"FTELL", {UNIT, result("OFFSET", INT)}},
+  {"GERROR", {variable("RESULT", CHR)}},
+  {"GETARG", {value("POS", INT, 1 + 2 + 4), variable("VALUE", CHR)}},
+  {"GETCWD", {variable("COUNT", CHR), STATUS}},
+  {"GETENV", {value("NAME", CHR), variable("VALUE", CHR)}},
+  {"GETLOG", {variable("COUNT", CHR)}},
+  {"GET_COMMAND",
+   {optional(variable("COMMAND", CHR)), optional(variable("LENGTH", INT, 4)),
+    optional(variable("STATUS", INT, 4))}},
+  {"GET_COMMAND_ARGUMENT",
+   {value("NUMBER", INT, 4), optional(variable("VALUE", CHR)),
+    optional(variable("LENGTH", INT, 4)),
+    optional(variable("STATUS", INT, 4))}},
+  {"GET_ENVIRONMENT_VARIABLE",
+   {value("NAME", CHR), optional(variable("VALUE", CHR)),
+    optional(variable("LENGTH", INT, 4)),
+    optional(variable("STATUS", INT, 4)),
+    optional(value("TRIM_NAME", LOG, 4), 1)}},
+  {"GMTIME", {value("TIME", INT, 4), array("VALUES", INT, 4, 9)}},
+  {"HOSTNM", {variable("COUNT", CHR), STATUS}},
+  {"IDATE", {array("VALUES", INT, 4, 3)}},
+  {"ITIME", {array("VALUES", INT, 4, 3)}},
+  {"KILL", {value("PID", INT), value("SIG", INT), STATUS}},
+  {"LINK", {value("PATH1", CHR), value("PATH2", CHR), STATUS}},
+  {"LSTAT", {value("NAME", CHR), array("VALUES", INT, 4 + 8, 13), STATUS}},
+  {"LTIME", {value("TIME", INT, 4), array("VALUES", INT, 4, 9)}},
+  {"MVBITS",
+   {value("FROM", INT), value("FROMPOS", INT), value("LEN", INT),
+    variable("TO", INT), value("TOPOS", INT)}},
+  {"PERROR", {value("STRING", CHR)}},
+  {"RANDOM_INIT", {value("REPEATABLE", LOG), value("IMAGE_DISTINCT", LOG)}},
+  {"RANDOM_NUMBER",
+   {{"HARVEST", REAL_ONLY, 4 + 8, 0, DU::VARIABLE, false, true, 0}}},
+  {"RANDOM_SEED",
+   {optional(result("SIZE", INT, 4)), optional(array("PUT", INT, 4, 8)),
+    optional(array("GET", INT, 4, 8))}},
+  {"RENAME", {value("PATH1", CHR), value("PATH2", CHR), STATUS}},
+  {"SECOND", {result("TIME", REAL_ONLY)}},
+  {"SIGNAL", {value("NUMBER", INT), value("HANDLER", INT), STATUS}},
+  {"SLEEP", {value("SECONDS", INT)}},
+  {"SPLIT",
+   {value("STRING", CHR), value("SET", CHR), variable("POS", INT),
+    optional(value("BACK", LOG))}},
+  {"SRAND", {value("SEED", INT)}},
+  {"STAT", {value("NAME", CHR), array("VALUES", INT, 4 + 8, 13), STATUS}},
+  {"SYMLNK", {value("PATH1", CHR), value("PATH2", CHR), STATUS}},
+  {"SYSTEM", {value("COMMAND", CHR), STATUS4}},
+  {"SYSTEM_CLOCK",
+   {optional(result("COUNT", INT)), optional(result("COUNT_RATE", INT_REAL)),
+    optional(result("COUNT_MAX", INT))}},
+  {"TTYNAM", {UNIT, variable("NAME", CHR)}},
+  {"UMASK", {value("MASK", INT), optional(result("OLD", INT))}},
+  {"UNLINK", {value("PATH", CHR), STATUS}},
 };
-static_assert(s::is_sorted(GNU_INTRINSIC_SUBROUTINES.begin(),
-                           GNU_INTRINSIC_SUBROUTINES.end()));
+static_assert(s::ranges::is_sorted(SUBROUTINES, {}, &SubroutineInfo::name));
+
+// gfortran rejects every CALL of these in a program without ALLOCATABLE
+// arrays and coarrays.
+constexpr s::array<s::string_view, 18> UNUSABLE_SUBROUTINES = {
+  "ATOMIC_ADD", "ATOMIC_AND", "ATOMIC_CAS", "ATOMIC_DEFINE",
+  "ATOMIC_FETCH_ADD", "ATOMIC_FETCH_AND", "ATOMIC_FETCH_OR",
+  "ATOMIC_FETCH_XOR", "ATOMIC_OR", "ATOMIC_REF", "ATOMIC_XOR",
+  "CO_BROADCAST", "CO_MAX", "CO_MIN", "CO_REDUCE", "CO_SUM", "EVENT_QUERY",
+  "MOVE_ALLOC",
+};
+static_assert(s::ranges::is_sorted(UNUSABLE_SUBROUTINES));
 
 } // namespace
 
@@ -702,11 +824,26 @@ s::optional<s::reference_wrapper<const IntrinsicInfo>> find_gnu_intrinsic(
   return s::cref(it->info);
 }
 
-bool is_gnu_intrinsic_subroutine(s::string_view name) {
+bool DummyInfo::accepts(FunType type) const {
+  return (domain & bit(type.type)) != 0 and
+         (kinds == 0 or type.type == TY::CHARACTER or
+          (type.size <= 8 and (kinds & type.size) != 0));
+}
+
+s::optional<s::reference_wrapper<const SubroutineInfo>>
+find_intrinsic_subroutine(s::string_view name)
+{
   s::string key = SymbolTable::key(name);
-  return s::binary_search(GNU_INTRINSIC_SUBROUTINES.begin(),
-                          GNU_INTRINSIC_SUBROUTINES.end(),
-                          s::string_view(key));
+  auto it = s::ranges::lower_bound(SUBROUTINES, s::string_view(key), {},
+                                   &SubroutineInfo::name);
+  if (it == s::end(SUBROUTINES) or it->name != key) return s::nullopt;
+  return s::cref(*it);
+}
+
+bool is_gnu_intrinsic_subroutine(s::string_view name) {
+  return find_intrinsic_subroutine(name) or
+         s::ranges::binary_search(UNUSABLE_SUBROUTINES,
+                                  s::string_view(SymbolTable::key(name)));
 }
 
 s::optional<s::reference_wrapper<const IntrinsicInfo>> find_intrinsic(
@@ -733,7 +870,35 @@ s::uint8_t argument_domain(
   return info.domain;
 }
 
+const char* domain_text(s::uint8_t domain) {
+  switch (domain) {
+  case NUMERIC:   return "numeric";
+  case INT_REAL:  return "INTEGER or REAL";
+  case FLOAT:     return "REAL or COMPLEX";
+  case REAL_ONLY: return "REAL";
+  case INT:       return "INTEGER";
+  case CPLX:      return "COMPLEX";
+  case CHR:       return "CHARACTER";
+  case LOG:       return "LOGICAL";
+  case INT | LOG: return "INTEGER or LOGICAL";
+  case NUMERIC | LOG: return "numeric or LOGICAL";
+  case INT_REAL | CHR: return "INTEGER, REAL or CHARACTER";
+  default:        return "of a supported type";
+  }
+}
+
 } // namespace
+
+s::string dummy_text(const DummyInfo& dummy) {
+  s::string text = domain_text(dummy.domain);
+  const char* separator = "*";
+  for (int size : {1, 2, 4, 8}) {
+    if ((dummy.kinds & size) == 0) continue;
+    text += separator + s::to_string(size);
+    separator = " or *";
+  }
+  return text;
+}
 
 bool intrinsic_accepts(
     const IntrinsicInfo& info,
@@ -762,27 +927,14 @@ s::string intrinsic_domain_text(
       if (domain == bit(type))
         return type_text(FunType(type, info.arg_size));
   }
-  switch (domain) {
-  case NUMERIC:   return "numeric";
-  case INT_REAL:  return "INTEGER or REAL";
-  case FLOAT:     return "REAL or COMPLEX";
-  case REAL_ONLY: return "REAL";
-  case INT:       return "INTEGER";
-  case CPLX:      return "COMPLEX";
-  case CHR:       return "CHARACTER";
-  case LOG:       return "LOGICAL";
-  case INT | LOG: return "INTEGER or LOGICAL";
-  case NUMERIC | LOG: return "numeric or LOGICAL";
-  case INT_REAL | CHR: return "INTEGER, REAL or CHARACTER";
-  default:        return "of a supported type";
-  }
+  return domain_text(domain);
 }
 
 bool same_type_args(const IntrinsicInfo& info, s::span<const FunType> args) {
   if (info.rule != IR::SAME and info.rule != IR::ABS) return true;
   s::optional<int> first;
   for (FunType arg : args) {
-    if (not is_numeric(arg.type)) continue;
+    if (not is_numeric(arg.type) and arg.type != TY::CHARACTER) continue;
     if (not first) first = type_class(arg.type);
     else if (*first != type_class(arg.type)) return false;
   }
@@ -811,8 +963,13 @@ FunType intrinsic_result(
     return least;
   }
   FunType result = args.front();
-  for (FunType arg : args.subspan(1))
-    result = arith_type(result, arg);
+  for (FunType arg : args.subspan(1)) {
+    if (result.type != TY::CHARACTER or arg.type != TY::CHARACTER)
+      result = arith_type(result, arg);
+    // MAX and MIN: the length of the longest one
+    else if (arg.varlen or (not result.varlen and arg.size > result.size))
+      result = arg;
+  }
   if (info.rule == IR::ABS and result.type == TY::COMPLEX)
     return real_of_size(result.size / 2);
   return result;
