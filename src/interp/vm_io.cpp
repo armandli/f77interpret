@@ -1,11 +1,13 @@
 #include <vm.h>
 
+#include <cstring>
+
 #include <algorithm>
 
 #include <arith.h>
 #include <parser_util.h>
 
-// I/O statements (ADR-051, ADR-052).
+// I/O statements (ADR-051 to ADR-053).
 
 namespace f77i {
 
@@ -63,28 +65,50 @@ void VM::end_statement() {
   mStatement = mOpen == 0 ? nullptr : mStatements[mOpen - 1].get();
 }
 
+IoUnit* VM::statement_unit(
+    const IoControl& control,
+    bool input,
+    IoStatus& status)
+{
+  s::int64_t number = control.unit != IoControl::STANDARD ? control.unit
+                                                          : input ? 5 : 6;
+  IoUnit* unit = mFiles.connect(number, control.formatted, status);
+  if (unit == nullptr) return nullptr;
+  Transfer transfer;
+  transfer.rec = control.rec;
+  transfer.has_rec = control.has_rec;
+  transfer.formatted = control.formatted;
+  transfer.list = control.formatted and control.format == nullptr;
+  if (control.format != nullptr and not control.format->error.empty())
+    transfer.format_error = &control.format->error;
+  bool begun = input ? unit->begin_read(transfer, status)
+                     : unit->begin_write(transfer, status);
+  return begun ? unit : nullptr;
+}
+
 void VM::begin_output(const s::uint32_t* ip, s::uint32_t handled) {
   const IoControl control = begin_statement(handled);
   IoStatement& statement = *mStatement;
   bool list = control.format == nullptr;
-  statement.output = list ? static_cast<OutputEditor*>(&statement.list)
-                          : &statement.format;
+  if (not control.formatted) statement.output = &statement.raw_output;
+  else if (list) statement.output = &statement.list;
+  else statement.output = &statement.format;
   statement.editor = statement.output;
   RecordWriter* out = &statement.internal;
   IoStatus status;
   if (control.file != nullptr) {
     statement.internal.open(control.file, control.record, control.records);
   } else {
-    IoUnit* unit = mFiles.connect(
-        control.unit == IoControl::STANDARD ? 6 : control.unit, status);
-    if (unit != nullptr and unit->begin_write(list, status)) {
-      statement.unit = unit;
-      out = &unit->writer();
-    }
+    statement.unit = statement_unit(control, false, status);
+    if (statement.unit != nullptr and control.formatted)
+      out = statement.unit->writer();
   }
   // no editing without a unit, but the error is the editor's
   static const FormatCode NOTHING;
-  if (list) statement.list.begin(*out);
+  if (not control.formatted)
+    statement.raw_output.begin(status.failed() ? nullptr
+                                               : statement.unit->raw());
+  else if (list) statement.list.begin(*out);
   else statement.format.begin(*out, status.failed() ? NOTHING
                                                     : *control.format);
   if (status.failed()) statement.editor->fail(s::move(status));
@@ -117,7 +141,8 @@ void VM::end_output(const s::uint32_t* ip) {
 void VM::begin_input(const s::uint32_t* ip, s::uint32_t handled) {
   const IoControl control = begin_statement(handled);
   IoStatement& statement = *mStatement;
-  statement.reads = &statement.input;
+  if (control.formatted) statement.reads = &statement.input;
+  else statement.reads = &statement.raw_input;
   statement.editor = statement.reads;
   RecordReader* in = &statement.source;
   IoStatus status;
@@ -130,17 +155,19 @@ void VM::begin_input(const s::uint32_t* ip, s::uint32_t handled) {
     statement.source.open(control.file, control.record, control.records,
                           control.array, content);
   } else {
-    IoUnit* unit = mFiles.connect(
-        control.unit == IoControl::STANDARD ? 5 : control.unit, status);
-    if (unit != nullptr and unit->begin_read(status)) {
-      statement.unit = unit;
-      in = &unit->reader();
-      zeros = unit->zeros;
+    statement.unit = statement_unit(control, true, status);
+    if (statement.unit != nullptr and control.formatted) {
+      in = statement.unit->reader();
+      zeros = statement.unit->zeros;
     }
   }
   static const FormatCode NOTHING;
-  statement.input.begin(*in, status.failed() ? NOTHING : *control.format,
-                        zeros);
+  if (not control.formatted)
+    statement.raw_input.begin(status.failed() ? nullptr
+                                              : statement.unit->raw());
+  else
+    statement.input.begin(*in, status.failed() ? NOTHING : *control.format,
+                          zeros);
   if (status.failed()) statement.editor->fail(s::move(status));
   check_statement(ip);
 }
@@ -165,8 +192,7 @@ void VM::io_failed(
   s::uint32_t taken = HANDLE_ALL;
   if (value > 0) taken |= HANDLE_ERRORS;
   if (error == IoError::END_OF_FILE) taken |= HANDLE_END;
-  if (error == IoError::UNSUPPORTED or (errors.handled & taken) == 0)
-    fail(ip, message);
+  if ((errors.handled & taken) == 0) fail(ip, message);
   if (errors.iostat != nullptr)
     store_int(errors.iostat, errors.iostat_size, value);
 }
@@ -194,6 +220,12 @@ void VM::file_statement(
   break; case Op::BACKSPACE:
     status = mFiles.backspace(control.unit);
 
+  break; case Op::INQUIRE:
+    mInquiry = mFiles.inquire(control.unit);
+
+  break; case Op::INQUIRE_FILE:
+    mInquiry = mFiles.inquire(specs[SP::FILE]);
+
   break; default:
     status = mFiles.endfile(control.unit);
   }
@@ -203,10 +235,38 @@ void VM::file_statement(
   if (status.failed()) io_failed(ip, errors, status.error, status.message);
 }
 
+void VM::answer(
+    const s::uint32_t* ip,
+    Ref ref,
+    AN kind,
+    s::uint32_t size)
+{
+  if (ref.extent < (size == 0 ? ref.length : size))
+    fail(ip, "a variable of INQUIRE has no storage");
+  auto* to = reinterpret_cast<unsigned char*>(
+      static_cast<s::uintptr_t>(ref.address));
+  if (size != 0) return store_int(to, size, mInquiry.number_of(kind));
+  // libgfortran leaves the variable alone
+  if (kind == AN::NAME and not mInquiry.named) return;
+  s::string_view text = mInquiry.text_of(kind).substr(0, ref.length);
+  s::memcpy(to, text.data(), text.size());
+  s::memset(to + text.size(), ' ', ref.length - text.size());
+}
+
+s::span<unsigned char> VM::array_bytes(const Array& array) const {
+  return {reinterpret_cast<unsigned char*>(
+              static_cast<s::uintptr_t>(array.address)),
+          static_cast<s::size_t>(array.count * array.size)};
+}
+
 void VM::output_array(const s::uint32_t* ip, s::uint32_t index) {
   const Array& array = mArrays[index];
   s::size_t size = array.size;
   if (size != 0 and array.count > array.extent / size) bad_element(ip, index);
+  if (mStatement->output == &mStatement->raw_output) {
+    s::span<unsigned char> bytes = array_bytes(array);
+    return mStatement->raw_output.bytes(bytes.data(), bytes.size());
+  }
   auto* p = reinterpret_cast<const unsigned char*>(
       static_cast<s::uintptr_t>(array.address));
   OutputEditor& out = *mStatement->output;
@@ -256,6 +316,10 @@ void VM::input_array(const s::uint32_t* ip, s::uint32_t index) {
       static_cast<s::uintptr_t>(array.address));
   TY type = mChunk.arrays[index].type.type;
   InputEditor& in = *mStatement->reads;
+  if (&in == &mStatement->raw_input) {
+    s::span<unsigned char> bytes = array_bytes(array);
+    return in.item(type, bytes.size(), bytes.data());
+  }
   for (s::uint64_t i = 0; i < array.count and not in.failed(); ++i, p += size)
     in.item(type, size, p);
 }

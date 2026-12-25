@@ -449,7 +449,7 @@ void Parser::check_open_close(
     error(at, "ACCESS='STREAM' (Fortran 2003) is not supported in OPEN");
   s::string access = choice(IOS::ACCESS, {"SEQUENTIAL", "DIRECT", "APPEND"});
   s::string form = choice(IOS::FORM, {"FORMATTED", "UNFORMATTED"});
-  choice(IOS::BLANK, {"NULL", "ZERO"});
+  s::string blank = choice(IOS::BLANK, {"NULL", "ZERO"});
   choice(IOS::ACTION, {"READ", "WRITE", "READWRITE"});
   s::string position = choice(IOS::POSITION, {"ASIS", "REWIND", "APPEND"});
   bool file = node.spec(IOS::FILE) != nullptr;
@@ -457,9 +457,9 @@ void Parser::check_open_close(
     error(at, "OPEN with STATUS='SCRATCH' cannot have FILE=");
   if ((status == "NEW" or status == "REPLACE") and not file)
     error(at, "OPEN with STATUS=" + quoted(status) + " needs FILE=");
-  if (form == "UNFORMATTED" and node.spec(IOS::BLANK) != nullptr)
+  if (form == "UNFORMATTED" and not blank.empty())
     error(at, "BLANK= is not allowed with FORM='UNFORMATTED'");
-  if (access == "DIRECT" and node.spec(IOS::POSITION) != nullptr)
+  if (access == "DIRECT" and not position.empty())
     error(at, "POSITION= is not allowed with ACCESS='DIRECT'");
   if (access == "APPEND" and not position.empty() and position != "APPEND")
     error(at, "ACCESS='APPEND' conflicts with POSITION=" + quoted(position));

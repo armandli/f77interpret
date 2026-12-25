@@ -8,6 +8,7 @@
 #include <istream>
 #include <memory>
 #include <ostream>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,11 +21,12 @@
 #include <format_output.h>
 #include <intrinsics.h>
 #include <io_error.h>
-#include <io_unit.h>
 #include <list_output.h>
+#include <raw_editor.h>
 #include <record_reader.h>
 #include <record_writer.h>
 #include <source_map.h>
+#include <unit_table.h>
 
 namespace f77i {
 
@@ -139,8 +141,11 @@ protected:
     char* file = nullptr;     // an internal file
     s::size_t record = 0;     // bytes of a record of it
     s::uint64_t records = 0;
+    s::int64_t rec = 0;       // REC=
     ErrorControl errors;
     bool array = false;       // the internal file is one
+    bool has_rec = false;
+    bool formatted = true;    // list-directed ones too
   };
 
   // A READ, WRITE or PRINT that is running. A function in its list may run
@@ -148,11 +153,13 @@ protected:
   struct IoStatement {
     ListOutput list;
     FormatOutput format;
+    RawOutput raw_output;
     FormatInput input;
+    RawInput raw_input;
     InternalWriter internal;
     InternalReader source;
-    OutputEditor* output;     // list or format
-    InputEditor* reads;       // input
+    OutputEditor* output;     // list, format or raw_output
+    InputEditor* reads;       // input or raw_input
     IoEditor* editor;         // that of output or reads which is in use
     IoUnit* unit;             // nullptr: an internal file, or an error
     ErrorControl errors;
@@ -270,8 +277,18 @@ protected:
     if (editor.failed())
       io_failed(ip, mStatement->errors, editor.error(), editor.message());
   }
-  // OPEN, CLOSE, REWIND, BACKSPACE and ENDFILE
+  // the unit of the READ or WRITE; status says why it takes none
+  IoUnit* statement_unit(
+      const IoControl& control,
+      bool input,
+      IoStatus& status);
+  // all bytes of an array, for unformatted I/O
+  s::span<unsigned char> array_bytes(const Array& array) const;
+  // OPEN, CLOSE, INQUIRE, REWIND, BACKSPACE and ENDFILE
   void file_statement(const s::uint32_t* ip, Op op, s::uint32_t handled);
+  // stores a result of the last INQUIRE in the variable of size bytes, or
+  // the text of size 0, that ref stands for
+  void answer(const s::uint32_t* ip, Ref ref, AN kind, s::uint32_t size);
   void output_array(const s::uint32_t* ip, s::uint32_t index);
   void input_item(
       const s::uint32_t* ip,
@@ -304,7 +321,8 @@ private:
   s::size_t mOpen = 0;             // of them running
   IoStatement* mStatement = nullptr;       // the innermost of these
   IoControl mControl;
-  UnitSpecs mSpecs;                // of the next OPEN or CLOSE
+  UnitSpecs mSpecs;                // of the next OPEN, CLOSE or INQUIRE
+  Inquiry mInquiry;                // the last one
   const Native* mNatives = natives().data();
   Unit* mUnit = nullptr;           // the active one that waits for no other
   Unit* mReturned = nullptr;

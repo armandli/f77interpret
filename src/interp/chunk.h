@@ -222,8 +222,9 @@ using Slot = s::uint64_t;
   F77I_OP(NEXT_R8, 3, 0, 0)                                                   \
   /* What the next I/O statement takes (ADR-051, ADR-052). The unit: its      \
      number, or an internal file, one text or the index of an array of        \
-     records. IOSTAT the variable a Ref stands for and its size. SPEC the     \
-     text of a specifier of OPEN or CLOSE (SP). The format: index into        \
+     records; REC= its number; UNFORMATTED that there is no format. IOSTAT    \
+     the variable a Ref stands for and its size. SPEC the text of a specifier \
+     of OPEN, CLOSE or INQUIRE (SP), RECL a number. The format: index into    \
      Chunk::formats; a text, a Ref or an array that holds it, which take the  \
      number of their statement among those with such formats; or an assigned  \
      label, the operand being the unit. */                                    \
@@ -232,13 +233,17 @@ using Slot = s::uint64_t;
   F77I_OP(INTERNAL_ARRAY, 1, 0, 0)                                            \
   F77I_OP(IOSTAT, 1, 2, 0)                                                    \
   F77I_OP(SPEC, 1, 2, 0)                                                      \
+  F77I_OP(REC, 0, 1, 0)                                                       \
+  F77I_OP(RECL, 0, 1, 0)                                                      \
+  F77I_OP(UNFORMATTED, 0, 0, 0)                                               \
   F77I_OP(FORMAT, 1, 0, 0)                                                    \
   F77I_OP(FORMAT_TEXT, 1, 2, 0)                                               \
   F77I_OP(FORMAT_REF, 1, 2, 0)                                                \
   F77I_OP(FORMAT_ARRAY, 2, 0, 0)                                              \
   F77I_OP(FORMAT_LABEL, 1, 1, 0)                                              \
   /* output: the errors the statement handles (HANDLE_*); I and L take the    \
-     size of the kind, ARRAY an index into Chunk::arrays */                   \
+     size of the kind, ARRAY an index into Chunk::arrays, REF the bytes a Ref \
+     stands for (unformatted) */                                              \
   F77I_OP(OUT_BEGIN, 1, 0, 0)                                                 \
   F77I_OP(OUT_I, 1, 1, 0)                                                     \
   F77I_OP(OUT_L, 1, 1, 0)                                                     \
@@ -248,6 +253,7 @@ using Slot = s::uint64_t;
   F77I_OP(OUT_C16, 0, 2, 0)                                                   \
   F77I_OP(OUT_S, 0, 2, 0)                                                     \
   F77I_OP(OUT_ARRAY, 1, 0, 0)                                                 \
+  F77I_OP(OUT_REF, 1, 2, 0)                                                   \
   F77I_OP(OUT_END, 0, 0, 0)                                                   \
   /* input: IN_ITEM the type and size of what the Ref it pops stands for,     \
      size 0 for CHARACTER, whose length the Ref has */                        \
@@ -263,6 +269,12 @@ using Slot = s::uint64_t;
   F77I_OP(REWIND, 1, 0, 0)                                                    \
   F77I_OP(BACKSPACE, 1, 0, 0)                                                 \
   F77I_OP(ENDFILE, 1, 0, 0)                                                   \
+  /* INQUIRE by UNIT, or by the FILE of SPEC; ANSWER stores one of its        \
+     results: the specifier (AN) and the size of what the Ref it pops stands  \
+     for, 0 for CHARACTER */                                                  \
+  F77I_OP(INQUIRE, 1, 0, 0)                                                   \
+  F77I_OP(INQUIRE_FILE, 1, 0, 0)                                              \
+  F77I_OP(ANSWER, 2, 2, 0)                                                    \
   /* go to the ERR= label if the last statement had an error, to the END=     \
      label if it found the end of the file */                                 \
   F77I_OP(JUMP_ERROR, 1, 0, 0)                                                \

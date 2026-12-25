@@ -5,9 +5,10 @@
 #include <utility>
 #include <vector>
 
-#include <io_unit.h>
+#include <parser_util.h>
+#include <unit_table.h>
 
-// I/O statements (ADR-051, ADR-052). The unit, the variable of IOSTAT=, the
+// I/O statements (ADR-051 to ADR-053). The unit, the variable of IOSTAT=, the
 // texts of OPEN and CLOSE and a format known at run time are evaluated first
 // and wait on the value stack; the opcodes that take them from there and the
 // one of the statement follow each other, so a function that does I/O of its
@@ -17,14 +18,6 @@ namespace f77i {
 
 namespace {
 
-s::string_view spec_name(IOS kind) {
-  switch (kind) {
-  case IOS::REC:  return "the REC= specifier";
-  case IOS::RECL: return "the RECL= specifier";
-  default:        return "this I/O specifier";
-  }
-}
-
 // the specifiers of OPEN and CLOSE with a text for a value
 constexpr s::pair<IOS, SP> TEXT_SPECS[] = {
   {IOS::FILE, SP::FILE},         {IOS::STATUS, SP::STATUS},
@@ -33,24 +26,38 @@ constexpr s::pair<IOS, SP> TEXT_SPECS[] = {
   {IOS::POSITION, SP::POSITION},
 };
 
+// the specifiers of INQUIRE that it gives a value
+constexpr s::pair<IOS, AN> ANSWERS[] = {
+  {IOS::EXIST, AN::EXIST},           {IOS::OPENED, AN::OPENED},
+  {IOS::NAMED, AN::NAMED},           {IOS::NUMBER, AN::NUMBER},
+  {IOS::RECL, AN::RECL},             {IOS::NEXTREC, AN::NEXTREC},
+  {IOS::NAME, AN::NAME},             {IOS::ACCESS, AN::ACCESS},
+  {IOS::SEQUENTIAL, AN::SEQUENTIAL}, {IOS::DIRECT, AN::DIRECT},
+  {IOS::FORM, AN::FORM},             {IOS::FORMATTED, AN::FORMATTED},
+  {IOS::UNFORMATTED, AN::UNFORMATTED}, {IOS::BLANK, AN::BLANK},
+  {IOS::ACTION, AN::ACTION},         {IOS::POSITION, AN::POSITION},
+};
+
 } // namespace
 
-// READ, PRINT and WRITE under a format, PRINT and WRITE list-directed
+// READ, PRINT and WRITE under a format or without one, PRINT and WRITE
+// list-directed
 void Compiler::io_statement(const IoStmt& node) {
   bool input = dynamic_cast<const Read*>(&node) != nullptr;
   const IoSpec* format = node.spec(IOS::FMT);
-  if (format == nullptr)
-    unsupported(input ? "unformatted input" : "unformatted output");
-  if (input and dynamic_cast<const Star*>(format->value) != nullptr)
+  if (input and format != nullptr and
+      dynamic_cast<const Star*>(format->value) != nullptr)
     unsupported("list-directed input");
-  for (const IoSpec& spec : node.specs)
-    if (spec.kind == IOS::REC) unsupported(spec_name(spec.kind));
+  const IoSpec* rec = node.spec(IOS::REC);
   const IoSpec* unit = node.spec(IOS::UNIT);
   const ASTNode* target = unit != nullptr ? unit->value : nullptr;
   bool unit_waits = io_unit(target, input ? 5 : 6);
+  if (rec != nullptr) compile_as(rec->value, FunType(TY::INTEGER, 8));
   bool iostat_waits = push_iostat(node);
-  io_format(node, *format);
+  if (format != nullptr) io_format(node, *format);
+  else emit(Op::UNFORMATTED);
   if (iostat_waits) emit_iostat(node);
+  if (rec != nullptr) emit(Op::REC);
   if (unit_waits)
     emit(type_of(target).type == TY::CHARACTER ? Op::INTERNAL : Op::UNIT);
   else if (target != nullptr and is_array(target))
@@ -64,15 +71,15 @@ void Compiler::io_statement(const IoStmt& node) {
 // OPEN, CLOSE, REWIND, BACKSPACE and ENDFILE
 void Compiler::file_statement(const IoStmt& node, Op op) {
   const ASTNode* unit = node.spec(IOS::UNIT)->value;
-  if (node.spec(IOS::RECL) != nullptr) unsupported(spec_name(IOS::RECL));
   require(unit, {TY::INTEGER}, "UNIT");
   compile_as(unit, FunType(TY::INTEGER, 8));
+  const IoSpec* recl = node.spec(IOS::RECL);
+  if (recl != nullptr) compile_as(recl->value, FunType(TY::INTEGER, 8));
   bool iostat_waits = push_iostat(node);
   s::vector<SP> texts;
   for (auto [kind, spec] : TEXT_SPECS)
     if (const IoSpec* text = node.spec(kind)) {
-      Operand value = compile_expr(text->value);
-      if (value.kind == OK::CONSTANT) check_spec(kind, value.value);
+      compile_expr(text->value);
       texts.push_back(spec);
     }
   while (not texts.empty()) {
@@ -80,21 +87,46 @@ void Compiler::file_statement(const IoStmt& node, Op op) {
     texts.pop_back();
   }
   if (iostat_waits) emit_iostat(node);
+  if (recl != nullptr) emit(Op::RECL);
   emit(Op::UNIT);
   emit(op, {handled_errors(node)});
   free_temps();
   error_jumps(node);
 }
 
-// What is not supported yet is found before the program runs, if it is there
-// in a constant.
-void Compiler::check_spec(IOS kind, const Constant& value) const {
-  s::string text = constant_text(value);
-  text.resize(text.find_last_not_of(' ') + 1);
-  if (kind == IOS::ACCESS and same_name(text, "DIRECT"))
-    unsupported("direct access");
-  if (kind == IOS::FORM and same_name(text, "UNFORMATTED"))
-    unsupported("unformatted I/O");
+// The variables for the results wait first, so that ANSWER finds them.
+void Compiler::inquire(const IoStmt& node) {
+  struct Target {
+    AN kind;
+    s::uint32_t size;
+  };
+  s::vector<Target> targets;
+  for (auto [kind, answer] : ANSWERS)
+    if (const IoSpec* spec = node.spec(kind)) {
+      FunType type = type_of(spec->value);
+      check_type(type);
+      compile_ref(spec->value);
+      targets.push_back(Target{answer, type.type == TY::CHARACTER
+          ? 0 : static_cast<s::uint32_t>(type.size)});
+    }
+  bool iostat_waits = push_iostat(node);
+  const IoSpec* unit = node.spec(IOS::UNIT);
+  if (unit != nullptr) {
+    require(unit->value, {TY::INTEGER}, "UNIT");
+    compile_as(unit->value, FunType(TY::INTEGER, 8));
+    emit(Op::UNIT);
+  } else {
+    compile_expr(node.spec(IOS::FILE)->value);
+    emit(Op::SPEC, {static_cast<s::uint32_t>(SP::FILE)});
+  }
+  if (iostat_waits) emit_iostat(node);
+  emit(unit != nullptr ? Op::INQUIRE : Op::INQUIRE_FILE,
+       {handled_errors(node)});
+  for (; not targets.empty(); targets.pop_back())
+    emit(Op::ANSWER, {static_cast<s::uint32_t>(targets.back().kind),
+                      targets.back().size});
+  free_temps();
+  error_jumps(node);
 }
 
 s::uint32_t Compiler::handled_errors(const IoStmt& node) {
@@ -229,6 +261,14 @@ void Compiler::io_item(const IoStmt& node, const ASTNode* item) {
     return;
   }
   if (dynamic_cast<const Read*>(&node) != nullptr) return input_item(item);
+  // files of others have LOGICAL values with other bits, which stay
+  if (node.spec(IOS::FMT) == nullptr and is_variable_node(item) and
+      not is_array(item) and type_of(item).type == TY::LOGICAL) {
+    auto size = static_cast<s::uint32_t>(type_of(item).size);
+    compile_ref(item);
+    emit(Op::OUT_REF, {size});
+    return free_temps();
+  }
   output_item(item);
 }
 

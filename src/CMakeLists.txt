@@ -14,16 +14,21 @@ add_library(f77interpret_lib STATIC
     interp/compiler_io.cpp
     interp/const_fold.cpp
     interp/const_math.cpp
+    interp/direct_unit.cpp
     interp/disassembler.cpp
+    interp/file_buffer.cpp
     interp/format_code.cpp
     interp/format_input.cpp
     interp/format_output.cpp
     interp/intrinsics.cpp
     interp/io_unit.cpp
     interp/list_output.cpp
+    interp/marked_unit.cpp
     interp/real_text.cpp
     interp/record_reader.cpp
     interp/record_writer.cpp
+    interp/text_unit.cpp
+    interp/unit_table.cpp
     interp/vm.cpp
     interp/vm_call.cpp
     interp/vm_io.cpp

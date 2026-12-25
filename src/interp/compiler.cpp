@@ -87,8 +87,6 @@ s::string literal_text(s::string_view text) {
 // The statement's keyword, for messages; empty for a node that is not an
 // executable statement.
 s::string_view statement_name(const ASTNode* node) {
-  if (dynamic_cast<const Inquire*>(node) != nullptr)
-    return "the INQUIRE statement";
   if (dynamic_cast<const Equivalence*>(node) != nullptr)
     return "the EQUIVALENCE statement";
   if (dynamic_cast<const Entry*>(node) != nullptr)
@@ -1348,6 +1346,7 @@ void Compiler::statement(const ASTNode* node) {
     return file_statement(*n, Op::OPEN);
   if (auto* n = dynamic_cast<const Close*>(node))
     return file_statement(*n, Op::CLOSE);
+  if (auto* n = dynamic_cast<const Inquire*>(node)) return inquire(*n);
   if (auto* n = dynamic_cast<const Rewind*>(node))
     return file_statement(*n, Op::REWIND);
   if (auto* n = dynamic_cast<const Backspace*>(node))

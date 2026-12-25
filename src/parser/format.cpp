@@ -339,6 +339,9 @@ void FormatParser::parse_width_digits(FormatItem& item) {
   if (item.kind != FD::I and item.kind != FD::B and item.kind != FD::O and
       item.kind != FD::Z and item.kind != FD::F)
     parse_exponent(item);
+  if (item.kind == FD::G and item.width == 0 and item.digits == 0 and
+      mSource != FormatSource::RUN_TIME)
+    fail("G0 needs a positive number of digits in the format");
 }
 
 // Ee after Ew.d, Dw.d, Gw.d, ENw.d, ESw.d; 'E' followed by N or S starts
@@ -353,7 +356,8 @@ void FormatParser::parse_exponent(FormatItem& item) {
     return;
   }
   item.exponent = required_number("exponent width required after E");
-  if (item.kind == FD::G and item.width == 0)
+  if (item.kind == FD::G and item.width == 0 and
+      mSource != FormatSource::RUN_TIME)
     fail("G0 takes no exponent width in the format");
 }
 

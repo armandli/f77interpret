@@ -22,10 +22,15 @@ bool UnitReader::load() {
   const char* data = mData.get();
   s::size_t end = mLineEnd;
   if (end > mStart and data[end - 1] == '\r') --end;
+  mFixed = end - mStart >= mRecl ? mRecl : 0;
+  if (mFixed != 0) end = mStart + mRecl;
   auto* cut = end == mStart ? nullptr : static_cast<const char*>(
       s::memchr(data + mStart, '\r', end - mStart));
   mCut = cut != nullptr;
-  if (mCut) end = static_cast<s::size_t>(cut - data);
+  if (mCut) {
+    end = static_cast<s::size_t>(cut - data);
+    mFixed = 0;
+  }
   mText = data + mStart;
   mLength = end - mStart;
   mReady = true;

@@ -42,7 +42,7 @@ struct FormatItem {
 
 // Where the text of a format is. A FORMAT statement has nothing after the
 // last ')', other formats may. At run time libgfortran also takes a ','
-// before a ')', and a '$' without a ',' before it.
+// before a ')', a '$' without a ',' before it, and G0.0 and G0.dEe.
 enum class FormatSource : s::uint8_t { STATEMENT, CONSTANT, RUN_TIME };
 
 // Parses the specification at the start of text (leading blanks allowed)

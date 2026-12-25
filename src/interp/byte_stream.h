@@ -23,7 +23,8 @@ struct ByteStream {
   // The bytes read, those that are there without waiting for all of size; 0
   // at the end, negative after an error.
   virtual s::int64_t read(char* to, s::size_t size);
-  virtual bool write(const char* from, s::size_t size);
+  // The bytes written, fewer than size after an error.
+  virtual s::size_t write(const char* from, s::size_t size);
   // The offset, from the start; negative if the stream has none (a pipe).
   virtual s::int64_t offset() = 0;
   virtual bool seek(s::int64_t offset) = 0;
@@ -33,6 +34,8 @@ struct ByteStream {
   virtual bool truncate(s::int64_t offset);
   // Whether it is a file on disk, which has a size.
   virtual bool is_file() const { return false; }
+  // that size, negative after an error; 0 for others
+  virtual s::int64_t size() const { return 0; }
   virtual bool close() { return true; }
 };
 
@@ -43,12 +46,13 @@ struct FileStream final : ByteStream {
   ~FileStream() override { close(); }
 
   s::int64_t read(char* to, s::size_t size) override;
-  bool write(const char* from, s::size_t size) override;
+  s::size_t write(const char* from, s::size_t size) override;
   s::int64_t offset() override;
   bool seek(s::int64_t offset) override;
   bool seek_end() override;
   bool truncate(s::int64_t offset) override;
   bool is_file() const override { return mFile; }
+  s::int64_t size() const override;
   bool close() override;
 
 private:
@@ -76,11 +80,11 @@ private:
 struct OutputStream final : ByteStream {
   explicit OutputStream(s::ostream& out) : mOut(out) {}
 
-  bool write(const char* from, s::size_t size) override {
+  s::size_t write(const char* from, s::size_t size) override {
     mOut.write(from, static_cast<s::streamsize>(size)).flush();
-    if (mOut.good()) return true;
+    if (mOut.good()) return size;
     errno = EIO;
-    return false;
+    return 0;
   }
   s::int64_t offset() override { return -1; }
   bool seek(s::int64_t) override {

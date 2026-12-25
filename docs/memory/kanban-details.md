@@ -31,9 +31,9 @@ Slice A, done (ADR-051): formatted output by WRITE and PRINT to unit 6, `*` and 
 
 Slice B, done (ADR-052): a unit table with 0, 5 and 6 connected and fort.N without an OPEN, units from constants and expressions; OPEN (UNIT, FILE, STATUS, ACCESS SEQUENTIAL and APPEND, FORM='FORMATTED', BLANK, ACTION, POSITION, IOSTAT, ERR) also of connected units, CLOSE, REWIND, BACKSPACE, ENDFILE; formatted READ from files, standard input and internal files with all descriptors of F77 and those of gfortran the parser takes, END=, ERR= and IOSTAT=; list-directed WRITE to files; FLUSH of units; PAUSE and unit 5 share standard input
 
-Slice C, open: direct access (REC=, RECL=), unformatted I/O, INQUIRE of units and files (`IoUnit` has the name, status and actions it reports; `UnitTable::open_file` refuses ACCESS='DIRECT' and FORM='UNFORMATTED' until then; after ACCESS='APPEND', ACCESS= returns SEQUENTIAL and POSITION= APPEND, as gfortran)
+Slice C, done (ADR-053): direct access (ACCESS='DIRECT', RECL=, REC=) formatted and unformatted, unformatted sequential files with the record markers of gfortran, RECL= on sequential units, INQUIRE by unit and file with all specifiers the parser takes; `IoUnit` is a base of `TextUnit`, `MarkedUnit` and `DirectUnit`; ENDFILE on a unit never opened connects it unformatted, as gfortran; a constant format with `G0.0` is an error
 
-Small gaps: gfortran rejects a constant format with `G0.0` ("Positive width required"), the parser takes it; a run-time format may not have `DC DP RN` and the other descriptors of Fortran 2003, nor `*(...)`, as in ADR-032
+Left out by decision (ADR-032): a run-time format may not have `DC DP RN` and the other descriptors of Fortran 2003, nor `*(...)`
 
 ## interp-storage-association
 

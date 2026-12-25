@@ -1525,9 +1525,10 @@ classDiagram
         #char* mEnd
     }
     class UnitWriter {
-        +UnitWriter(out ByteStream, each_record bool)
+        +UnitWriter(out ByteStream, each_record bool, recl size_t)
         +open(stream bool) void
         +is_kept() bool
+        +can_drop() bool
         +abandon() void
         +flush() void
         +take_status() IoStatus
@@ -1537,6 +1538,7 @@ classDiagram
         +ready() bool
         +status() const IoStatus&
         +position() size_t
+        +is_over() bool
         +move_to(position size_t) void
         +peek(size size_t) string_view
         +take(size size_t) void
@@ -1548,13 +1550,15 @@ classDiagram
         #const char* mText
         #size_t mLength
         #size_t mPos
+        #size_t mFixed
     }
     class UnitReader {
-        +UnitReader(in ByteStream)
+        +UnitReader(in ByteStream, recl size_t)
         +start(offset int64_t) void
         +begin() void
         +leave() void
         +split() void
+        +split_long() void
         +offset() int64_t
         +backspace() bool
         +get() int
@@ -1567,11 +1571,12 @@ classDiagram
     class ByteStream {
         <<interface>>
         +read(to char*, size size_t) int64_t
-        +write(from char*, size size_t) bool
+        +write(from char*, size size_t) size_t
         +offset()* int64_t
         +seek(offset int64_t)* bool
         +seek_end() bool
         +truncate(offset int64_t) bool
+        +size() int64_t
         +is_file() bool
         +close() bool
     }
@@ -1592,38 +1597,104 @@ classDiagram
         +set(kind SP, text string_view) void
         +has(kind SP) bool
         +string_view[7] values
+        +optional~int64_t~ recl
         +uint32_t given
     }
+    class AN {
+        <<enumeration>>
+        EXIST OPENED NAMED NUMBER RECL NEXTREC NAME ACCESS SEQUENTIAL
+        DIRECT FORM FORMATTED UNFORMATTED BLANK ACTION POSITION
+    }
+    class Inquiry {
+        +number_of(kind AN) int64_t
+        +text_of(kind AN) string_view
+    }
+    class FileBuffer {
+        +FileBuffer(stream ByteStream)
+        +read(offset int64_t, to char*, size size_t) int64_t
+        +write(offset int64_t, from char*, size size_t) void
+        +patch(offset int64_t, from char*, size size_t) void
+        +fill(offset int64_t, c char, count int64_t) void
+        +flush() void
+        +restart(offset int64_t) void
+        +truncate(offset int64_t) void
+        +take_back(offset int64_t) void
+        +size() int64_t
+        +is_seekable() bool
+        +failed() bool
+        +unwritten() int64_t
+        +lost() int64_t
+        +take_status() IoStatus
+    }
+    class RawRecord {
+        <<abstract>>
+        +read(to char*, size size_t)* bool
+        +write(from char*, size size_t)* bool
+        +finish_read()* bool
+        +status() const IoStatus&
+    }
+    class Transfer {
+        +int64_t rec
+        +bool has_rec
+        +bool formatted
+        +bool list
+        +const string* format_error
+    }
     class IoUnit {
-        +IoUnit(stream ByteStream, readable bool, writable bool, each_record bool)
-        +begin_read(status IoStatus) bool
-        +begin_write(stream bool, status IoStatus) bool
+        <<abstract>>
+        +IoUnit(stream ByteStream, readable bool, writable bool, recl int64_t, formatted bool, direct bool)
+        +is_formatted() bool
+        +is_direct() bool
+        +begin_read(transfer Transfer, status IoStatus) bool
+        +begin_write(transfer Transfer, status IoStatus) bool
         +end_read(error IoError) void
         +end_write(failed bool) bool
-        +take_status() IoStatus
+        +take_status()* IoStatus
+        +reader() RecordReader*
+        +writer() RecordWriter*
+        +raw() RawRecord*
         +rewind() IoStatus
         +backspace() IoStatus
         +endfile() IoStatus
-        +seek_end(past bool) IoStatus
-        +flush() void
-        +finish() IoStatus
+        +open_at_end() IoStatus
+        +flush()* void
+        +finish()* IoStatus
         +close() IoStatus
-        +get() int
-        +reader() RecordReader&
-        +writer() RecordWriter&
         +is_busy() bool
+        +recl() int64_t
+        +next_record() int64_t
+        +position() Position
         +string name
         +Status status
         +bool zeros
+        #start_read(transfer Transfer, status IoStatus)* bool
+        #start_write(transfer Transfer, status IoStatus)* bool
+        #stop_read(error IoError)* void
+        #stop_write(failed bool)* bool
+        #move_to_start() move_back() end_file() move_to_end()* IoStatus
+        #offset() size()* int64_t
+    }
+    class TextUnit {
+        +TextUnit(stream ByteStream, readable bool, writable bool, each_record bool, recl int64_t)
+        +get() int
+    }
+    class MarkedUnit {
+        +MarkedUnit(stream ByteStream, readable bool, writable bool, recl int64_t, part int64_t)
+        +set_past_end() void
+    }
+    class DirectUnit {
+        +DirectUnit(stream ByteStream, readable bool, writable bool, recl int64_t, formatted bool)
     }
     class UnitTable {
         +UnitTable(in istream, out ostream, err ostream, flush_records bool)
-        +connect(number int64_t, status IoStatus) IoUnit*
+        +connect(number int64_t, formatted bool, status IoStatus) IoUnit*
         +open(number int64_t, specs UnitSpecs) IoStatus
         +close(number int64_t, specs UnitSpecs) IoStatus
         +rewind(number int64_t) IoStatus
         +backspace(number int64_t) IoStatus
         +endfile(number int64_t) IoStatus
+        +inquire(number int64_t) Inquiry
+        +inquire(name string_view) Inquiry
         +flush(number int64_t) void
         +finish() const IoStatus&
         +input_character() int
@@ -1633,8 +1704,9 @@ classDiagram
     }
     class IoError {
         <<enumeration>>
-        NONE END_OF_FILE END_OF_RECORD OPTION_CONFLICT BAD_OPTION BAD_UNIT
-        FORMAT BAD_ACTION AFTER_END READ_VALUE READ_OVERFLOW RECURSIVE UNSUPPORTED
+        NONE END_OF_FILE END_OF_RECORD OPTION_CONFLICT BAD_OPTION MISSING_OPTION
+        BAD_UNIT FORMAT BAD_ACTION AFTER_END BAD_MARKER READ_VALUE READ_OVERFLOW
+        RECORD_FULL SHORT_RECORD CORRUPT_FILE RECURSIVE
     }
     class IoStatus {
         +string message
@@ -1670,6 +1742,13 @@ classDiagram
         #take(width size_t, number bool, field Field) bool
         #get_real get_integer get_logical get_text
         #real_number(text string_view, digits int32_t) bool
+    }
+    class RawInput {
+        +begin(record RawRecord*) void
+    }
+    class RawOutput {
+        +begin(record RawRecord*) void
+        +bytes(from void*, size size_t) void
     }
     class OutputEditor {
         <<abstract>>
@@ -1720,13 +1799,18 @@ classDiagram
         +char* file
         +size_t record
         +uint64_t records
+        +int64_t rec
         +ErrorControl errors
         +bool array
+        +bool has_rec
+        +bool formatted
     }
     class IoStatement {
         +ListOutput list
         +FormatOutput format
+        +RawOutput raw_output
         +FormatInput input
+        +RawInput raw_input
         +InternalWriter internal
         +InternalReader source
         +OutputEditor* output
@@ -1761,6 +1845,8 @@ classDiagram
         #end_input(ip uint32_t*) void
         #io_failed(ip uint32_t*, errors ErrorControl, error IoError, message string) void
         #file_statement(ip uint32_t*, op Op, handled uint32_t) void
+        #statement_unit(control IoControl, input bool, status IoStatus) IoUnit*
+        #answer(ip uint32_t*, ref Ref, kind AN, size uint32_t) void
         #output_array(ip uint32_t*, index uint32_t) void
         #input_item(ip uint32_t*, ref Ref, type TY, size uint32_t) void
         #input_array(ip uint32_t*, index uint32_t) void
@@ -1773,6 +1859,7 @@ classDiagram
         -IoStatement* mStatement
         -IoControl mControl
         -UnitSpecs mSpecs
+        -Inquiry mInquiry
         -IoError mLastError
         -bytes mStorage
         -vector~Slot~ mStack
@@ -1865,14 +1952,29 @@ classDiagram
     Array --> ArrayDim : dims
     VM --> IoStatement : running ones
     VM --> IoControl : of the next statement
-    VM --> UnitSpecs : of the next OPEN or CLOSE
+    VM --> UnitSpecs : of the next OPEN, CLOSE or INQUIRE
     VM --> UnitTable : files and standard streams
     UnitTable --> IoUnit : by number
     UnitTable ..> UnitSpecs : reads
     UnitSpecs --> SP : which text
     IoUnit --> ByteStream : owns
-    IoUnit --> UnitReader
-    IoUnit --> UnitWriter
+    UnitTable ..> Inquiry : answers with
+    Inquiry ..> AN : which result
+    VM --> Inquiry : the last one
+    IoUnit <|-- TextUnit
+    IoUnit <|-- MarkedUnit
+    IoUnit <|-- DirectUnit
+    IoUnit ..> Transfer : what a statement wants
+    IoUnit --> RawRecord : unformatted
+    TextUnit --> UnitReader
+    TextUnit --> UnitWriter
+    RawRecord <|-- MarkedUnit
+    MarkedUnit --> FileBuffer
+    DirectUnit --> FileBuffer
+    DirectUnit --> RecordReader : its own
+    DirectUnit --> RecordWriter : its own
+    DirectUnit --> RawRecord : its own
+    FileBuffer --> ByteStream : a window of it
     IoUnit ..> IoStatus : what became of it
     ByteStream <|-- FileStream
     ByteStream <|-- InputStream
@@ -1893,6 +1995,10 @@ classDiagram
     IoEditor <|-- InputEditor
     IoEditor --> IoStatus : first error
     OutputEditor <|-- ListOutput
+    OutputEditor <|-- RawOutput
+    InputEditor <|-- RawInput
+    RawOutput --> RawRecord : writes to
+    RawInput --> RawRecord : reads from
     OutputEditor <|-- FormatEditor : for output
     InputEditor <|-- FormatEditor : for input
     FormatEditor <|-- FormatOutput

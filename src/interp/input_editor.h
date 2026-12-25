@@ -20,7 +20,7 @@ struct InputEditor : IoEditor {
   // error it keeps its value.
   virtual void item(TY type, s::size_t size, unsigned char* to) = 0;
   // Ends the statement: it reads a record even without items.
-  void finish() {
+  virtual void finish() {
     if (failed() or mIn->is_kept()) return;
     if (mIn->ready()) mIn->next_record();
     else fail(mIn->status());

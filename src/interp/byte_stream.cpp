@@ -1,5 +1,6 @@
 #include <byte_stream.h>
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cstring>
@@ -22,9 +23,9 @@ s::int64_t ByteStream::read(char*, s::size_t) {
   return -1;
 }
 
-bool ByteStream::write(const char*, s::size_t) {
+s::size_t ByteStream::write(const char*, s::size_t) {
   errno = EBADF;
-  return false;
+  return 0;
 }
 
 bool ByteStream::seek_end() {
@@ -44,17 +45,17 @@ s::int64_t FileStream::read(char* to, s::size_t size) {
   }
 }
 
-bool FileStream::write(const char* from, s::size_t size) {
-  while (size != 0) {
+s::size_t FileStream::write(const char* from, s::size_t size) {
+  s::size_t written = 0;
+  while (written != size) {
     // macOS takes no more than INT_MAX bytes at once
-    ssize_t count = ::write(mDescriptor, from,
-                            s::min(size, s::size_t{1} << 30));
+    ssize_t count = ::write(mDescriptor, from + written,
+                            s::min(size - written, s::size_t{1} << 30));
     if (count < 0 and errno == EINTR) continue;
-    if (count < 0) return false;
-    from += count;
-    size -= static_cast<s::size_t>(count);
+    if (count < 0) break;
+    written += static_cast<s::size_t>(count);
   }
-  return true;
+  return written;
 }
 
 s::int64_t FileStream::offset() { return ::lseek(mDescriptor, 0, SEEK_CUR); }
@@ -69,6 +70,11 @@ bool FileStream::seek_end() {
 
 bool FileStream::truncate(s::int64_t offset) {
   return ::ftruncate(mDescriptor, offset) == 0;
+}
+
+s::int64_t FileStream::size() const {
+  struct stat file;
+  return ::fstat(mDescriptor, &file) == 0 ? file.st_size : -1;
 }
 
 bool FileStream::close() {

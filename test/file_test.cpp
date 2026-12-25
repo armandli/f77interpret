@@ -1,6 +1,8 @@
+#include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <sys/resource.h>
+#include <unistd.h>
 
 #include <csignal>
 #include <cstdlib>
@@ -81,20 +83,14 @@ TEST_F(Files, Endfile) {
   EXPECT_EQ(r.out, "        5001        5008\n          -1\n");
 }
 
-// A unit that ENDFILE connects leaves the records of its file, and one that
-// only reads stays where it is. gfortran takes such a new unit as unformatted
-// and gives 5001 for the READ.
-TEST_F(Files, EndfileKeepsAFile) {
-  Result r = run({"CHARACTER*3 C", "WRITE (11, '(A)') 'one', 'two'",
-                  "CLOSE (11)", "ENDFILE 11", "CLOSE (11)",
-                  "READ (11, '(A)') C",
-                  "PRINT *, C", "CLOSE (11)", "ENDFILE 11", "REWIND 11",
-                  "READ (11, '(A)') C", "PRINT *, C", "CLOSE (11)",
-                  "OPEN (10, FILE='fort.11', ACTION='READ')",
+// ENDFILE on a unit that only reads fails, and the unit stays where it is.
+TEST_F(Files, EndfileOfAReadOnlyUnit) {
+  create("a", "one\ntwo\n");
+  Result r = run({"CHARACTER*3 C", "OPEN (10, FILE='a', ACTION='READ')",
                   "ENDFILE (10, IOSTAT=I)", "READ (10, '(A)', IOSTAT=J) C",
                   "PRINT *, I, J, C", "END"});
   EXPECT_EQ(r.error, "");
-  EXPECT_EQ(r.out, " one\n one\n          22           0 one\n");
+  EXPECT_EQ(r.out, "          22           0 one\n");
 }
 
 // Only a BACKSPACE that has to look for a record needs to read.
@@ -209,7 +205,8 @@ TEST_F(Files, WrongValueInAnOpenOfAConnectedUnit) {
 
 // A write that fails in a statement with a handled error of its own is
 // reported by the next use of the unit: 27 is EFBIG. The runtime of gfortran
-// ends the program instead.
+// ends the program instead. The part of a line that was written is gone, so
+// the short last record of the last program fits.
 TEST_F(Files, WriteErrorAfterAnErrorOfTheFormat) {
   rlimit old;
   ASSERT_EQ(getrlimit(RLIMIT_FSIZE, &old), 0);
@@ -234,11 +231,105 @@ TEST_F(Files, WriteErrorAfterAnErrorOfTheFormat) {
   std::signal(SIGXFSZ, handler);
   for (const Result& r : results)
     EXPECT_EQ(r.out, "        5006          27\n");
-  // the record of the last WRITE is lost at the end of the program
-  EXPECT_NE(results.back().error, "");
-  results.pop_back();
   for (const Result& r : results)
     EXPECT_EQ(r.error, "");
+}
+
+// Whole lines that the system took before an error stay.
+TEST_F(Files, WriteErrorKeepsWholeLines) {
+  rlimit old;
+  ASSERT_EQ(getrlimit(RLIMIT_FSIZE, &old), 0);
+  auto handler = std::signal(SIGXFSZ, SIG_IGN);
+  rlimit limit = old;
+  limit.rlim_cur = 1024;
+  ASSERT_EQ(setrlimit(RLIMIT_FSIZE, &limit), 0);
+  Result r = run({"CHARACTER*299 B", "B = 'x'", "OPEN (10, FILE='a')",
+                  "DO 10 K = 1, 5", "   10 WRITE (10, '(A)') B",
+                  "CLOSE (10, IOSTAT=I)", "PRINT *, I", "END"});
+  setrlimit(RLIMIT_FSIZE, &old);
+  std::signal(SIGXFSZ, handler);
+  EXPECT_EQ(r.error, "");
+  EXPECT_EQ(r.out, "          27\n");
+  EXPECT_EQ(content("a").size(), 900);
+}
+
+// A record is lost as a whole, wherever the limit of the file cuts it: here
+// its last character fills the buffer, or parts of it are written before its
+// end. The next record is a line of its own.
+TEST_F(Files, WriteErrorDropsTheWholeRecord) {
+  rlimit old;
+  ASSERT_EQ(getrlimit(RLIMIT_FSIZE, &old), 0);
+  auto handler = std::signal(SIGXFSZ, SIG_IGN);
+  rlimit limit = old;
+  limit.rlim_cur = 61440;
+  ASSERT_EQ(setrlimit(RLIMIT_FSIZE, &limit), 0);
+  s::vector<Result> results;
+  for (const char* second : {"WRITE (10, '(A)', IOSTAT=I) B(1:65532)",
+                             "WRITE (10, *, IOSTAT=I) (B, K = 1, 3)"}) {
+    results.push_back(run({"CHARACTER*66000 B", "B = 'x'",
+                           "OPEN (10, FILE='a', STATUS='REPLACE')",
+                           "WRITE (10, '(A)') 'one'", second,
+                           "BACKSPACE 10", "WRITE (10, '(A)') 'two'",
+                           "CLOSE (10)", "PRINT *, I", "END"}));
+    results.back().out += content("a");
+  }
+  setrlimit(RLIMIT_FSIZE, &old);
+  std::signal(SIGXFSZ, handler);
+  for (const Result& r : results) {
+    EXPECT_EQ(r.error, "");
+    EXPECT_EQ(r.out, "          27\none\ntwo\n");
+  }
+}
+
+// What others append to the same file stays when a write fails. macOS shares
+// the descriptor, so its writes go to the end of the file, while the limit
+// counts from its own offset: 40000 of the last 50000 bytes are written.
+TEST_F(Files, WriteErrorInASharedFile) {
+  rlimit old;
+  ASSERT_EQ(getrlimit(RLIMIT_FSIZE, &old), 0);
+  auto handler = std::signal(SIGXFSZ, SIG_IGN);
+  int log = ::open("log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+  ASSERT_GE(log, 0);
+  rlimit limit = old;
+  limit.rlim_cur = 100000;
+  ASSERT_EQ(setrlimit(RLIMIT_FSIZE, &limit), 0);
+  Result r = run({"CHARACTER*99 B", "B = 'own'",
+                  "OPEN (10, FILE='/dev/fd/" + std::to_string(log) + "')",
+                  "DO 10 K = 1, 600", "   10 WRITE (10, '(A)') B",
+                  "CALL FLUSH(10)", "OPEN (11, FILE='log', ACCESS='APPEND')",
+                  "DO 20 K = 1, 300", "   20 WRITE (11, '(A)') 'other'",
+                  "CLOSE (11)", "DO 30 K = 1, 500",
+                  "   30 WRITE (10, '(A)') B",
+                  "CLOSE (10, IOSTAT=I)", "PRINT *, I", "END"});
+  ::close(log);
+  setrlimit(RLIMIT_FSIZE, &old);
+  std::signal(SIGXFSZ, handler);
+  EXPECT_EQ(r.error, "");
+  EXPECT_EQ(r.out, "          27\n");
+  std::string expected;
+  for (int i = 0; i < 600; ++i)
+    expected += "own" + std::string(96, ' ') + "\n";
+  for (int i = 0; i < 300; ++i) expected += "other\n";
+  EXPECT_TRUE(content("log").starts_with(expected));
+}
+
+// BACKSPACE after a WRITE that failed goes to the start of its record; the
+// record before stays.
+TEST_F(Files, BackspaceAfterAFailedWrite) {
+  for (const char* failing :
+       {"WRITE (10, '(I3, F5.1)', IOSTAT=I) 5, 6",
+        "WRITE (10, '(30000I3, F5.1)', IOSTAT=I) A, 6"}) {
+    Result r = run({"INTEGER A(30000)", "OPEN (10, FILE='a')",
+                    "WRITE (10, '(A)') 'one', 'two'", failing,
+                    "BACKSPACE 10", "WRITE (10, '(A)') 'new'",
+                    "WRITE (10, '(A, $)') 'open'", failing, "BACKSPACE 10",
+                    "WRITE (10, '(A)') 'end'", "CLOSE (10)", "PRINT *, I",
+                    "END"});
+    EXPECT_EQ(r.error, "") << failing;
+    EXPECT_EQ(r.out, "        5006\n") << failing;
+    EXPECT_EQ(content("a"), "one\ntwo\nnew\nend\n") << failing;
+    std::remove("a");
+  }
 }
 
 TEST_F(Files, CloseCannotKeepAScratchFile) {
@@ -412,22 +503,6 @@ TEST_F(Files, FlushWritesTheFile) {
                   "CALL FLUSH", "READ (11, '(A)') C", "PRINT *, C", "END"});
   EXPECT_EQ(r.error, "");
   EXPECT_EQ(r.out, " x\n y\n");
-}
-
-// What an OPEN has in variables is found when it runs, and IOSTAT= does not
-// hide it.
-TEST_F(Files, UnsupportedAtRunTime) {
-  for (const char* spec : {"ACCESS=S", "FORM=S"}) {
-    Result r = run({"CHARACTER*12 S", "S = 'DIRECT'",
-                    "IF ('" + std::string(spec) + "' .EQ. 'FORM=S') "
-                    "S = 'UNFORMATTED'",
-                    "OPEN (10, FILE='a', " + std::string(spec) +
-                    ", IOSTAT=I)", "END"});
-    EXPECT_EQ(r.error, spec[0] == 'A'
-                  ? "line 4: direct access is not supported yet"
-                  : "line 4: unformatted I/O is not supported yet");
-    EXPECT_EQ(r.status, 70);
-  }
 }
 
 TEST_F(Files, ErrorsNameTheFile) {
