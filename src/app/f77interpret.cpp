@@ -33,15 +33,20 @@ int main(int argc, char* argv[]) {
   app.add_flag("--debug-tokenizer", config.debug_tokenizer,
       "tokenize input and print tokens (REPL mode only)");
   app.add_flag("--debug-parser", config.debug_parser,
-      "parse the file, or each REPL block, and print the AST");
+      "parse the file, or each REPL block, and print the AST without running "
+      "it");
   app.add_flag("--debug-bytecode", config.debug_bytecode,
-      "compile the file and print its bytecode without running it");
+      "compile the file, or each REPL block, and print its bytecode without "
+      "running it");
   app.add_flag("--debug-trace", config.debug_trace,
-      "print the value stack and each instruction to stderr while the file "
+      "print the value stack and each instruction to stderr while the program "
       "runs");
 
   CLI11_PARSE(app, argc, argv);
   config.codepoint = CODEPOINTS.at(codepoint);
+
+  f77i::DescriptorInput buffer(STDIN_FILENO);
+  s::istream in(&buffer);
 
   // A file is never followed by the REPL: it runs as a program, whose
   // STOP code is the exit status (ADR-044).
@@ -56,16 +61,8 @@ int main(int argc, char* argv[]) {
       return 1;
     }
     check.close();
-    f77i::DescriptorInput buffer(STDIN_FILENO);
-    s::istream in(&buffer);
     return f77i::run_file(in, s::cout, s::cerr, config);
   }
-  if (config.debug_bytecode or config.debug_trace) {
-    s::cerr << "error: --debug-bytecode and --debug-trace need a source "
-            << "file\n";
-    return 1;
-  }
-
   // Interactive mode
-  return f77i::run_repl(s::cin, s::cout, s::cerr, config);
+  return f77i::run_repl(in, s::cout, s::cerr, config);
 }

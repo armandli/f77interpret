@@ -29,6 +29,8 @@ struct RecordReader {
   // Whether there is a record to read; if not status() says why.
   bool ready() { return mReady or load(); }
   const IoStatus& status() const { return mStatus; }
+  // whether a record was looked up and is not passed
+  bool is_open() const { return mReady; }
   s::size_t position() const { return mPos; }
   // Whether the open record ends for good before the position: no field may
   // start there. Others have blanks after their end.
@@ -128,6 +130,16 @@ struct UnitReader final : RecordReader {
   bool backspace();
   // The next character after the open record, if there is one; -1 at the end.
   int get();
+  // For a session: the next whole line, without its newline; what was left
+  // of the last one is passed. False at the end of the file, after which
+  // there may be more (a terminal).
+  bool next_line(s::string& line);
+  // the lines passed so far, counted since next_line() was called first, also
+  // one that was read in part
+  int lines() {
+    count_lines();
+    return mLines + (mReady or mInLine ? 1 : 0);
+  }
 
   // the file is positioned after its end
   bool is_past_end() const { return mPastEnd; }
@@ -151,6 +163,8 @@ private:
   // Appends bytes to the buffer, which keeps those from mStart on: how many,
   // 0 at the end of the file, negative after an error.
   s::int64_t fill();
+  // counts the lines before mStart
+  void count_lines();
 
   ByteStream& mIn;
   s::unique_ptr<char, Free> mData;
@@ -163,6 +177,10 @@ private:
   s::int64_t mBase = 0;         // offset of the buffer in the file
   s::size_t mRead = FIRST_READ; // most bytes of the next read
   s::size_t mRecl;
+  s::size_t mCounted = 0;       // index into the buffer
+  int mLines = 0;
+  bool mCounts = false;         // next_line() is in use
+  bool mInLine = false;         // no newline is before what is counted
   bool mFound = false;          // the line at mStart, or what is left of it,
                                 // ends at mLineEnd
   bool mCut = false;            // the record ends at a carriage return, or

@@ -52,33 +52,118 @@ const Var& item_variable(const ASTNode* node) {
   return static_cast<const Var&>(*node);
 }
 
+constexpr auto ANY_AREA = [](const auto&) { return true; };
+
 } // namespace
 
 // ------------------------------------------------------------------
 // COMMON
 // ------------------------------------------------------------------
 
-// Finds the size of each block, the largest any unit gives it: a unit that
-// is compiled first places a block for all. What a unit does wrong is
-// reported when it turns out to be needed.
-void Compiler::measure_areas() {
-  for (const Source& source : mFile) {
-    if (not source.commons) continue;
-    open_unit(source);
-    try {
-      lay_out_areas();
-    } catch (const compile_error&) {
-      mTasks.clear();
-      mOperands.clear();
-      mDecisions.clear();
-    }
-    // a bound may have asked for the size of a variable in one
-    for (Area& area : mAreas)
-      area.offset = NO_CELLS;
-    mChunk = Chunk{};
-    mConstants.clear();
-    mNames.clear();
+template <typename Work>
+void Compiler::aside(Work work) {
+  Chunk chunk = s::exchange(mChunk, Chunk{});
+  auto constants = s::exchange(mConstants, {});
+  auto names = s::exchange(mNames, {});
+  auto restore = [&] {
+    mChunk = s::move(chunk);
+    mConstants = s::move(constants);
+    mNames = s::move(names);
     mDepth = 0;
+  };
+  try {
+    work();
+  } catch (...) {
+    restore();
+    throw;
+  }
+  restore();
+}
+
+// Finds the size of each block, the largest any unit gives it, from the units
+// from mFile[first] on: a unit that is compiled first places a block for all.
+// What a unit does wrong is reported when it turns out to be needed.
+void Compiler::measure_areas(s::size_t first) {
+  s::vector<s::uint32_t> places;
+  for (const Area& area : mAreas)
+    places.push_back(area.offset);
+  for (s::size_t i = first; i < mFile.size(); ++i) {
+    if (not mFile[i].commons) continue;
+    open_unit(mFile[i]);
+    aside([this] {
+      try {
+        lay_out_areas();
+      } catch (const compile_error&) {
+        mTasks.clear();
+        mOperands.clear();
+        mDecisions.clear();
+      }
+    });
+    // a bound may have asked for the size of a variable in one
+    places.resize(mAreas.size(), NO_CELLS);
+    for (s::size_t area = 0; area < mAreas.size(); ++area)
+      mAreas[area].offset = places[area];
+  }
+}
+
+// Whether body has a COMMON statement for a block that is wanted.
+template <typename Wanted>
+bool Compiler::uses_common(const CmpStmt& body, Wanted wanted) const {
+  return s::ranges::any_of(body.stmts, [&](const ASTNode* node) {
+    auto* common = dynamic_cast<const Common*>(node);
+    if (common == nullptr) return false;
+    auto it = mAreaNames.find("/" + SymbolTable::key(common->name) + "/");
+    return it != mAreaNames.end() and wanted(mAreas[it->second]);
+  });
+}
+
+// Whether the list, of a unit that does not run, gives values to a block, or
+// an EQUIVALENCE group, that is wanted.
+template <typename Wanted>
+bool Compiler::initializes(const Data& list, Wanted wanted) {
+  mLine = list.line;
+  s::vector<const ASTNode*> nodes(list.variables.begin(),
+                                  list.variables.end());
+  while (not nodes.empty()) {
+    const ASTNode* node = nodes.back();
+    nodes.pop_back();
+    if (auto* loop = dynamic_cast<const ImpliedDo*>(node)) {
+      nodes.insert(nodes.end(), loop->items.begin(), loop->items.end());
+      continue;
+    }
+    s::optional<Member> member =
+        area_member(SymbolTable::key(item_variable(node).name));
+    if (member and wanted(mAreas[member->area])) return true;
+  }
+  return false;
+}
+
+// The new definitions of a session, from mFile[first] on, may not give values
+// to blocks that are in use, unless these started with them.
+void Compiler::check_late_data(s::size_t first) {
+  for (s::size_t i = first; i < mFile.size(); ++i) {
+    if (not mFile[i].commons or
+        not uses_common(*mFile[i].body, [](const Area& area) {
+          return area.offset != NO_CELLS;
+        }))
+      continue;
+    s::vector<const Data*> lists = data_lists(*mFile[i].body);
+    if (lists.empty()) continue;
+    open_unit(mFile[i]);
+    mUnit.compares = true;
+    // only what is stored counts for the limits
+    s::uint64_t records = s::exchange(mRecords, 0);
+    s::uint64_t bytes = s::exchange(mDataBytes, 0);
+    s::uint64_t shared = s::exchange(mSharedSteps, 0);
+    aside([&] {
+      if (s::ranges::any_of(lists, [this](const Data* list) {
+            return initializes(*list, ANY_AREA);
+          }))
+        initialize_unit();
+    });
+    mRecords = records;
+    mDataBytes = bytes;
+    mSharedSteps = shared;
   }
 }
 
@@ -125,7 +210,7 @@ void Compiler::lay_out_areas() {
       auto area = mAreaNames.try_emplace(
           name, static_cast<s::uint32_t>(mAreas.size())).first;
       if (area->second == mAreas.size())
-        mAreas.push_back(Area{name, 0, NO_CELLS, {}, {}});
+        mAreas.push_back(Area{name, 0});
       blocks.push_back(area->second);
     }
     for (s::string_view variable : common->variables)
@@ -203,8 +288,7 @@ void Compiler::add_areas(
     if (not block and not mUnit.runs) continue;
     if (index == NO_AREA) {
       index = static_cast<s::uint32_t>(mAreas.size());
-      mAreas.push_back(Area{"EQUIVALENCE " + s::string(name.text), 0, NO_CELLS,
-                            {}, {}});
+      mAreas.push_back(Area{"EQUIVALENCE " + s::string(name.text), 0});
     }
     Area& area = mAreas[index];
     mLine = lines[id];
@@ -215,15 +299,25 @@ void Compiler::add_areas(
             " bytes for a program");
     auto size = static_cast<s::uint64_t>(sizes[name.area]);
     mUnit.area_sizes[index] = size;
-    area.size = s::max(area.size, size);
+    if (size > area.size) {
+      touch(index);
+      area.size = size;
+    }
     auto offset = static_cast<s::uint32_t>(name.offset);
     mUnit.members.emplace(name.text, Member{index, offset});
-    if (not mUnit.runs or name.size == 0) continue;
+    if (not mUnit.runs) continue;
+    // unless the unit was measured before (define_units)
+    if (area.offset != NO_CELLS and size > area.room)
+      error("the COMMON block " + quoted(area.name) + " has only " +
+            s::to_string(area.room) + " bytes");
+    auto end = offset + static_cast<s::uint32_t>(name.size);
+    offset = s::max(offset, area.settled);
+    if (offset >= end) continue;
+    touch(index);
     EG kind = mUnit.symbols->type_of(name.text).type == TY::CHARACTER
         ? EG::TEXT : EG::OTHER;
     area.edges.push_back(Edge{offset, 1, kind});
-    area.edges.push_back(Edge{
-        offset + static_cast<s::uint32_t>(name.size), -1, kind});
+    area.edges.push_back(Edge{end, -1, kind});
   }
 }
 
@@ -247,6 +341,9 @@ s::optional<Compiler::Member> Compiler::area_member(s::string_view name) {
 s::uint32_t Compiler::area_offset(s::uint32_t index) {
   Area& area = mAreas[index];
   if (area.offset == NO_CELLS) {
+    touch(index);
+    if (mSession != nullptr) mSession->undo.placed = true;
+    area.room = area.size;
     s::string prefix = s::exchange(mUnitPrefix, {});
     area.offset = allocate(area.name, FunType(TY::UNKNOWN), area.size);
     mUnitPrefix = s::move(prefix);
@@ -260,10 +357,13 @@ s::uint32_t Compiler::area_offset(s::uint32_t index) {
 
 // All in body, also within DO and IF blocks: they are no executable
 // statements (ADR-025).
-s::vector<const Data*> Compiler::data_lists(const CmpStmt& body) {
+s::vector<const Data*> Compiler::data_lists(
+    const CmpStmt& body,
+    s::size_t first)
+{
   s::vector<const Data*> out;
   s::vector<s::pair<const s::vector<ASTNode*>*, s::size_t>> open{
-      {&body.stmts, 0}};
+      {&body.stmts, first}};
   while (not open.empty()) {
     auto& [stmts, index] = open.back();
     if (index == stmts->size()) {
@@ -285,59 +385,62 @@ s::vector<const Data*> Compiler::data_lists(const CmpStmt& body) {
   return out;
 }
 
-// The DATA of the unit just compiled. Of two values for an element the first
-// in the source counts, but the last within one list (gfortran).
-void Compiler::initialize_unit() {
-  s::vector<const Data*> lists = data_lists(*mUnit.source.body);
-  for (s::size_t i = lists.size(); i-- > 0;)
-    initialize(*lists[i]);
+// The DATA of the unit just compiled, in the statements from first on. Of two
+// values for an element the first in the source counts, but the last within
+// one list (gfortran).
+void Compiler::initialize_unit(s::size_t first) {
+  initialize_lists(data_lists(*mUnit.source.body, first));
   keep_runs();
 }
 
-// BLOCK DATA, and the DATA of units nothing calls, also give values to the
-// blocks the program uses (gfortran).
-void Compiler::initialize_others() {
-  for (const Source& source : mFile) {
-    if (not source.commons) continue;
-    if (source.parameters == nullptr) {
-      if (dynamic_cast<const BlockData*>(source.node) == nullptr) continue;
-    } else if (mProcedures.find(SymbolTable::key(source.name))
-                   ->second.unit != NO_CELLS) {
+void Compiler::initialize_lists(const s::vector<const Data*>& lists) {
+  for (s::size_t i = lists.size(); i-- > 0;) {
+    const Data* list = lists[i];
+    if (mSession == nullptr or mSession->evaluated.insert(list).second) {
+      if (mSession != nullptr) mSession->undo.evaluated.push_back(list);
+      initialize(*list);
       continue;
     }
-    s::vector<const Data*> lists = data_lists(*source.body);
-    if (lists.empty()) continue;
-    open_unit(source);
-    if (not initializes_common(lists)) continue;
-    if (not mUnit.laid_out) lay_out_areas();
-    initialize_unit();
+    // again, for another block: its steps count once
+    s::uint64_t steps = s::exchange(mDataSteps, 0);
+    initialize(*list);
+    mDataSteps = steps;
   }
 }
 
-// Whether the unit, which does not run, gives values to a block in use.
-bool Compiler::initializes_common(const s::vector<const Data*>& lists) {
-  bool used = false;
-  for (const ASTNode* node : mUnit.source.body->stmts)
-    if (auto* common = dynamic_cast<const Common*>(node)) {
-      auto it = mAreaNames.find("/" + SymbolTable::key(common->name) + "/");
-      used = used or (it != mAreaNames.end() and
-                      mAreas[it->second].offset != NO_CELLS);
+// BLOCK DATA, and the DATA of units nothing calls, also give values to the
+// blocks the program uses (gfortran). In a session only to those that got
+// their place in this block of input: earlier ones have their values, and
+// later ones get them then. Lists that have none for them are left out.
+void Compiler::initialize_others() {
+  auto is_new = [](const Area& area) {
+    return area.offset != NO_CELLS and not area.stored;
+  };
+  for (const Source& source : mFile) {
+    if (not source.commons or source.dropped) continue;
+    if (source.parameters == nullptr) {
+      if (dynamic_cast<const BlockData*>(source.node) == nullptr) continue;
+    } else {
+      s::uint32_t unit = mProcedures.find(SymbolTable::key(source.name))
+                             ->second.unit;
+      bool stale = mSession != nullptr and mSession->stale.contains(unit);
+      if (unit != NO_CELLS and not stale) continue;
     }
-  if (not used) return false;
-  for (const Data* data : lists) {
-    mLine = data->line;
-    s::vector<const ASTNode*> nodes(data->variables.begin(),
-                                    data->variables.end());
-    while (not nodes.empty()) {
-      const ASTNode* node = nodes.back();
-      nodes.pop_back();
-      if (auto* loop = dynamic_cast<const ImpliedDo*>(node))
-        nodes.insert(nodes.end(), loop->items.begin(), loop->items.end());
-      else if (area_member(SymbolTable::key(item_variable(node).name)))
-        return true;
-    }
+    if (not uses_common(*source.body, is_new)) continue;
+    s::vector<const Data*> lists = data_lists(*source.body);
+    if (lists.empty()) continue;
+    open_unit(source);
+    if (mSession != nullptr)
+      s::erase_if(lists, [&](const Data* list) {
+        return not initializes(*list, is_new);
+      });
+    if (s::ranges::none_of(lists, [this](const Data* list) {
+          return initializes(*list, ANY_AREA);
+        }))
+      continue;
+    initialize_lists(lists);
+    keep_runs();
   }
-  return false;
 }
 
 // ------------------------------------------------------------------
@@ -436,12 +539,21 @@ void Compiler::add_item(const ASTNode* node) {
       error("the array " + quoted(key) + " has " + s::to_string(rank) +
             " dimensions");
   }
-  // DATA of what the program does not use is not looked at further
-  bool needed = mUnit.cells.contains(key);
+  // DATA of what the program does not use is not looked at further; in the
+  // main program of a session a later block may use it
+  bool needed = in_main() or mUnit.cells.contains(key);
+  if (in_main() and is_placed_before(key))
+    error("DATA comes too late for " + quoted(key) + ", which has a value "
+          "since an earlier block");
   s::optional<Member> member = area_member(key);
-  // an unused EQUIVALENCE group may have conflicting values, too
-  if (member)
-    needed = mUnit.runs or mAreas[member->area].offset != NO_CELLS;
+  // an unused EQUIVALENCE group may have conflicting values, too; a COMMON
+  // block that an earlier block of a session stored has those of this unit
+  // already, or check_late_data compares them
+  if (member) {
+    const Area& area = mAreas[member->area];
+    needed = area.stored ? mUnit.compares
+                         : mUnit.runs or area.offset != NO_CELLS;
+  }
   if (needed) {
     item.cell = cell(key, type);
     auto [it, inserted] = mWrittenNames.try_emplace(
@@ -775,6 +887,7 @@ void Compiler::blank_element(
 {
   s::uint32_t index = mWritten[item.written].area;
   if (index == NO_AREA) return;
+  touch(index);
   Area& area = mAreas[index];
   auto begin = static_cast<s::uint32_t>(offset - area.offset);
   auto end = static_cast<s::uint32_t>(begin + size);
@@ -790,6 +903,7 @@ void Compiler::blank_element(
                                   static_cast<s::uint32_t>(offset + size)});
     }
   }
+  if (area.stored) return;
   // neighbours make one range
   if (not area.edges.empty() and area.edges.back().kind == EG::PARTIAL) {
     s::uint32_t& last_begin = area.edges[area.edges.size() - 2].offset;
@@ -1045,7 +1159,8 @@ void Compiler::keep_runs() {
   mPartials.clear();
   for (auto& [index, runs] : blocks) {
     Area& area = mAreas[index];
-    if (area.runs.empty()) {
+    if (area.runs.empty() and not area.stored) {
+      touch(index);
       area.runs = s::move(runs);
       continue;
     }
@@ -1055,6 +1170,9 @@ void Compiler::keep_runs() {
                  }))
       continue;
     mLine = runs.front().line;
+    if (area.stored)
+      error("DATA comes too late for the COMMON block " + quoted(area.name) +
+            ", which an earlier block uses");
     error("the COMMON block " + quoted(area.name) + " has other initial "
           "values at " + line_text(mMap, area.runs.front().line));
   }
@@ -1070,20 +1188,24 @@ void Compiler::store_run(const Run& run) {
   mChunk.data += run.bytes;
 }
 
-// The blocks' blanks, then their DATA. Zeros are needed where a block starts
-// as blanks.
-void Compiler::store_areas() {
-  for (Area& area : mAreas) {
-    if (area.offset == NO_CELLS) continue;
-    auto blanks = store_blanks(area);
-    for (const Run& run : area.runs) {
-      auto after = s::partition_point(
-          blanks.begin(), blanks.end(),
-          [&](const auto& range) { return range.second <= run.offset; });
-      if (not run.redundant or
-          (after != blanks.end() and after->first < run.end()))
-        store_run(run);
-    }
+// The block's blanks, then its DATA. Zeros are needed where it starts as
+// blanks. For one that a session has stored only what units have added to it.
+void Compiler::store_area(Area& area) {
+  auto blanks = store_blanks(area);
+  if (not area.edges.empty())
+    area.settled = s::max(area.settled, area.edges.back().offset);
+  area.edges.clear();
+  if (s::exchange(area.stored, true)) return;
+  for (const Run& run : area.runs) {
+    // a later unit's blanks do not go over it
+    area.settled = s::max(
+        area.settled, static_cast<s::uint32_t>(run.end() - area.offset));
+    auto after = s::partition_point(
+        blanks.begin(), blanks.end(),
+        [&](const auto& range) { return range.second <= run.offset; });
+    if (not run.redundant or
+        (after != blanks.end() and after->first < run.end()))
+      store_run(run);
   }
 }
 

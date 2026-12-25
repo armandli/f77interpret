@@ -329,11 +329,12 @@ using Slot = s::uint64_t;
   F77I_OP(COPY_REF, 3, 0, 0)                                                  \
   F77I_OP(LOSE_REF, 1, 0, 0)                                                  \
   /* CALL FLUSH (pops the unit, negative: all), EXIT (the status), ABORT;     \
-     END and STOP */                                                          \
+     END and STOP; SUSPEND ends an input block of a session */                \
   F77I_OP(FLUSH, 0, 1, 0)                                                     \
   F77I_OP(EXIT, 0, 1, 0)                                                      \
   F77I_OP(ABORT, 0, 0, 0)                                                     \
   F77I_OP(HALT, 0, 0, 0)                                                      \
+  F77I_OP(SUSPEND, 0, 0, 0)                                                   \
   F77I_OP(STOP, 0, 0, 0)                                                      \
   F77I_OP(STOP_I, 0, 1, 0)                                                    \
   F77I_OP(STOP_S, 0, 2, 0)                                                    \
@@ -356,6 +357,8 @@ struct OpInfo {
   int pushes;
 };
 const OpInfo& op_info(Op op);
+// whether the first operand is an offset in the static storage
+bool names_storage(Op op);
 
 // SUBSTR's first operand: which bounds are on the stack
 constexpr s::uint32_t SUBSTR_FIRST = 1;
@@ -467,6 +470,11 @@ struct InitialData {
 // intervals: the entry holds for a GO TO whose position is within
 // [enter, exit). A label that ends several DO loops has an entry for each.
 struct LabelTarget {
+  // the order of Chunk::labels
+  static bool before(const LabelTarget& a, const LabelTarget& b) {
+    return a.label != b.label ? a.label < b.label : a.enter < b.enter;
+  }
+
   int label;
   s::uint32_t target;
   s::uint32_t enter;
@@ -480,6 +488,20 @@ struct FormatLabel {
   s::uint32_t format;   // index into Chunk::formats
 };
 
+// A COMMON block that became larger than its place: what was at from goes to
+// to, where the other bytes are zero.
+struct StorageMove {
+  s::uint32_t from;
+  s::uint32_t to;
+  s::uint32_t size;
+};
+
+// Takes the items from size on away.
+template <typename T>
+void cut_to(s::vector<T>& items, s::size_t size) {
+  items.erase(items.begin() + static_cast<s::ptrdiff_t>(size), items.end());
+}
+
 // The compiled program: the boundary between compiler and VM. Holds no
 // references into the source or the AST.
 struct Chunk {
@@ -487,6 +509,30 @@ struct Chunk {
   struct LineRun {
     s::uint32_t start;
     int line;           // 1-based physical line, see SourceMap
+  };
+
+  // How much there is: what a session has added since is after it, but for
+  // the entries of labels.
+  struct Extent {
+    s::size_t code = 0;
+    s::size_t constants = 0;
+    s::size_t text = 0;
+    s::size_t arrays = 0;
+    s::size_t variables = 0;
+    s::size_t initials = 0;
+    s::size_t data = 0;
+    s::size_t names = 0;
+    s::size_t units = 0;
+    s::size_t functions = 0;
+    s::size_t refs = 0;
+    s::size_t labels = 0;
+    s::size_t label_lists = 0;
+    s::size_t formats = 0;
+    s::size_t format_labels = 0;
+    s::size_t lines = 0;
+    s::uint64_t storage_size = 0;
+    s::size_t stack_size = 0;
+    s::uint32_t format_sites = 0;
   };
 
   // the GO TO has no list of labels
@@ -498,6 +544,15 @@ struct Chunk {
         [](s::size_t at, const LineRun& run) { return at < run.start; });
     return after == lines.begin() ? 0 : (after - 1)->line;
   }
+  // words of the instruction at offset
+  s::size_t instruction_size(s::size_t offset) const {
+    int operands = op_info(static_cast<Op>(code[offset])).operands;
+    return operands == VARIES ? 2 + s::size_t{code[offset + 1]}
+                              : 1 + static_cast<s::size_t>(operands);
+  }
+  Extent extent() const;
+  // removes what was added since
+  void cut(const Extent& to);
 
   // an opcode is one word, so is each of its operands
   s::vector<s::uint32_t> code;
@@ -516,10 +571,13 @@ struct Chunk {
   s::vector<FormatCode> formats;   // known when the program is compiled
   s::vector<FormatLabel> format_labels;
   s::vector<LineRun> lines;        // by increasing start
+  s::vector<StorageMove> moves;    // in a session, in order
   s::uint64_t storage_size = 0;    // bytes of static storage
-  s::uint32_t format_sites = 0;    // statements with a format in a variable
   // most slots in use: the sum over all units, none of which is active twice
   s::size_t stack_size = 0;
+  s::uint32_t format_sites = 0;    // statements with a format in a variable
+  // counts the changes of units and arrays that were there before
+  s::uint32_t revision = 0;
 };
 
 } // namespace f77i

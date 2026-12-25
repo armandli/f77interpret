@@ -384,6 +384,8 @@ s::vector<const ASTNode*> Parser::parse_block(s::size_t first) {
   // check_global_names)
   mGlobalRefs.clear();
   mGlobalNames.clear();
+  mBefore.reset();
+  mUnitsBefore = mSessionUnits->units.size();
   if (not next_statement()) return {};
   if (at_unit_header()) return parse_session_units();
   return parse_session_statements();
@@ -399,7 +401,9 @@ s::vector<const ASTNode*> Parser::parse_session_units() {
     if (at(TT::PROGRAM))
       error(peek(), "PROGRAM statement in an interactive session (enter "
             "the main program's statements directly)");
+    int line = peek().lno + 1;
     units.push_back(parse_unit());
+    units.back()->line = line;
   } while (next_statement());
   s::vector<const ASTNode*> added;
   for (s::unique_ptr<ASTNode>& unit : units) {
@@ -443,10 +447,25 @@ s::vector<const ASTNode*> Parser::parse_session_statements() {
   // the checks are done; tokens of earlier blocks are not kept
   mUnit.label_refs.clear();
   mUnit.deferred.clear();
+  mBefore.emplace(s::move(saved), s::move(mSessionState), old_size);
   mSessionState = s::move(mUnit);
   mSymbols = nullptr;
   return {body.stmts.begin() + static_cast<s::ptrdiff_t>(old_size),
           body.stmts.end()};
+}
+
+void Parser::discard_block() {
+  auto cut = [](s::vector<ASTNode*>& nodes, s::size_t size) {
+    for (s::size_t i = size; i < nodes.size(); ++i)
+      delete nodes[i];
+    nodes.resize(size);
+  };
+  cut(mSessionUnits->units, mUnitsBefore);
+  if (not mBefore) return;
+  cut(mSession->body.stmts, mBefore->statements);
+  mSession->symbols = s::move(mBefore->symbols);
+  mSessionState = s::move(mBefore->state);
+  mBefore.reset();
 }
 
 // ------------------------------------------------------------------

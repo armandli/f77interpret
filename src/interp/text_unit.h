@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include <memory>
+#include <string>
 
 #include <alias.h>
 #include <io_unit.h>
@@ -37,6 +38,9 @@ struct TextUnit final : IoUnit {
   }
   // The next character of input, after the open record; -1 at the end.
   int get();
+  // The next line, see UnitReader.
+  bool next_line(s::string& line);
+  int lines() { return mReader.lines(); }
 
 protected:
   bool start_read(const Transfer& transfer, IoStatus& status) override;
@@ -44,6 +48,10 @@ protected:
   void stop_read(IoError error) override;
   // after an error the record stays open
   bool stop_write(bool failed) override;
+  void drop_write() override {
+    mWriter.abandon();
+    mOpenRecord = false;
+  }
   IoStatus move_to_start() override;
   IoStatus move_back() override;
   IoStatus end_file() override;

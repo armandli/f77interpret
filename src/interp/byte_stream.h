@@ -60,12 +60,15 @@ private:
   bool mFile;
 };
 
-// Standard input: a read waits for one byte only.
+// Standard input: a read waits for one byte only. That of a session has no
+// offsets: its lines are not only the program's.
 struct InputStream final : ByteStream {
-  explicit InputStream(s::istream& in) : mIn(in) {}
+  explicit InputStream(s::istream& in, bool session = false)
+    : mIn(in), mSession(session) {}
 
   s::int64_t read(char* to, s::size_t size) override;
   s::int64_t offset() override {
+    if (mSession) return -1;
     return mIn.rdbuf()->pubseekoff(0, s::ios::cur, s::ios::in);
   }
   bool seek(s::int64_t offset) override {
@@ -74,6 +77,7 @@ struct InputStream final : ByteStream {
 
 private:
   s::istream& mIn;
+  bool mSession;
 };
 
 // Standard output and the error stream, which have no way back.

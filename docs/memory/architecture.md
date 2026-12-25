@@ -865,6 +865,8 @@ classDiagram
             -unique_ptr~Prog~ mSession
             -unique_ptr~TransUnit~ mSessionUnits
             -UnitState mSessionState
+            -optional~SessionBefore~ mBefore
+            -size_t mUnitsBefore
             -vector~string_view~ mStmtArgs
             -vector~GlobalRef~ mGlobalRefs
             -vector~GlobalName~ mGlobalNames
@@ -896,6 +898,7 @@ classDiagram
             +Parser(tokens vector~Token~&&, map const SourceMap*) deleted
             +parse() unique_ptr~TransUnit~
             +parse_block(first size_t) vector~const ASTNode*~
+            +discard_block() void
             +session() const Prog*
             #tok(i size_t) Token
             #peek() Token
@@ -1152,6 +1155,7 @@ classDiagram
             -int mNextLno
             +InteractiveSourceFile(conf Config)
             +append(text string)
+            +skip_to(count int) void
             +lineCount() int
             +content() string
             -reject_include(text string_view, start int) void
@@ -1308,10 +1312,23 @@ classDiagram
         +vector~FormatCode~ formats
         +vector~FormatLabel~ format_labels
         +vector~LineRun~ lines
+        +vector~StorageMove~ moves
         +uint64_t storage_size
         +uint32_t format_sites
         +size_t stack_size
+        +uint32_t revision
         +line_at(offset size_t) int
+        +instruction_size(offset size_t) size_t
+        +extent() Extent
+        +cut(to Extent) void
+    }
+    class Extent {
+        +size_t code and one for each other table of Chunk
+    }
+    class StorageMove {
+        +uint32_t from
+        +uint32_t to
+        +uint32_t size
     }
     class Constant {
         +Int128 integer
@@ -1379,8 +1396,27 @@ classDiagram
         +uint64_t MAX_STORAGE$
         +Compiler(map SourceMap*)
         +compile(file TransUnit) Chunk
+        +begin_session(storage uint64_t) void
+        +chunk() const Chunk&
+        +define_units(units vector~const ASTNode*~, main Prog) void
+        +compile_block(main Prog) optional~uint32_t~
+        +pass_over() void
+        #begin_block() void
+        #finish_block() void
+        #undo_block() void
+        #touch(index uint32_t) void
+        #note_callee(unit uint32_t) void
+        #add_definition(source Source) void
+        #check_interface(unit uint32_t, source Source) void
+        #check_late_data(first size_t) void
+        #grow_areas() void
+        #move_storage(move StorageMove) void
+        #compile_statements(main Prog) uint32_t
+        #compile_main(main Prog) uint32_t
+        #compile_reached() void
+        #replace_unit(index uint32_t, from size_t) void
         #run_tasks(base size_t) void
-        #compile_body(body vector~ASTNode*~) void
+        #compile_body(body vector~ASTNode*~, first size_t) void
         #cell(name string, type FunType) const Cell&
         #resolve_labels() void
         #io_statement(node IoStmt) void
@@ -1412,15 +1448,18 @@ classDiagram
         #compile_functions() void
         #visit_call(node Call) void
         #argument(node ASTNode*) void
-        #measure_areas() void
+        #measure_areas(first size_t) void
         #lay_out_areas() void
         #area_member(name string) optional~Member~
         #check_shared(runs span~const Run~) void
         #check_window(window SharedWindow, order vector~const Run*~, hits vector~uint32_t~) void
-        #initialize_unit() void
+        #initialize_unit(first size_t) void
+        #initialize_lists(lists vector~const Data*~) void
         #initialize_others() void
+        #uses_common(body CmpStmt, wanted Wanted) bool
+        #initializes(list Data, wanted Wanted) bool
         #add_values(variable uint32_t, offset uint64_t, count uint64_t) void
-        #store_areas() void
+        #store_area(area Area) void
         #place_inquired(name string) void
         #intrinsic(name string) optional~reference_wrapper~const IntrinsicInfo~~
         #type_of(node ASTNode*) FunType
@@ -1453,6 +1492,27 @@ classDiagram
         -vector~Source~ mSources
         -Chunk mChunk
         -const SourceMap* mMap
+        -unique_ptr~Session~ mSession
+        -uint64_t mStorageLimit
+    }
+    class Session {
+        +UnitState main
+        +Undo undo
+        +vector~uset~uint32_t~~ callees
+        +umap~uint32_t, size_t~ stale
+        +uset~uint32_t~ reached
+        +uset~const Data*~ evaluated
+        +vector~int~ assigned
+        +vector~size_t~ exits
+        +vector~size_t~ entries
+        +size_t statements
+    }
+    class Undo {
+        +Extent extent
+        +vector~Unit~ units
+        +vector~pair~uint32_t, Area~~ areas
+        +vector~pair~string, optional~Procedure~~~ procedures
+        +vector~size_t~ dropped
     }
     class UnitState {
         +const SymbolTable* symbols
@@ -1469,6 +1529,7 @@ classDiagram
         +umap~int, const Format*~ format_nodes
         +umap~int, uint32_t~ formats
         +bool assigned_formats
+        +bool compares
         +KeySet results
         +vector~uint32_t~ starts
         +uset~uint32_t~ given
@@ -1491,6 +1552,7 @@ classDiagram
         +bool commons
         +bool alternates
         +bool entry
+        +bool dropped
     }
     class Procedure {
         +size_t source
@@ -1518,7 +1580,11 @@ classDiagram
     class Area {
         +string name
         +uint64_t size
+        +uint64_t room
         +uint32_t offset
+        +uint32_t settled
+        +bool stored
+        +bool touched
         +vector~Run~ runs
         +vector~Edge~ edges
     }
@@ -1657,6 +1723,8 @@ classDiagram
         +offset() int64_t
         +backspace() bool
         +get() int
+        +next_line(line string) bool
+        +lines() int
         +is_past_end() bool
         +set_past_end(past bool) void
     }
@@ -1679,7 +1747,7 @@ classDiagram
         +FileStream(descriptor int, file bool)
     }
     class InputStream {
-        +InputStream(in istream)
+        +InputStream(in istream, session bool)
     }
     class OutputStream {
         +OutputStream(out ostream)
@@ -1744,6 +1812,7 @@ classDiagram
         +begin_write(transfer Transfer, status IoStatus) bool
         +end_read(error IoError) void
         +end_write(failed bool) bool
+        +cancel_write() void
         +take_status()* IoStatus
         +reader() RecordReader*
         +writer() RecordWriter*
@@ -1766,12 +1835,15 @@ classDiagram
         #start_write(transfer Transfer, status IoStatus)* bool
         #stop_read(error IoError)* void
         #stop_write(failed bool)* bool
+        #drop_write() void
         #move_to_start() move_back() end_file() move_to_end()* IoStatus
         #offset() size()* int64_t
     }
     class TextUnit {
         +TextUnit(stream ByteStream, readable bool, writable bool, each_record bool, recl int64_t)
         +get() int
+        +next_line(line string) bool
+        +lines() int
     }
     class MarkedUnit {
         +MarkedUnit(stream ByteStream, readable bool, writable bool, recl int64_t, part int64_t)
@@ -1781,7 +1853,7 @@ classDiagram
         +DirectUnit(stream ByteStream, readable bool, writable bool, recl int64_t, formatted bool)
     }
     class UnitTable {
-        +UnitTable(in istream, out ostream, err ostream, flush_records bool)
+        +UnitTable(in istream, out ostream, err ostream, flush_records bool, session bool)
         +connect(number int64_t, formatted bool, status IoStatus) IoUnit*
         +open(number int64_t, specs UnitSpecs) IoStatus
         +close(number int64_t, specs UnitSpecs) IoStatus
@@ -1793,6 +1865,8 @@ classDiagram
         +flush(number int64_t) void
         +finish() const IoStatus&
         +input_character() int
+        +next_line(line string) bool
+        +input_lines() int
     }
     class InternalWriter {
         +open(data char*, size size_t, count uint64_t) void
@@ -1935,12 +2009,21 @@ classDiagram
     class VMOptions {
         +bool trace
         +bool flush_records
+        +bool session
     }
     class VM {
         +VM(chunk Chunk, in istream, out ostream, err ostream, map SourceMap*, options VMOptions)
         +run() int
+        +reserve_storage() uint64_t
+        +run_block(start uint32_t) optional~int~
+        +finish() void
+        +next_line(line string) bool
+        +input_lines() int
         #execute~TRACE~() int
         #set_up() void
+        #extend() void
+        #recover() void
+        #cancel_statement(statement IoStatement) void
         #initialize(initial InitialData) void
         #call(unit Unit, args Slot*, count size_t, ip uint32_t*) const uint32_t*
         #bind(ip uint32_t*, index uint32_t, bounds Slot*) void
@@ -2009,7 +2092,7 @@ classDiagram
     }
     class Disassembler {
         +Disassembler(chunk Chunk)
-        +print(out ostream) ostream
+        +print(out ostream, from Extent) ostream
         +print_instruction(out ostream, offset size_t) size_t
     }
     main --> run_file_h : file mode
@@ -2149,8 +2232,15 @@ classDiagram
     main --> Config : creates (CLI11 argv)
     main --> repl_h : interactive mode
     repl_h --> InteractiveSourceFile : appends blocks
-    repl_h --> Parser : parse_block (--debug-parser)
-    repl_h --> ASTPrinter : prints new nodes
+    repl_h --> Parser : parse_block, discard_block
+    repl_h --> Compiler : define_units, compile_block
+    repl_h --> VM : input lines, run_block
+    repl_h --> Disassembler : --debug-bytecode
+    repl_h --> ASTPrinter : --debug-parser, new nodes
+    Compiler --> Session : interactive (ADR-057)
+    Session --> Undo : of the last block
+    Undo --> Extent : of the chunk
+    Chunk --> StorageMove : moves
     repl_h --> TokenDebugPrinter : --debug-tokenizer
     UnitState --> Block : branch blocks
     UnitState --> LabelDef : labels

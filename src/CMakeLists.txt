@@ -12,6 +12,7 @@ add_library(f77interpret_lib STATIC
     interp/compiler_data.cpp
     interp/compiler_intrinsic.cpp
     interp/compiler_io.cpp
+    interp/compiler_session.cpp
     interp/const_fold.cpp
     interp/const_math.cpp
     interp/direct_unit.cpp
@@ -33,6 +34,7 @@ add_library(f77interpret_lib STATIC
     interp/vm.cpp
     interp/vm_call.cpp
     interp/vm_io.cpp
+    interp/vm_session.cpp
     lexer/lexer.cpp
     lexer/source_file.cpp
     lexer/interactive_source_file.cpp

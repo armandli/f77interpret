@@ -24,16 +24,17 @@ or any authentication tokens.
 | Key | Value | Notes |
 |-----|-------|-------|
 | `-I`, `--include-path` | directory, repeatable | INCLUDE search after the main file's directory, in the given order (ADR-038); `Config::include_paths` |
-| `--debug-parser` | flag | print the AST; wins over the two below (`Config::debug_parser`) |
-| `--debug-bytecode` | flag, needs a file | print the bytecode without running it (`Config::debug_bytecode`) |
-| `--debug-trace` | flag, needs a file | value stack and instruction to stderr before each step (`Config::debug_trace`) |
+| `--debug-parser` | flag | print the AST of the file or of each REPL block; wins over the two below (`Config::debug_parser`) |
+| `--debug-bytecode` | flag | print the bytecode of the file, or what each REPL block adds, without running it (`Config::debug_bytecode`) |
+| `--debug-trace` | flag | value stack and instruction to stderr before each step (`Config::debug_trace`) |
 
-## Execution (ADR-047 to ADR-056)
+## Execution (ADR-047 to ADR-057)
 
 | Key | Value | Notes |
 |-----|-------|-------|
-| Exit status | STOP code & 255, 0 without one | 1: syntax or compile error, no main program; 70: run-time error (`RUNTIME_ERROR_STATUS`) |
+| Exit status | STOP code & 255, 0 without one | 1: syntax or compile error, no main program; 70: run-time error (`RUNTIME_ERROR_STATUS`). REPL: 0 at the end of input whatever errors its blocks had, 70 if a file cannot be closed |
 | Static storage | 4294967295 bytes | `Compiler::MAX_STORAGE`, per program and for each COMMON block and EQUIVALENCE group; an item of EQUIVALENCE is at most so far from the start of its variable |
+| Static storage of a session | 4294967295 bytes of address space, less if the system refuses, at least 16777216 | `VM::reserve_storage` (ADR-057); only pages in use take memory |
 | Dense initial data | 64 bytes | equal DATA values that go on longer get a record of their own (`DENSE_BYTES`) |
 | DATA of a program | 200000000 steps of implied DOs, 4000000 records with 268435456 bytes of values | `MAX_DATA_STEPS`, `MAX_DATA_RECORDS`, `MAX_DATA_BYTES`: a compile error beyond (ADR-049 (4)); a trip takes a step for each item and one for its end, so (A(I), I = 1, N) may give values to 100000000 elements |
 | DATA of shared storage | 200000000 steps | `MAX_DATA_STEPS`: work to compare the values of variables that share storage, per program; a compile error beyond (ADR-054). Only windows of 4096 bytes (`SharedWindow::SIZE`) in which several variables have values count: two steps for each byte of a value there, and one for each run of values that spans a window looked at |

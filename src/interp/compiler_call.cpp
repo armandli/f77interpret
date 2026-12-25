@@ -25,47 +25,52 @@ bool is_alternate(const ASTNode* argument) {
 // units
 // ------------------------------------------------------------------
 
+Compiler::Source Compiler::unit_source(const ASTNode* unit) {
+  Source source{};
+  source.node = unit;
+  if (auto* sub = dynamic_cast<const Sub*>(unit)) {
+    source.name = sub->name;
+    source.body = &sub->body;
+    source.symbols = &sub->symbols;
+    source.parameters = &sub->parameters;
+  } else if (auto* f = dynamic_cast<const Function*>(unit)) {
+    source.name = f->name;
+    source.body = &f->body;
+    source.symbols = &f->symbols;
+    source.parameters = &f->parameters;
+    source.function = f;
+  } else if (auto* data = dynamic_cast<const BlockData*>(unit)) {
+    source.name = data->name;
+    source.body = &data->body;
+    source.symbols = &data->symbols;
+  } else {
+    auto* prog = static_cast<const Prog*>(unit);
+    source.body = &prog->body;
+    source.symbols = &prog->symbols;
+  }
+  auto has_star = [](const s::vector<s::string_view>& names) {
+    return s::ranges::find(names, "*") != names.end();
+  };
+  source.alternates = source.parameters != nullptr and
+                      has_star(*source.parameters);
+  for (const ASTNode* node : source.body->stmts) {
+    if (dynamic_cast<const Common*>(node) != nullptr) source.commons = true;
+    auto* entry = dynamic_cast<const Entry*>(node);
+    if (entry == nullptr) continue;
+    source.entries.push_back(entry);
+    source.alternates = source.alternates or has_star(entry->parameters);
+    if (source.function == nullptr) continue;
+    for (FunType type : {source.function->return_type, entry->rtype})
+      if (type.type == TY::CHARACTER and not type.varlen)
+        mEntryRoom = s::max(mEntryRoom,
+                            static_cast<s::uint32_t>(type.size));
+  }
+  return source;
+}
+
 void Compiler::collect_units(const TransUnit& file) {
   for (const ASTNode* unit : file.units) {
-    Source source{};
-    source.node = unit;
-    if (auto* sub = dynamic_cast<const Sub*>(unit)) {
-      source.name = sub->name;
-      source.body = &sub->body;
-      source.symbols = &sub->symbols;
-      source.parameters = &sub->parameters;
-    } else if (auto* f = dynamic_cast<const Function*>(unit)) {
-      source.name = f->name;
-      source.body = &f->body;
-      source.symbols = &f->symbols;
-      source.parameters = &f->parameters;
-      source.function = f;
-    } else if (auto* data = dynamic_cast<const BlockData*>(unit)) {
-      source.name = data->name;
-      source.body = &data->body;
-      source.symbols = &data->symbols;
-    } else {
-      auto* prog = static_cast<const Prog*>(unit);
-      source.body = &prog->body;
-      source.symbols = &prog->symbols;
-    }
-    auto has_star = [](const s::vector<s::string_view>& names) {
-      return s::ranges::find(names, "*") != names.end();
-    };
-    source.alternates = source.parameters != nullptr and
-                        has_star(*source.parameters);
-    for (const ASTNode* node : source.body->stmts) {
-      if (dynamic_cast<const Common*>(node) != nullptr) source.commons = true;
-      auto* entry = dynamic_cast<const Entry*>(node);
-      if (entry == nullptr) continue;
-      source.entries.push_back(entry);
-      source.alternates = source.alternates or has_star(entry->parameters);
-      if (source.function == nullptr) continue;
-      for (FunType type : {source.function->return_type, entry->rtype})
-        if (type.type == TY::CHARACTER and not type.varlen)
-          mEntryRoom = s::max(mEntryRoom,
-                              static_cast<s::uint32_t>(type.size));
-    }
+    Source source = unit_source(unit);
     if (source.parameters != nullptr) {
       mProcedures.try_emplace(SymbolTable::key(source.name), mFile.size(), 0,
                               NO_CELLS);
@@ -138,6 +143,7 @@ s::uint32_t Compiler::add_entry(const Source& source, FunType result) {
   unit.params = static_cast<s::uint32_t>(mChunk.refs.size()) - refs;
   mChunk.units.push_back(s::move(unit));
   mSources.push_back(source);
+  if (mSession != nullptr) mSession->callees.resize(mSources.size());
   return index;
 }
 
@@ -145,7 +151,8 @@ s::uint32_t Compiler::add_entry(const Source& source, FunType result) {
 s::uint32_t Compiler::unit_index(s::string_view name) {
   auto it = mProcedures.find(SymbolTable::key(name));
   if (it == mProcedures.end())
-    error("the procedure " + quoted(name) + " is not defined in the file");
+    error("the procedure " + quoted(name) + " is not defined" +
+          (mSession != nullptr ? " yet" : " in the file"));
   Procedure& procedure = it->second;
   if (procedure.unit == NO_CELLS) {
     const Source& source = mFile[procedure.source];
@@ -153,6 +160,7 @@ s::uint32_t Compiler::unit_index(s::string_view name) {
     if (unit.unit == NO_CELLS) unit.unit = add_unit(source);
     procedure.unit = unit.unit + static_cast<s::uint32_t>(procedure.entry);
   }
+  note_callee(procedure.unit);
   return procedure.unit;
 }
 
@@ -526,6 +534,8 @@ void Compiler::check_recursion(s::uint32_t first) {
   s::vector<s::vector<s::size_t>> callees(count);
   s::vector<s::size_t> callers(count);
   for (auto [from, to] : mUnit.references) {
+    // one of an earlier block of a session refers to none of this
+    if (to < first) continue;
     callees[from - first].push_back(to - first);
     ++callers[to - first];
   }
@@ -562,6 +572,7 @@ void Compiler::visit_function(const Call& node, StmtFunction& function) {
                                SymbolTable::key(name), type, type.size);
       function.params.push_back(cell);
     }
+    if (in_main()) mSession->undo.functions.push_back(&function);
     function.index = static_cast<s::uint32_t>(mChunk.functions.size());
     mChunk.functions.push_back(
         FunctionDesc{SymbolTable::key(definition.name), 0});
@@ -594,6 +605,9 @@ void Compiler::finish_function(const Call& node) {
     }
   }
   emit(Op::CALL_FUNC, {function.index});
+  // one of an earlier block: it calls what that knew
+  if (in_main() and function.index < mSession->undo.extent.functions)
+    mSession->goes_back = true;
   if (mFunction != nullptr)
     mUnit.references.emplace_back(mFunction->index, function.index);
   mCallEnd = mChunk.code.size();

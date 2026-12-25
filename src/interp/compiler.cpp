@@ -84,24 +84,6 @@ s::string literal_text(s::string_view text) {
   return out;
 }
 
-// Whether a branch may go to the statement.
-bool is_executable(const ASTNode* node) {
-  return dynamic_cast<const Assign*>(node) != nullptr or
-         dynamic_cast<const Continue*>(node) != nullptr or
-         dynamic_cast<const If*>(node) != nullptr or
-         dynamic_cast<const Do*>(node) != nullptr or
-         dynamic_cast<const DoWhile*>(node) != nullptr or
-         dynamic_cast<const IoStmt*>(node) != nullptr or
-         dynamic_cast<const Goto*>(node) != nullptr or
-         dynamic_cast<const ComputedGoto*>(node) != nullptr or
-         dynamic_cast<const ArithIf*>(node) != nullptr or
-         dynamic_cast<const AssignLabel*>(node) != nullptr or
-         dynamic_cast<const Stop*>(node) != nullptr or
-         dynamic_cast<const Pause*>(node) != nullptr or
-         dynamic_cast<const Return*>(node) != nullptr or
-         dynamic_cast<const Call*>(node) != nullptr;
-}
-
 // its value depends on the bounds of its argument
 bool is_shape_inquiry(s::string_view name) {
   return same_name(name, "SIZE") or same_name(name, "LBOUND") or
@@ -124,7 +106,7 @@ const Goto* conditional_goto(const If& node) {
 
 Chunk Compiler::compile(const TransUnit& file) {
   collect_units(file);
-  measure_areas();
+  measure_areas(0);
   auto main = s::find_if(mFile.begin(), mFile.end(), [](const Source& unit) {
     return dynamic_cast<const Prog*>(unit.node) != nullptr;
   });
@@ -136,11 +118,9 @@ Chunk Compiler::compile(const TransUnit& file) {
     if (mSources[i].node == nullptr) compile_intrinsic_unit(i);
     else if (not mSources[i].entry) compile_unit(i);
   initialize_others();
-  store_areas();
-  s::sort(mChunk.labels.begin(), mChunk.labels.end(),
-          [](const LabelTarget& a, const LabelTarget& b) {
-            return s::pair(a.label, a.enter) < s::pair(b.label, b.enter);
-          });
+  for (Area& area : mAreas)
+    if (area.offset != NO_CELLS) store_area(area);
+  s::ranges::sort(mChunk.labels, LabelTarget::before);
   return s::move(mChunk);
 }
 
@@ -345,9 +325,9 @@ s::uint32_t Compiler::allocate(
 {
   s::uint64_t align = storage_alignment(type);
   s::uint64_t offset = (mChunk.storage_size + align - 1) / align * align;
-  if (offset > MAX_STORAGE or size > MAX_STORAGE - offset)
+  if (offset > mStorageLimit or size > mStorageLimit - offset)
     error("the storage of " + quoted(name) + " exceeds the limit of " +
-          s::to_string(MAX_STORAGE) + " bytes for a program");
+          s::to_string(mStorageLimit) + " bytes for a program");
   mChunk.storage_size = offset + size;
   mChunk.variables.push_back(
       Variable{mUnitPrefix + s::string(name), size, type,
@@ -365,6 +345,7 @@ const Compiler::Cell& Compiler::cell(s::string_view name, FunType type) {
     return it->second;
   check_type(type);
   place_inquired(name);
+  if (in_main()) mSession->undo.cells.emplace_back(name);
   return mUnit.cells.emplace(name, new_cell(name, type)).first->second;
 }
 
@@ -1248,8 +1229,27 @@ void Compiler::define_param(const Param& node) {
 // statements
 // ------------------------------------------------------------------
 
-void Compiler::compile_body(const s::vector<ASTNode*>& body) {
-  push_stmt(SK::BLOCK, nullptr, &body);
+// Whether a branch may go to the statement.
+bool Compiler::is_executable(const ASTNode* node) {
+  return dynamic_cast<const Assign*>(node) != nullptr or
+         dynamic_cast<const Continue*>(node) != nullptr or
+         dynamic_cast<const If*>(node) != nullptr or
+         dynamic_cast<const Do*>(node) != nullptr or
+         dynamic_cast<const DoWhile*>(node) != nullptr or
+         dynamic_cast<const IoStmt*>(node) != nullptr or
+         dynamic_cast<const Goto*>(node) != nullptr or
+         dynamic_cast<const ComputedGoto*>(node) != nullptr or
+         dynamic_cast<const ArithIf*>(node) != nullptr or
+         dynamic_cast<const AssignLabel*>(node) != nullptr or
+         dynamic_cast<const Stop*>(node) != nullptr or
+         dynamic_cast<const Pause*>(node) != nullptr or
+         dynamic_cast<const Return*>(node) != nullptr or
+         dynamic_cast<const Call*>(node) != nullptr;
+}
+
+// The statements from index first on.
+void Compiler::compile_body(const s::vector<ASTNode*>& body, s::size_t first) {
+  push_stmt(SK::BLOCK, nullptr, &body, first);
   while (not mWork.empty()) {
     StmtTask task = mWork.back();
     mWork.pop_back();
@@ -1345,6 +1345,7 @@ void Compiler::statement(const ASTNode* node) {
     return file_statement(*n, Op::ENDFILE);
   if (auto* n = dynamic_cast<const Format*>(node)) {
     mUnit.format_nodes.emplace(n->label, n);
+    if (in_main()) mSession->undo.format_nodes.push_back(n->label);
     return;
   }
   if (auto* n = dynamic_cast<const Return*>(node))
@@ -1596,6 +1597,7 @@ void Compiler::close_loop() {
 void Compiler::define_label(const ASTNode* node) {
   if (not is_executable(node)) return;
   mUnit.labels[node->label] = LabelDef{here(), mOpenBlocks.back()};
+  if (in_main()) mSession->undo.labels.push_back(node->label);
   auto it = mUnit.terminals.find(node->label);
   if (it == mUnit.terminals.end() or it->second.loops.empty()) return;
   it->second.node = node;
@@ -1698,20 +1700,14 @@ void Compiler::resolve_labels() {
   auto end = s::unique(mUnit.assigned_labels.begin(),
                        mUnit.assigned_labels.end());
   mUnit.assigned_labels.erase(end, mUnit.assigned_labels.end());
-  auto add = [this](int label, s::uint32_t target, int block) {
-    const Block& b = mBlocks[block];
-    mChunk.labels.push_back(LabelTarget{label, target,
-                                        static_cast<s::uint32_t>(b.enter),
-                                        static_cast<s::uint32_t>(b.exit)});
-  };
   if (mUnit.assigned_gotos == 0) return;
   for (int label : mUnit.assigned_labels)
     if (auto it = mUnit.labels.find(label); it != mUnit.labels.end())
-      add(label, it->second.target, it->second.block);
+      add_label(label, it->second.target, it->second.block);
   for (const LandingLabel& l : mUnit.landing_labels)
     if (s::binary_search(mUnit.assigned_labels.begin(),
                          mUnit.assigned_labels.end(), l.label))
-      add(l.label, l.target, l.block);
+      add_label(l.label, l.target, l.block);
 }
 
 // ------------------------------------------------------------------
