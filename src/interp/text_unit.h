@@ -61,6 +61,7 @@ private:
   UnitReader mReader;
   UnitWriter mWriter;
   Mode mMode = Mode::IDLE;
+  bool mList = false;           // the READ is list-directed
   bool mOpenRecord = false;     // the last WRITE left its record open
   bool mDropped = false;        // the record of the last WRITE is lost;
                                 // BACKSPACE goes back over it

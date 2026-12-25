@@ -151,8 +151,6 @@ TEST(Compiler, UnsupportedFeaturesAreErrorsBeforeAnythingRuns) {
   for (const Unsupported& c : std::initializer_list<Unsupported>{
            {{"PRINT *, 1", "PRINT *, CTIME(1)", "END"},
             "line 2: the intrinsic function 'CTIME' is not supported yet"},
-           {{"READ *, I", "END"},
-            "line 1: list-directed input is not supported yet"},
            {{"REAL*16 X", "X = 1", "END"},
             "line 2: the type REAL*16 is not supported yet"},
            {{"COMPLEX*32 X", "PRINT *, X", "END"},

@@ -81,8 +81,8 @@ TEST(Call, CompileErrors) {
        "line 2: the procedure 'G' is not defined in the file"},
       {{"F(X) = G(X)", "G(X) = F(X)", "Y = F(1.0)", "END"},
        "line 1: the statement function 'F' refers to itself"},
-      {{"CALL S", "END", "SUBROUTINE S", "READ *, I", "END"},
-       "line 4: list-directed input is not supported yet"}}, 1);
+      {{"CALL S", "END", "SUBROUTINE S", "PRINT *, CTIME(1)", "END"},
+       "line 4: the intrinsic function 'CTIME' is not supported yet"}}, 1);
 }
 
 // No more than gfortran -fcheck=recursion allows.

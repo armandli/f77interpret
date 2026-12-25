@@ -11,13 +11,12 @@ void UnitReader::start(s::int64_t offset) {
   mStart = mNext = mFilled = 0;
   mBase = offset;
   mRead = FIRST_READ;
-  mCut = false;
+  mFound = mCut = false;
 }
 
 bool UnitReader::load() {
   if (mPastEnd)
     return fail(IoError::AFTER_END, "the file is positioned after its end");
-  // a line is searched once, however many carriage returns it has
   if (not mCut and not find_line()) return false;
   const char* data = mData.get();
   s::size_t end = mLineEnd;
@@ -37,7 +36,23 @@ bool UnitReader::load() {
   return true;
 }
 
+bool UnitReader::open_line() {
+  if (mPastEnd)
+    return fail(IoError::AFTER_END, "the file is positioned after its end");
+  if (mReady) mStart += s::min(mPos, mLength);
+  start_record();
+  mCut = false;
+  if (not find_line()) return false;
+  mText = mData.get() + mStart;
+  mLength = mLineEnd - mStart;
+  mFixed = 0;
+  mReady = true;
+  return true;
+}
+
 bool UnitReader::find_line() {
+  // a line is searched once, however many statements read it
+  if (mFound and (mStart < mLineEnd or not ends_file())) return true;
   s::size_t searched = 0;       // bytes of the line without a newline
   for (;;) {
     const char* from = mData.get() + mStart + searched;
@@ -47,7 +62,7 @@ bool UnitReader::find_line() {
     if (newline != nullptr) {
       mLineEnd = static_cast<s::size_t>(newline - mData.get());
       mNext = mLineEnd + 1;
-      return true;
+      return mFound = true;
     }
     searched += left;
     s::int64_t count = fill();
@@ -61,7 +76,7 @@ bool UnitReader::find_line() {
       return fail(IoError::END_OF_FILE, "the file has no more records");
     }
     mLineEnd = mNext = mFilled;
-    return true;
+    return mFound = true;
   }
 }
 
@@ -104,6 +119,7 @@ void UnitReader::next_record() {
   // at a carriage return only what a field reached is over
   mCut = mCut and mHitEnd;
   mStart = mCut ? mStart + mLength + 1 : mNext;
+  mFound = mFound and mCut;
   start_record();
 }
 
@@ -133,22 +149,24 @@ bool UnitReader::backspace() {
     --at;
   if (at == 0 and mBase != 0) return false;
   mStart = at;
-  mCut = false;
+  mFound = mCut = false;
   start_record();
   return true;
 }
 
 int UnitReader::get() {
   s::size_t& next = mReady ? mNext : mStart;
-  if (not mReady) mCut = false;
+  if (not mReady) mFound = mCut = false;
   if (next == mFilled and fill() <= 0) return -1;
   return static_cast<unsigned char>(mData.get()[next++]);
 }
 
+bool InternalReader::open_line() {
+  return mLeft == 0 ? fail_end() : ready();
+}
+
 bool InternalReader::load() {
-  if (mLeft == 0 and mArray)
-    return fail(IoError::END_OF_FILE,
-                "the input has more records than the internal file");
+  if (mLeft == 0 and mArray) return fail_end();
   mLength = mLeft == 0 ? 0 : mSize;
   mReady = true;
   return true;

@@ -28,7 +28,7 @@ or any authentication tokens.
 | `--debug-bytecode` | flag, needs a file | print the bytecode without running it (`Config::debug_bytecode`) |
 | `--debug-trace` | flag, needs a file | value stack and instruction to stderr before each step (`Config::debug_trace`) |
 
-## Execution (ADR-047 to ADR-055)
+## Execution (ADR-047 to ADR-056)
 
 | Key | Value | Notes |
 |-----|-------|-------|
@@ -43,6 +43,7 @@ or any authentication tokens.
 | Input buffer | 65536 bytes per unit | `UnitReader::BUFFER_SIZE`; grows for a longer record; the first read after a move takes 4096 (`FIRST_READ`) |
 | Longest record | 2147483647 bytes | `UnitWriter::MAX_RECORD`, formatted output: beyond it end of record (IOSTAT -2); `UnitReader::MAX_RECORD`: EFBIG |
 | RECL= | 1 to 2147483647 bytes | needed with ACCESS='DIRECT'; the default of others has no limit, INQUIRE gives 9223372034707292159, 2147483647 in INTEGER*4 (`IoUnit::NO_RECL`) |
+| Repeat count of list-directed input | 1 to 200000000 | `ListInput::MAX_REPEAT`, as libgfortran; 5010 beyond |
 | Unformatted sequential records | 4 bytes before and after, little-endian; at most 2147483639 bytes in a part | `MarkedUnit::MAX_PART`, as libgfortran |
 | Window of direct and unformatted files | 65536 bytes per unit | `FileBuffer::CAPACITY`; larger pieces go to the file directly; the first read after a move takes 4096 (`FIRST_READ`) |
 | Units | 0 to 2147483647 | 0 is the error stream, 5 and 6 standard input and output; others are fort.N in the current directory without an OPEN |

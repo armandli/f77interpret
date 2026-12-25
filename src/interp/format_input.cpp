@@ -11,15 +11,9 @@ namespace f77i {
 
 namespace {
 
-// as much of a wrong field as a message shows
-constexpr s::size_t MAX_SHOWN = 40;
 // The largest exponent libgfortran takes, after the decimals and the scale
 // factor.
 constexpr int MAX_EXPONENT = 9999;
-
-char upper(char c) {
-  return c >= 'a' and c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
-}
 
 bool is_letter_or_digit(char c) {
   return (c >= '0' and c <= '9') or (upper(c) >= 'A' and upper(c) <= 'Z');
@@ -28,13 +22,6 @@ bool is_letter_or_digit(char c) {
 s::string_view skip_blanks(s::string_view text) {
   text.remove_prefix(s::min(text.find_first_not_of(' '), text.size()));
   return text;
-}
-
-// Whether text starts with word, which is in upper case.
-bool starts_with_word(s::string_view text, s::string_view word) {
-  return text.size() >= word.size() and
-         s::equal(word.begin(), word.end(), text.begin(),
-                  [](char a, char b) { return a == upper(b); });
 }
 
 // the value of a digit in any base; one out of range for another character
@@ -186,12 +173,6 @@ void FormatInput::item(TY type, s::size_t size, unsigned char* to) {
     fail(IoError::END_OF_RECORD, "the record ends within a field, which '$' "
          "does not allow");
   advance(false);
-}
-
-void FormatInput::bad_value(s::string_view text, s::string_view what) {
-  s::string shown(text.substr(0, MAX_SHOWN));
-  if (text.size() > MAX_SHOWN) shown += "...";
-  fail(IoError::READ_VALUE, "'" + shown + "' is not " + s::string(what));
 }
 
 // Blanks in front are nothing, others zeros (BZ) or nothing; so are those

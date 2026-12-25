@@ -47,7 +47,9 @@ Done before: BLOCK DATA (interp-procedures, slice B), ASSIGN and assigned GO TO 
 
 ## interp-list-read
 
-list-directed READ (READ *, READ(*,*), READ(5,*)) from unit 5: separators, repeat counts, null values, slashes, quoted strings over records, conversion errors and END=; PAUSE reads the same stream. Fits in as an `InputEditor` over the `RecordReader` of the unit or internal file (ADR-052); `Compiler::io_statement` rejects it now
+list-directed READ (READ *, READ(*,*), READ(5,*)) from unit 5: separators, repeat counts, null values, slashes, quoted strings over records, conversion errors and END=; PAUSE reads the same stream
+
+Done (ADR-056): `ListInput`, for standard input, all formatted sequential files and internal files: INTEGER, REAL, COMPLEX, LOGICAL and CHARACTER values of all kinds in the forms libgfortran takes, r*, null values and slashes over items, arrays and lines, its IOSTAT= values and its position after a statement and after an error; terminals and pipes are read no further than needed. Differences, all where libgfortran loses input, are in ADR-056 (6)
 
 ## interp-repl
 

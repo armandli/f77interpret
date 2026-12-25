@@ -34,8 +34,9 @@ add_executable(interp_test association_test.cpp call_test.cpp
     compiler_test.cpp data_test.cpp
     direct_test.cpp file_test.cpp format_input_test.cpp
     format_output_test.cpp inquire_test.cpp intrinsic_test.cpp
-    list_output_test.cpp real_text_test.cpp record_reader_test.cpp
-    record_writer_test.cpp unformatted_test.cpp vm_test.cpp)
+    list_input_test.cpp list_output_test.cpp real_text_test.cpp
+    record_reader_test.cpp record_writer_test.cpp unformatted_test.cpp
+    vm_test.cpp)
 target_include_directories(interp_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(interp_test PRIVATE
     GTest::gtest_main
@@ -119,6 +120,13 @@ add_test(NAME cli_run_reads_file
 set_tests_properties(cli_run_reads_file PROPERTIES
     PASS_REGULAR_EXPRESSION
     "^           1           2           0           1           0\nexit=0\n$")
+# list-directed READ waits for no line that it has no item for: the pipe
+# stays open
+add_test(NAME cli_run_reads_open_pipe
+    COMMAND sh -c "f=$(mktemp -u) && mkfifo $f && exec 3<>$f && printf \"1 2 3\\n'a\\nb'\\n4\\n\" >&3 && $<TARGET_FILE:f77interpret> ${CMAKE_CURRENT_SOURCE_DIR}/run_list.f < $f 2>&1; echo exit=$?; rm -f $f")
+set_tests_properties(cli_run_reads_open_pipe PROPERTIES TIMEOUT 10
+    PASS_REGULAR_EXPRESSION
+    "^           1           2 ab           4\nexit=0\n$")
 # a standard stream that is closed at the start: its descriptor goes to no
 # file of the program
 foreach(closed "1 >&-" "2 2>&-" "0 <&-" "012 <&- >&- 2>&-")
