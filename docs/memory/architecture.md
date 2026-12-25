@@ -1826,6 +1826,7 @@ classDiagram
         +truncate(offset int64_t) bool
         +size() int64_t
         +is_file() bool
+        +keeps_whole_lines() bool
         +descriptor() int
         +close() bool
     }
@@ -1839,6 +1840,7 @@ classDiagram
         +OutputStream(out ostream, descriptor int)
         -bool mMoves
         -bool mFile
+        -bool mAppends
     }
     class SP {
         <<enumeration>>

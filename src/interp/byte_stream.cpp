@@ -22,6 +22,20 @@ s::int64_t size_of(int descriptor) {
   return ::fstat(descriptor, &file) == 0 ? file.st_size : -1;
 }
 
+// A device that has offsets but no size (/dev/null) ends anywhere, although
+// the system refuses it.
+bool end_at(int descriptor, s::int64_t offset) {
+  if (::ftruncate(descriptor, offset) == 0) return true;
+  int error = errno;
+  struct stat file;
+  bool ends = error == EINVAL and ::fstat(descriptor, &file) == 0 and
+              S_ISCHR(file.st_mode) and
+              (::fcntl(descriptor, F_GETFL) & O_ACCMODE) != O_RDONLY and
+              ::lseek(descriptor, 0, SEEK_CUR) >= 0;
+  errno = error;
+  return ends;
+}
+
 } // namespace
 
 IoStatus system_error(s::string_view what) {
@@ -81,7 +95,7 @@ bool FileStream::seek_end() {
 }
 
 bool FileStream::truncate(s::int64_t offset) {
-  return ::ftruncate(mDescriptor, offset) == 0;
+  return end_at(mDescriptor, offset);
 }
 
 s::int64_t FileStream::size() const {
@@ -110,15 +124,17 @@ OutputStream::OutputStream(s::ostream& out, int descriptor)
   mMoves = out.rdbuf() == standard.rdbuf() and
            ::lseek(descriptor, 0, SEEK_CUR) >= 0;
   struct stat file;
-  mFile = mMoves and ::fstat(descriptor, &file) == 0 and
-          S_ISREG(file.st_mode) and
-          (::fcntl(descriptor, F_GETFL) & O_APPEND) == 0;
+  if (not mMoves or ::fstat(descriptor, &file) != 0 or
+      not S_ISREG(file.st_mode))
+    return;
+  mAppends = (::fcntl(descriptor, F_GETFL) & O_APPEND) != 0;
+  mFile = not mAppends;
 }
 
 s::int64_t OutputStream::offset() {
   if (not mMoves) return -1;
   mOut.flush();
-  return ::lseek(mDescriptor, 0, SEEK_CUR);
+  return mAppends ? size() : ::lseek(mDescriptor, 0, SEEK_CUR);
 }
 
 bool OutputStream::seek(s::int64_t offset) {
@@ -136,8 +152,8 @@ bool OutputStream::seek_end() {
 }
 
 bool OutputStream::truncate(s::int64_t offset) {
-  return mFile ? ::ftruncate(mDescriptor, offset) == 0
-               : ByteStream::truncate(offset);
+  return mMoves and not mAppends ? end_at(mDescriptor, offset)
+                                 : ByteStream::truncate(offset);
 }
 
 s::int64_t OutputStream::size() const {

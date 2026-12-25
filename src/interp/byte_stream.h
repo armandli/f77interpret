@@ -36,6 +36,8 @@ struct ByteStream {
   virtual bool is_file() const { return false; }
   // that size, negative after an error; 0 for others
   virtual s::int64_t size() const { return 0; }
+  // Whether the part of a line that a failed write leaves is taken back.
+  virtual bool keeps_whole_lines() const { return is_file(); }
   // the system's number of the file, -1 if it has none
   virtual int descriptor() const { return -1; }
   virtual bool close() { return true; }
@@ -102,6 +104,8 @@ struct OutputStream final : ByteStream {
   bool truncate(s::int64_t offset) override;
   // not one that is open for appending: what it had stays
   bool is_file() const override { return mFile; }
+  // that would take the offset before every write
+  bool keeps_whole_lines() const override { return false; }
   s::int64_t size() const override;
   int descriptor() const override { return mDescriptor; }
 
@@ -110,6 +114,7 @@ private:
   int mDescriptor;
   bool mMoves = false;          // it has offsets
   bool mFile = false;
+  bool mAppends = false;        // every write goes to the end of the file
 };
 
 } // namespace f77i

@@ -71,7 +71,7 @@ void UnitWriter::abandon() {
 }
 
 void UnitWriter::put(s::string_view text) {
-  bool file = mOut.is_file();
+  bool file = mOut.keeps_whole_lines();
   s::int64_t start = file ? mOut.offset() : -1;
   if (start != mAt) mLine = start;
   s::size_t written = mOut.write(text.data(), text.size());

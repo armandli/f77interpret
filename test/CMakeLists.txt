@@ -206,11 +206,16 @@ add_test(NAME cli_system_output_order
 set_tests_properties(cli_system_output_order PROPERTIES PASS_REGULAR_EXPRESSION
     "^           1\n2\n           3\n4\n           5\n$")
 # standard output has offsets when it is a file; one that is open for
-# appending keeps what it had
+# appending keeps what it had, and FTELL is its size
 add_test(NAME cli_seek_output
-    COMMAND sh -c "d=$(mktemp -d) && printf '      PRINT *, 123\n      WRITE(0, *) FTELL(6)\n      CALL FSEEK(6, 2, 0, I)\n      PRINT *, 4\n      WRITE(0, *) I, FTELL(6)\n      REWIND 6\n      PRINT *, 5\n      END\n' > $d/a.f; printf 'old\n' > $d/new; cp $d/new $d/old; $<TARGET_FILE:f77interpret> $d/a.f 2>&1 > $d/new; $<TARGET_FILE:f77interpret> $d/a.f 2> $d/err >> $d/old; cat $d/new $d/old; rm -r $d")
+    COMMAND sh -c "d=$(mktemp -d) && f=${CMAKE_CURRENT_SOURCE_DIR}/seek_output.f; $<TARGET_FILE:f77interpret> $f 2>&1 > $d/new; cat $d/new; echo old > $d/old; $<TARGET_FILE:f77interpret> $f 2>&1 >> $d/old; cat $d/old; rm -r $d")
 set_tests_properties(cli_seek_output PROPERTIES PASS_REGULAR_EXPRESSION
-    "^                   13\n           0                   15\n           5\nold\n         123\n           4\n           5\n$")
+    "^          13                   13  APPEND  \n           0          15                   15\n           9           0           0\n           5\n          17                   17  ASIS    \n           0          30                   30\n           9           0          22\nold\n         123\n           4\n           5\n           6\n$")
+# a device ends anywhere
+add_test(NAME cli_endfile_null_device
+    COMMAND sh -c "f=$(mktemp) && printf '      PRINT *, 1\n      ENDFILE 6\n      OPEN (10, FILE=\"/dev/null\")\n      WRITE (10, *) 1\n      ENDFILE (10, IOSTAT=I)\n      CLOSE (10)\n      OPEN (10, FILE=\"/dev/null\", ACTION=\"READ\")\n      ENDFILE (10, IOSTAT=J)\n      WRITE (0, *) I, J\n      END\n' > $f; $<TARGET_FILE:f77interpret> $f 2>&1 > /dev/null; echo exit=$?; rm -f $f")
+set_tests_properties(cli_endfile_null_device PROPERTIES
+    PASS_REGULAR_EXPRESSION "^           0          22\nexit=0\n$")
 add_test(NAME cli_bad_codepoint
     COMMAND sh -c "$<TARGET_FILE:f77interpret> --codepoint UTF9 2>&1; echo exit=$?")
 set_tests_properties(cli_bad_codepoint PROPERTIES PASS_REGULAR_EXPRESSION
