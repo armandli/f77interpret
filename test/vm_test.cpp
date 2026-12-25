@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <interp_fixture.h>
+#include <temp_directory.h>
 
 // Execution of the main program (ADR-047). Expected output comes from
 // gfortran -std=legacy (GCC 16); run-time errors are f77interpret's own.
@@ -30,7 +31,10 @@ std::string file_text(const std::string& path) {
   return text.str();
 }
 
-struct Programs : testing::TestWithParam<const char*> {};
+// some write files
+struct Programs : testing::TestWithParam<const char*> {
+  interp_test::TempDirectory directory;
+};
 
 } // namespace
 
@@ -53,16 +57,17 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Values("array_arguments", "arrays", "block_data", "branches",
                     "calls", "character_arguments", "common",
                     "common_blanks", "complex_underflow", "conversions",
-                    "data", "do_loops", "format_control",
+                    "data", "do_loops", "file_units", "format_control",
                     "format_descriptors", "format_reals",
                     "hollerith", "integer_constants", "integration",
-                    "internal_files",
+                    "internal_files", "internal_reads",
                     "intrinsic_arguments", "intrinsic_arrays",
                     "intrinsic_dummies",
                     "intrinsic_expressions", "intrinsic_inquiries",
                     "intrinsic_names", "intrinsic_text", "intrinsic_values",
                     "items", "linear_solver", "operators",
-                    "output_status", "reals", "run_time_formats",
+                    "output_status", "read_fields", "read_records",
+                    "reals", "run_time_formats",
                     "shared_terminals", "statement_functions", "table",
                     "word_count"),
     [](const testing::TestParamInfo<const char*>& info) {
@@ -272,8 +277,8 @@ TEST(VM, RuntimeErrors) {
             "line 2: the step of a DO loop is zero"},
            {{"DO 10 X = 1, 5, Y", "   10 CONTINUE", "END"},
             "line 1: the step of a DO loop is zero"},
-           {{"I = 7", "WRITE (I, *) 1", "END"},
-            "line 2: output to unit 7 is not supported yet"},
+           {{"I = -7", "WRITE (I, *) 1", "END"},
+            "line 2: -7 is no unit number"},
            {{"IF (N .GT. 0) ASSIGN 10 TO J", "GO TO J", "   10 END"},
             "line 2: the variable of the assigned GO TO holds 0, no label it "
             "may branch to"},

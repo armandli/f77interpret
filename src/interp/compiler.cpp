@@ -87,18 +87,8 @@ s::string literal_text(s::string_view text) {
 // The statement's keyword, for messages; empty for a node that is not an
 // executable statement.
 s::string_view statement_name(const ASTNode* node) {
-  if (dynamic_cast<const Read*>(node) != nullptr) return "the READ statement";
-  if (dynamic_cast<const Open*>(node) != nullptr) return "the OPEN statement";
-  if (dynamic_cast<const Close*>(node) != nullptr)
-    return "the CLOSE statement";
   if (dynamic_cast<const Inquire*>(node) != nullptr)
     return "the INQUIRE statement";
-  if (dynamic_cast<const Rewind*>(node) != nullptr)
-    return "the REWIND statement";
-  if (dynamic_cast<const Backspace*>(node) != nullptr)
-    return "the BACKSPACE statement";
-  if (dynamic_cast<const Endfile*>(node) != nullptr)
-    return "the ENDFILE statement";
   if (dynamic_cast<const Equivalence*>(node) != nullptr)
     return "the EQUIVALENCE statement";
   if (dynamic_cast<const Entry*>(node) != nullptr)
@@ -1298,15 +1288,17 @@ void Compiler::compile_body(const s::vector<ASTNode*>& body) {
 
     break; case SK::ITEMS:
       if (task.index == task.list->size()) break;
-      push_stmt(SK::ITEMS, nullptr, task.list, task.index + 1);
-      output_item((*task.list)[task.index]);
+      push_stmt(SK::ITEMS, task.node, task.list, task.index + 1);
+      io_item(static_cast<const IoStmt&>(*task.node),
+              (*task.list)[task.index]);
 
     break; case SK::IMPLIED_END:
       emit_next(static_cast<const ImpliedDo*>(task.node)->variable);
       close_loop();
+      if (task.index != 0) patch(task.index);
 
     break; case SK::IO_END:
-      output_end(static_cast<const IoStmt&>(*task.node));
+      io_end(static_cast<const IoStmt&>(*task.node));
 
     break; default:
       assert(false); // should never get here
@@ -1349,8 +1341,19 @@ void Compiler::statement(const ASTNode* node) {
   if (auto* n = dynamic_cast<const Pause*>(node))
     return stop(n->message, true);
   if (dynamic_cast<const Print*>(node) != nullptr or
-      dynamic_cast<const Write*>(node) != nullptr)
+      dynamic_cast<const Write*>(node) != nullptr or
+      dynamic_cast<const Read*>(node) != nullptr)
     return io_statement(static_cast<const IoStmt&>(*node));
+  if (auto* n = dynamic_cast<const Open*>(node))
+    return file_statement(*n, Op::OPEN);
+  if (auto* n = dynamic_cast<const Close*>(node))
+    return file_statement(*n, Op::CLOSE);
+  if (auto* n = dynamic_cast<const Rewind*>(node))
+    return file_statement(*n, Op::REWIND);
+  if (auto* n = dynamic_cast<const Backspace*>(node))
+    return file_statement(*n, Op::BACKSPACE);
+  if (auto* n = dynamic_cast<const Endfile*>(node))
+    return file_statement(*n, Op::ENDFILE);
   if (auto* n = dynamic_cast<const Format*>(node)) {
     mUnit.format_nodes.emplace(n->label, n);
     return;

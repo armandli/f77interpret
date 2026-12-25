@@ -99,7 +99,8 @@ protected:
   struct StmtTask {
     const ASTNode* node;
     const s::vector<ASTNode*>* list;  // BLOCK, ITEMS
-    s::size_t index;          // of the next statement, item or branch
+    s::size_t index;          // of the next statement, item or branch; for
+                              // IMPLIED_END a word to patch with the end, or 0
     SK kind;
   };
 
@@ -805,10 +806,19 @@ protected:
   void stop(const ASTNode* message, bool pause);
   // I/O (compiler_io.cpp)
   void io_statement(const IoStmt& node);
-  bool output_unit(const ASTNode* unit);
-  void output_format(const IoStmt& node, const IoSpec& spec);
+  void file_statement(const IoStmt& node, Op op);
+  void check_spec(IOS kind, const Constant& value) const;
+  static s::uint32_t handled_errors(const IoStmt& node);
+  bool push_iostat(const IoStmt& node);
+  void emit_iostat(const IoStmt& node);
+  bool io_unit(const ASTNode* unit, int standard);
+  void io_format(const IoStmt& node, const IoSpec& spec);
+  void io_item(const IoStmt& node, const ASTNode* item);
+  void input_item(const ASTNode* item);
   void output_item(const ASTNode* item);
-  void output_end(const IoStmt& node);
+  void io_end(const IoStmt& node);
+  // the jumps to the labels of ERR= and END=
+  void error_jumps(const IoStmt& node);
   void compile_ref(const ASTNode* variable);
   s::uint32_t array_index(const ASTNode& array);
   s::uint32_t format_index(int label);

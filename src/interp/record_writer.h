@@ -7,9 +7,11 @@
 #include <cstring>
 
 #include <memory>
-#include <ostream>
+#include <utility>
 
 #include <alias.h>
+#include <byte_stream.h>
+#include <io_error.h>
 
 namespace f77i {
 
@@ -68,20 +70,15 @@ protected:
 // The records of a file: they collect in a buffer that flush() writes out.
 struct UnitWriter final : RecordWriter {
   // each_record: flush after every record (a terminal)
-  explicit UnitWriter(s::ostream& out, bool each_record = false);
+  explicit UnitWriter(ByteStream& out, bool each_record = false)
+    : mOut(out), mEachRecord(each_record) {}
 
-  // Whether a statement writes to the unit.
-  bool is_busy() const { return mBusy; }
-  // One starts; it goes on in the record that one before it left open.
-  // stream: it never moves to the left, so that parts of a long record may
-  // be written before its end.
-  void open(bool stream) {
-    mStream = stream;
-    mOpenEnd = false;
-    mBusy = true;
-  }
-  // a statement ends by an error it handles: its record stays open
-  void leave() { mBusy = false; }
+  // A statement starts; it goes on in the record that one before it left
+  // open. stream: it never moves to the left, so that parts of a long record
+  // may be written before its end.
+  void open(bool stream);
+  // '$' was used
+  bool is_kept() const { return mOpenEnd; }
   void keep_open() override { mOpenEnd = true; }
   bool next_record() override;
   void end_statement() override;
@@ -89,6 +86,13 @@ struct UnitWriter final : RecordWriter {
   void abandon();
   // writes the records that have ended
   void flush() { write(static_cast<s::size_t>(mStart - mData.get())); }
+  bool failed() const { return mStatus.failed(); }
+  // The first error of a write since the last call. What was not written is
+  // lost.
+  IoStatus take_status() {
+    if (not mStatus.failed()) return {};
+    return s::exchange(mStatus, IoStatus{});
+  }
 
 private:
   struct Free {
@@ -104,10 +108,10 @@ private:
   // writes the first count bytes of the buffer
   void write(s::size_t count);
 
-  s::ostream& mOut;
+  ByteStream& mOut;
   s::unique_ptr<char, Free> mData;
+  IoStatus mStatus;
   bool mEachRecord;
-  bool mBusy = false;
   bool mStream = false;
   bool mOpenEnd = false;
   bool mPartial = false;        // some of the open record is written

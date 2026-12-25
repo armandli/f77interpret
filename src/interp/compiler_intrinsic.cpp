@@ -767,9 +767,9 @@ bool Compiler::intrinsic_call(const Call& node) {
     check_count(0, 0);
     emit(Op::ABORT);
   } else if (name == "FLUSH") {
-    // there is no unit but one yet
     check_count(0, 1);
-    if (args.empty()) push_constant(Constant{}, WIDE);
+    // all units
+    if (args.empty()) push_constant(Constant{.integer = -1}, WIDE);
     else subroutine_argument(node, 0, WIDE);
     pop_operand();
     emit(Op::FLUSH);

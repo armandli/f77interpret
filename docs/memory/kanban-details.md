@@ -29,9 +29,9 @@ FORMAT execution with format reversion, internal files, file units, sequential a
 
 Slice A, done (ADR-051): formatted output by WRITE and PRINT to unit 6, `*` and internal files; formats of FORMAT statements, constants, CHARACTER values, arrays, array elements and assigned labels; list-directed output to internal files; IOSTAT= and ERR= on these statements
 
-Slice B, open: units other than 6 (also through a variable: opcode UNIT and `Compiler::output_unit`), OPEN, CLOSE, REWIND, BACKSPACE, ENDFILE, formatted READ from files, standard input and internal files, END=. `UnitWriter` is one unit; a unit table replaces `VM::mStdout`, and `OutputControl` then names the unit. `FormatWalker` and `FormatCode` serve input too; an input editor needs its own positions, BN, BZ and the digits of a Hollerith item in the format. ACCESS='APPEND' is sequential access positioned at the end, STATUS='REPLACE', ACTION= and POSITION= (IOS::ACTION, IOS::POSITION) come from parser-io-followups-2. IOSTAT= values of file errors go into `IoError`; READ must store IOSTAT= and jump as OUT_BEGIN and JUMP_ERROR do, END= only for -1
+Slice B, done (ADR-052): a unit table with 0, 5 and 6 connected and fort.N without an OPEN, units from constants and expressions; OPEN (UNIT, FILE, STATUS, ACCESS SEQUENTIAL and APPEND, FORM='FORMATTED', BLANK, ACTION, POSITION, IOSTAT, ERR) also of connected units, CLOSE, REWIND, BACKSPACE, ENDFILE; formatted READ from files, standard input and internal files with all descriptors of F77 and those of gfortran the parser takes, END=, ERR= and IOSTAT=; list-directed WRITE to files; FLUSH of units; PAUSE and unit 5 share standard input
 
-Slice C, open: direct access (REC=), unformatted I/O, INQUIRE (after ACCESS='APPEND', ACCESS= returns SEQUENTIAL and POSITION= APPEND, as gfortran)
+Slice C, open: direct access (REC=, RECL=), unformatted I/O, INQUIRE of units and files (`IoUnit` has the name, status and actions it reports; `UnitTable::open_file` refuses ACCESS='DIRECT' and FORM='UNFORMATTED' until then; after ACCESS='APPEND', ACCESS= returns SEQUENTIAL and POSITION= APPEND, as gfortran)
 
 Small gaps: gfortran rejects a constant format with `G0.0` ("Positive width required"), the parser takes it; a run-time format may not have `DC DP RN` and the other descriptors of Fortran 2003, nor `*(...)`, as in ADR-032
 
@@ -41,7 +41,7 @@ EQUIVALENCE, ENTRY, alternate returns, ASSIGN and assigned GOTO; EQUIVALENCE bet
 
 ## interp-list-read
 
-list-directed READ (READ *, READ(*,*), READ(5,*)) from unit 5: separators, repeat counts, null values, slashes, quoted strings over records, conversion errors and END=; PAUSE reads the same stream
+list-directed READ (READ *, READ(*,*), READ(5,*)) from unit 5: separators, repeat counts, null values, slashes, quoted strings over records, conversion errors and END=; PAUSE reads the same stream. Fits in as an `InputEditor` over the `RecordReader` of the unit or internal file (ADR-052); `Compiler::io_statement` rejects it now
 
 ## interp-repl
 

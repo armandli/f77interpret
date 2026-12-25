@@ -12,66 +12,15 @@ namespace f77i {
 
 void FormatOutput::begin(RecordWriter& out, const FormatCode& code) {
   start(out);
-  mCode = &code;
-  mNext = nullptr;
   mScale = 0;
-  mMoved = mPlus = mReverts = mReverted = false;
-  if (not code.error.empty()) return fail(IoError::FORMAT, code.error);
-  mWalker.start(code);
-  advance(false);
+  mMoved = mPlus = false;
+  start_format(code);
 }
 
 // ------------------------------------------------------------------
 // the format
 // ------------------------------------------------------------------
 
-const FormatItem* FormatOutput::descriptor() {
-  if (failed()) return nullptr;
-  if (mNext == nullptr or mReverted) advance(true);
-  if (failed()) return nullptr;
-  move();
-  return mNext;
-}
-
-void FormatOutput::advance(bool item) {
-  if (mReverted and item) {
-    mReverted = false;
-    next_record();
-    if (failed() or mNext != nullptr) return;
-  }
-  while (not failed()) {
-    const FormatItem* next = mWalker.next();
-    if (next == nullptr) {
-      if (not mReverts) {
-        if (item)
-          fail(IoError::FORMAT, "the format has no edit descriptor for an "
-               "item of the output list");
-        // gfortran begins again with the first item
-        mWalker.start(*mCode);
-        return;
-      }
-      mWalker.revert();
-      mReverts = false;
-      mReverted = true;
-      if (not item) return;
-      mReverted = false;
-      next_record();
-      continue;
-    }
-    if (is_data(next->kind)) {
-      mReverts = true;
-      mNext = next;
-      return;
-    }
-    if (next->kind == FD::COLON) {
-      if (not item) return;
-      continue;
-    }
-    control(*next);
-  }
-}
-
-// An item that edits none of the list.
 void FormatOutput::control(const FormatItem& item) {
   s::size_t at = mMoved ? mTarget : mOut->position();
   auto distance = static_cast<s::size_t>(s::max(item.width, 0));
@@ -136,12 +85,6 @@ char* FormatOutput::place(s::size_t size) {
   return take(size);
 }
 
-void FormatOutput::wrong_item(const FormatItem& item, s::string_view type) {
-  fail(IoError::FORMAT, "the edit descriptor " +
-       format_items_text({}, {&item, 1}) + " does not take " +
-       s::string(type) + " item");
-}
-
 // ------------------------------------------------------------------
 // items
 // ------------------------------------------------------------------
@@ -149,7 +92,7 @@ void FormatOutput::wrong_item(const FormatItem& item, s::string_view type) {
 void FormatOutput::integer(s::int64_t value, s::size_t size) {
   const FormatItem* item = descriptor();
   if (item == nullptr) return;
-  mNext = nullptr;
+  use_descriptor();
   auto bits = static_cast<s::uint64_t>(value);
   if (size < 8) bits &= (s::uint64_t{1} << (8 * size)) - 1;
   if (item->kind == FD::I or item->kind == FD::G) put_integer(*item, value);
@@ -161,7 +104,7 @@ void FormatOutput::integer(s::int64_t value, s::size_t size) {
 void FormatOutput::logical(bool value, s::size_t size) {
   const FormatItem* item = descriptor();
   if (item == nullptr) return;
-  mNext = nullptr;
+  use_descriptor();
   if (item->kind == FD::L or item->kind == FD::G) put_logical(*item, value);
   else if (not put_bits(*item, value ? 1 : 0, size))
     wrong_item(*item, "a LOGICAL");
@@ -175,7 +118,7 @@ void FormatOutput::real_item(
 {
   const FormatItem* item = descriptor();
   if (item == nullptr) return;
-  mNext = nullptr;
+  use_descriptor();
   bool number = item->kind >= FD::F and item->kind <= FD::G;
   if (number) {
     RealEdit edit{item->width, item->digits, item->exponent, mScale,
@@ -203,7 +146,7 @@ void FormatOutput::real_item(
 void FormatOutput::text(s::string_view value) {
   const FormatItem* item = descriptor();
   if (item == nullptr) return;
-  mNext = nullptr;
+  use_descriptor();
   s::uint64_t first = value.empty()
       ? 0 : static_cast<unsigned char>(value.front());
   if (item->kind == FD::A or item->kind == FD::G) put_text(*item, value);

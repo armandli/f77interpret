@@ -28,7 +28,7 @@ or any authentication tokens.
 | `--debug-bytecode` | flag, needs a file | print the bytecode without running it (`Config::debug_bytecode`) |
 | `--debug-trace` | flag, needs a file | value stack and instruction to stderr before each step (`Config::debug_trace`) |
 
-## Execution (ADR-047 to ADR-051)
+## Execution (ADR-047 to ADR-052)
 
 | Key | Value | Notes |
 |-----|-------|-------|
@@ -38,10 +38,12 @@ or any authentication tokens.
 | DATA of a program | 200000000 steps of implied DOs, 4000000 records with 268435456 bytes of values | `MAX_DATA_STEPS`, `MAX_DATA_RECORDS`, `MAX_DATA_BYTES`: a compile error beyond (ADR-049 (4)); a trip takes a step for each item and one for its end, so (A(I), I = 1, N) may give values to 100000000 elements |
 | Automatic array, CHARACTER length | 4294967295 bytes, 4294967294 characters | per object, checked on entry to the unit |
 | Depth of calls | number of units | no recursion; run-time errors name the last 8 calls |
-| Output buffer | 65536 bytes | `UnitWriter::BUFFER_SIZE`; grows for a longer record of formatted output; each record is written at once on a terminal |
-| Longest record | 2147483647 bytes | `UnitWriter::MAX_RECORD`, formatted output; beyond it end of record (IOSTAT -2) |
-| Output unit | 6 and `*`, internal files | other units: interp-formatted-io, slice B |
-| IOSTAT= values | 0; -1 more records than the internal file has; -2 record too short; 5006 format or type of an item; 5021 recursive I/O | `IoError`, those of libgfortran; ERR= takes the positive ones only |
+| Output buffer | 65536 bytes per unit | `UnitWriter::BUFFER_SIZE`; grows for a longer record of formatted output; each record is written at once on a terminal and on unit 0 |
+| Input buffer | 65536 bytes per unit | `UnitReader::BUFFER_SIZE`; grows for a longer record; the first read after a move takes 4096 (`FIRST_READ`) |
+| Longest record | 2147483647 bytes | `UnitWriter::MAX_RECORD`, formatted output: beyond it end of record (IOSTAT -2); `UnitReader::MAX_RECORD`: EFBIG |
+| Units | 0 to 2147483647 | 0 is the error stream, 5 and 6 standard input and output; others are fort.N in the current directory without an OPEN |
+| Scratch files | `TMPDIR`, `TMP`, `TEMP`, else `/tmp` | the first variable that is set names the directory; the file has no name once it is open |
+| IOSTAT= values | 0; -1 end of the file, or more records than the internal file has; -2 record too short; errno of the system below 5000; 5001 ENDFILE after the end; 5002 value or conflict of a specifier; 5005 no unit number; 5006 format or type of an item; 5007 ACTION= does not allow it; 5008 READ after the end; 5010 wrong value; 5011 value too large; 5021 recursive I/O | `IoError`, those of libgfortran; ERR= takes the positive ones, END= only -1 |
 | Status of CALL ABORT | 134 | `ABORT_STATUS`; CALL EXIT(I) gives I & 255 |
 | Clock of SYSTEM_CLOCK | 1000 per second, INTEGER*8: 1000000000 | as gfortran on macOS |
 | Compile option | `-ffp-contract=off` | two roundings for a*b+c |

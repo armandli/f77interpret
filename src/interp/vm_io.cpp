@@ -5,7 +5,7 @@
 #include <arith.h>
 #include <parser_util.h>
 
-// Output statements (ADR-051).
+// I/O statements (ADR-051, ADR-052).
 
 namespace f77i {
 
@@ -28,69 +28,179 @@ const FormatCode& VM::label_format(
        ", no label of a FORMAT statement");
 }
 
-void VM::begin_output(const s::uint32_t* ip, s::uint32_t handled) {
+namespace {
+
+// Whether fields under this format see the blanks at the end of a CHARACTER
+// variable or substring. libgfortran cuts them off unless the format has one
+// of these, so that a sign before them has nothing after it, and a wide A
+// field gives a shorter item the last characters before them.
+bool keeps_blanks(s::string_view format) {
+  return format.find('/') != s::string_view::npos or
+         format.find("BZ") != s::string_view::npos or
+         format.find("bz") != s::string_view::npos or
+         format.find("Bz") != s::string_view::npos or
+         format.find("bZ") != s::string_view::npos;
+}
+
+} // namespace
+
+VM::IoControl VM::begin_statement(s::uint32_t handled) {
   if (mOpen == mStatements.size())
-    mStatements.push_back(s::make_unique<OutputStatement>());
-  mOutput = mStatements[mOpen++].get();
-  OutputStatement& statement = *mOutput;
-  const OutputControl control = s::exchange(mControl, OutputControl{});
-  statement.iostat = control.iostat;
-  statement.iostat_size = control.iostat_size;
-  statement.handled = handled;
-  if (control.iostat != nullptr)
-    store_int(control.iostat, control.iostat_size, 0);
-  bool internal = control.file != nullptr;
-  bool recursive = not internal and mStdout.is_busy();
-  statement.uses_unit = not internal and not recursive;
+    mStatements.push_back(s::make_unique<IoStatement>());
+  mStatement = mStatements[mOpen++].get();
+  IoControl control = s::exchange(mControl, IoControl{});
+  mStatement->unit = nullptr;
+  mStatement->errors = control.errors;
+  mStatement->errors.handled = handled;
+  if (control.errors.iostat != nullptr)
+    store_int(control.errors.iostat, control.errors.iostat_size, 0);
+  return control;
+}
+
+void VM::end_statement() {
+  mLastError = mStatement->editor->error();
+  --mOpen;
+  mStatement = mOpen == 0 ? nullptr : mStatements[mOpen - 1].get();
+}
+
+void VM::begin_output(const s::uint32_t* ip, s::uint32_t handled) {
+  const IoControl control = begin_statement(handled);
+  IoStatement& statement = *mStatement;
+  bool list = control.format == nullptr;
+  statement.output = list ? static_cast<OutputEditor*>(&statement.list)
+                          : &statement.format;
+  statement.editor = statement.output;
   RecordWriter* out = &statement.internal;
-  if (internal) {
+  IoStatus status;
+  if (control.file != nullptr) {
     statement.internal.open(control.file, control.record, control.records);
-  } else if (not recursive) {
-    mStdout.open(control.format == nullptr);
-    out = &mStdout;
-  }
-  if (recursive or control.format == nullptr) {
-    statement.editor = &statement.list;
-    statement.list.begin(*out);
   } else {
-    statement.editor = &statement.format;
-    statement.format.begin(*out, *control.format);
+    IoUnit* unit = mFiles.connect(
+        control.unit == IoControl::STANDARD ? 6 : control.unit, status);
+    if (unit != nullptr and unit->begin_write(list, status)) {
+      statement.unit = unit;
+      out = &unit->writer();
+    }
   }
-  if (recursive)
-    statement.editor->fail(
-        IoError::RECURSIVE, "recursive I/O: a function in the list of an "
-        "output statement writes output");
-  check_output(ip);
+  // no editing without a unit, but the error is the editor's
+  static const FormatCode NOTHING;
+  if (list) statement.list.begin(*out);
+  else statement.format.begin(*out, status.failed() ? NOTHING
+                                                    : *control.format);
+  if (status.failed()) statement.editor->fail(s::move(status));
+  check_statement(ip);
 }
 
 void VM::end_output(const s::uint32_t* ip) {
-  OutputEditor& editor = *mOutput->editor;
-  // a statement writes a record even without items
-  if (not editor.failed() and not mOutput->uses_unit and
-      mOutput->internal.lacks_record(0)) {
-    editor.fail_file();
-    output_failed(ip);
+  IoStatement& statement = *mStatement;
+  OutputEditor& editor = *statement.output;
+  if (statement.unit != nullptr) {
+    // after an error of its own the statement leaves that of the unit to the
+    // next use of it
+    bool written = statement.unit->end_write(editor.failed());
+    if (not written and not editor.failed()) {
+      editor.fail(statement.unit->take_status());
+      check_statement(ip);
+    }
+  } else if (not editor.failed()) {
+    // a statement writes a record even without items
+    if (statement.internal.lacks_record(0)) {
+      editor.fail_file();
+      check_statement(ip);
+    } else {
+      statement.internal.end_statement();
+    }
   }
-  mOutputFailed = static_cast<int>(editor.error()) > 0;
-  if (editor.failed()) {
-    if (mOutput->uses_unit) mStdout.leave();
-  } else if (mOutput->uses_unit) {
-    mStdout.end_statement();
-  } else {
-    mOutput->internal.end_statement();
-  }
-  --mOpen;
-  mOutput = mOpen == 0 ? nullptr : mStatements[mOpen - 1].get();
+  end_statement();
 }
 
-void VM::output_failed(const s::uint32_t* ip) const {
-  const OutputEditor& editor = *mOutput->editor;
-  auto error = static_cast<int>(editor.error());
-  bool handled = (mOutput->handled & HANDLE_ALL) != 0 or
-                 ((mOutput->handled & HANDLE_ERRORS) != 0 and error > 0);
-  if (not handled) fail(ip, editor.message());
-  if (mOutput->iostat != nullptr)
-    store_int(mOutput->iostat, mOutput->iostat_size, error);
+void VM::begin_input(const s::uint32_t* ip, s::uint32_t handled) {
+  const IoControl control = begin_statement(handled);
+  IoStatement& statement = *mStatement;
+  statement.reads = &statement.input;
+  statement.editor = statement.reads;
+  RecordReader* in = &statement.source;
+  IoStatus status;
+  bool zeros = false;
+  if (control.file != nullptr) {
+    s::size_t content = SIZE_MAX;
+    if (not control.array and not keeps_blanks(control.format->source))
+      content = s::string_view(control.file, control.record)
+          .find_last_not_of(' ') + 1;
+    statement.source.open(control.file, control.record, control.records,
+                          control.array, content);
+  } else {
+    IoUnit* unit = mFiles.connect(
+        control.unit == IoControl::STANDARD ? 5 : control.unit, status);
+    if (unit != nullptr and unit->begin_read(status)) {
+      statement.unit = unit;
+      in = &unit->reader();
+      zeros = unit->zeros;
+    }
+  }
+  static const FormatCode NOTHING;
+  statement.input.begin(*in, status.failed() ? NOTHING : *control.format,
+                        zeros);
+  if (status.failed()) statement.editor->fail(s::move(status));
+  check_statement(ip);
+}
+
+void VM::end_input(const s::uint32_t* ip) {
+  InputEditor& editor = *mStatement->reads;
+  if (not editor.failed()) {
+    editor.finish();
+    check_statement(ip);
+  }
+  if (mStatement->unit != nullptr) mStatement->unit->end_read(editor.error());
+  end_statement();
+}
+
+void VM::io_failed(
+    const s::uint32_t* ip,
+    const ErrorControl& errors,
+    IoError error,
+    const s::string& message) const
+{
+  auto value = static_cast<int>(error);
+  s::uint32_t taken = HANDLE_ALL;
+  if (value > 0) taken |= HANDLE_ERRORS;
+  if (error == IoError::END_OF_FILE) taken |= HANDLE_END;
+  if (error == IoError::UNSUPPORTED or (errors.handled & taken) == 0)
+    fail(ip, message);
+  if (errors.iostat != nullptr)
+    store_int(errors.iostat, errors.iostat_size, value);
+}
+
+void VM::file_statement(
+    const s::uint32_t* ip,
+    Op op,
+    s::uint32_t handled)
+{
+  const IoControl control = s::exchange(mControl, IoControl{});
+  const UnitSpecs specs = s::exchange(mSpecs, UnitSpecs{});
+  ErrorControl errors = control.errors;
+  errors.handled = handled;
+  IoStatus status;
+  switch (op) {
+  case Op::OPEN:
+    status = mFiles.open(control.unit, specs);
+
+  break; case Op::CLOSE:
+    status = mFiles.close(control.unit, specs);
+
+  break; case Op::REWIND:
+    status = mFiles.rewind(control.unit);
+
+  break; case Op::BACKSPACE:
+    status = mFiles.backspace(control.unit);
+
+  break; default:
+    status = mFiles.endfile(control.unit);
+  }
+  mLastError = status.error;
+  if (errors.iostat != nullptr)
+    store_int(errors.iostat, errors.iostat_size, 0);
+  if (status.failed()) io_failed(ip, errors, status.error, status.message);
 }
 
 void VM::output_array(const s::uint32_t* ip, s::uint32_t index) {
@@ -99,7 +209,7 @@ void VM::output_array(const s::uint32_t* ip, s::uint32_t index) {
   if (size != 0 and array.count > array.extent / size) bad_element(ip, index);
   auto* p = reinterpret_cast<const unsigned char*>(
       static_cast<s::uintptr_t>(array.address));
-  OutputEditor& out = *mOutput->editor;
+  OutputEditor& out = *mStatement->output;
   for (s::uint64_t i = 0; i < array.count and not out.failed();
        ++i, p += size) {
     switch (mChunk.arrays[index].type.type) {
@@ -123,6 +233,31 @@ void VM::output_array(const s::uint32_t* ip, s::uint32_t index) {
       out.text({reinterpret_cast<const char*>(p), size});
     }
   }
+}
+
+void VM::input_item(
+    const s::uint32_t* ip,
+    Ref ref,
+    TY type,
+    s::uint32_t size)
+{
+  if (type == TY::CHARACTER) size = ref.length;
+  if (ref.extent < size) fail(ip, "an item of the input list has no storage");
+  mStatement->reads->item(
+      type, size, reinterpret_cast<unsigned char*>(
+          static_cast<s::uintptr_t>(ref.address)));
+}
+
+void VM::input_array(const s::uint32_t* ip, s::uint32_t index) {
+  const Array& array = mArrays[index];
+  s::size_t size = array.size;
+  if (size != 0 and array.count > array.extent / size) bad_element(ip, index);
+  auto* p = reinterpret_cast<unsigned char*>(
+      static_cast<s::uintptr_t>(array.address));
+  TY type = mChunk.arrays[index].type.type;
+  InputEditor& in = *mStatement->reads;
+  for (s::uint64_t i = 0; i < array.count and not in.failed(); ++i, p += size)
+    in.item(type, size, p);
 }
 
 } // namespace f77i

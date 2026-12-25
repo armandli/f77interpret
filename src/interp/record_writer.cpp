@@ -16,11 +16,11 @@ bool RecordWriter::move_to(s::size_t position) {
   return to != nullptr;
 }
 
-UnitWriter::UnitWriter(s::ostream& out, bool each_record)
-  : mOut(out),
-    mData(static_cast<char*>(s::malloc(BUFFER_SIZE))),
-    mEachRecord(each_record)
-{
+void UnitWriter::open(bool stream) {
+  mStream = stream;
+  mOpenEnd = false;
+  if (mData != nullptr) return;
+  mData.reset(static_cast<char*>(s::malloc(BUFFER_SIZE)));
   if (mData == nullptr) throw s::bad_alloc();
   mPos = mStart = mEnd = mData.get();
   mLimit = mData.get() + BUFFER_SIZE;
@@ -47,23 +47,20 @@ bool UnitWriter::next_record() {
   return true;
 }
 
-void UnitWriter::end_statement() {
-  next_record();
-  mBusy = false;
-}
+void UnitWriter::end_statement() { next_record(); }
 
 void UnitWriter::abandon() {
   mPos = mEnd = mStart;
   mOpenEnd = false;
   if (mPartial) next_record();
   mPartial = false;
-  mBusy = false;
 }
 
 void UnitWriter::write(s::size_t count) {
+  if (count == 0) return;
   char* data = mData.get();
-  mOut.write(data, static_cast<s::streamsize>(count));
-  mOut.flush();
+  if (not mOut.write(data, count) and not mStatus.failed())
+    mStatus = system_error("cannot write to the file");
   auto left = static_cast<s::size_t>(end() - data) - count;
   s::memmove(data, data + count, left);
   mPos -= count;

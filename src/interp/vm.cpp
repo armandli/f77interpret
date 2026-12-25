@@ -92,10 +92,9 @@ VM::VM(
     const SourceMap* map,
     VMOptions options)
   : mChunk(chunk),
-    mIn(in),
     mErr(err),
     mMap(map),
-    mStdout(out, options.flush_records),
+    mFiles(in, out, err, options.flush_records),
     mStorage(),
     mStack(chunk.stack_size + 1),
     mUnits(chunk.units.size()),
@@ -113,12 +112,11 @@ int VM::run() {
   s::feclearexcept(FE_ALL_EXCEPT);
   try {
     int status = mTrace ? execute<true>() : execute<false>();
-    mStdout.abandon();
-    mStdout.flush();
+    const IoStatus& files = mFiles.finish();
+    if (files.failed()) throw execution_error(files.message);
     return status;
-  } catch (const execution_error&) {
-    mStdout.abandon();
-    mStdout.flush();
+  } catch (...) {
+    mFiles.finish();
     throw;
   }
 }
@@ -177,8 +175,7 @@ int VM::stop(s::string_view code, int status, bool message) {
   for (const auto& [flag, name] : FLAGS)
     if (s::fetestexcept(flag) != 0) note += s::string(" ") + name;
   // in a function of an output list: its record is lost (gfortran)
-  mStdout.abandon();
-  mStdout.flush();
+  mFiles.finish();
   if (not note.empty())
     mErr << "Note: The following floating-point exceptions are signalling:"
          << note << "\n";
@@ -190,8 +187,7 @@ int VM::stop(s::string_view code, int status, bool message) {
 
 // EXIT and ABORT: the output, then the message on the error stream.
 int VM::end(s::string_view message, int status) {
-  mStdout.abandon();
-  mStdout.flush();
+  mFiles.finish();
   mErr << message << s::flush;
   return status;
 }
@@ -199,12 +195,12 @@ int VM::end(s::string_view message, int status) {
 // PAUSE: whether the next three characters of input are "go" and a newline,
 // as gfortran reads them.
 bool VM::resumed(s::string_view code) {
-  mStdout.flush();
+  mFiles.flush(6);
   mErr << "PAUSE " << code << "\n" << RESUME_HELP << s::flush;
   s::string answer;
   while (answer.size() < 3 and not answer.ends_with('\n')) {
-    int c = mIn.get();
-    if (c == s::char_traits<char>::eof()) break;
+    int c = mFiles.input_character();
+    if (c < 0) break;
     answer += static_cast<char>(c);
   }
   if (answer != "go\n") return false;
@@ -792,12 +788,13 @@ int VM::execute() {
   F77I_REAL_LOOP(R4, float, slot_r4)
   F77I_REAL_LOOP(R8, double, slot_r8)
 
-  F77I_NEXT(); on_UNIT: {
-    s::int64_t unit = slot_int(*--top);
-    if (unit != 6)
-      fail(ip, "output to unit " + s::to_string(unit) +
-           " is not supported yet");
-  }
+  F77I_NEXT(); on_UNIT:
+    // no program's unit is the STANDARD one
+    mControl.unit = s::max(slot_int(*--top), IoControl::STANDARD + 1);
+
+  F77I_NEXT(); on_SPEC:
+    top -= 2;
+    mSpecs.set(static_cast<SP>(*ip++), text_at(top));
 
   F77I_NEXT(); on_INTERNAL:
     top -= 2;
@@ -811,14 +808,15 @@ int VM::execute() {
     mControl.file = reinterpret_cast<char*>(data_at(at[0]));
     mControl.record = arrays[*ip++].size;
     mControl.records = at[1];
+    mControl.array = true;
   }
 
   F77I_NEXT(); on_IOSTAT: {
     top -= 2;
     Ref ref = ref_at(top);
     if (ref.extent < *ip++) fail(ip, "the variable of IOSTAT= has no storage");
-    mControl.iostat = data_at(ref.address);
-    mControl.iostat_size = ip[-1];
+    mControl.errors.iostat = data_at(ref.address);
+    mControl.errors.iostat_size = ip[-1];
   }
 
   F77I_NEXT(); on_FORMAT:
@@ -855,45 +853,73 @@ int VM::execute() {
     ++ip;
 
   F77I_NEXT(); on_OUT_I:
-    mOutput->editor->integer(slot_int(*--top), *ip++);
-    check_output(ip);
+    mStatement->output->integer(slot_int(*--top), *ip++);
+    check_statement(ip);
 
   F77I_NEXT(); on_OUT_L:
-    mOutput->editor->logical(*--top != 0, *ip++);
-    check_output(ip);
+    mStatement->output->logical(*--top != 0, *ip++);
+    check_statement(ip);
 
   F77I_NEXT(); on_OUT_R4:
-    mOutput->editor->real(slot_r4(*--top));
-    check_output(ip);
+    mStatement->output->real(slot_r4(*--top));
+    check_statement(ip);
 
   F77I_NEXT(); on_OUT_R8:
-    mOutput->editor->real(slot_r8(*--top));
-    check_output(ip);
+    mStatement->output->real(slot_r8(*--top));
+    check_statement(ip);
 
   F77I_NEXT(); on_OUT_C8:
-    mOutput->editor->complex(slot_c8(*--top));
-    check_output(ip);
+    mStatement->output->complex(slot_c8(*--top));
+    check_statement(ip);
 
   F77I_NEXT(); on_OUT_C16:
     top -= 2;
-    mOutput->editor->complex(complex_at(top));
-    check_output(ip);
+    mStatement->output->complex(complex_at(top));
+    check_statement(ip);
 
   F77I_NEXT(); on_OUT_S:
     top -= 2;
-    mOutput->editor->text(text_at(top));
-    check_output(ip);
+    mStatement->output->text(text_at(top));
+    check_statement(ip);
 
   F77I_NEXT(); on_OUT_ARRAY:
     output_array(ip, *ip);
     ++ip;
-    check_output(ip);
+    check_statement(ip);
 
   F77I_NEXT(); on_OUT_END:
     end_output(ip);
 
+  F77I_NEXT(); on_IN_BEGIN:
+    begin_input(ip, *ip);
+    ++ip;
+
+  F77I_NEXT(); on_IN_ITEM:
+    top -= 2;
+    input_item(ip, ref_at(top), static_cast<TY>(ip[0]), ip[1]);
+    ip += 2;
+    check_statement(ip);
+
+  F77I_NEXT(); on_IN_ARRAY:
+    input_array(ip, *ip);
+    ++ip;
+    check_statement(ip);
+
+  F77I_NEXT(); on_IN_END:
+    end_input(ip);
+
+  F77I_NEXT(); on_JUMP_FAILED:
+    ip = mStatement->editor->failed() ? code + *ip : ip + 1;
+
+  F77I_NEXT(); on_OPEN: on_CLOSE: on_REWIND: on_BACKSPACE: on_ENDFILE:
+    file_statement(ip, static_cast<Op>(ip[-1]), *ip);
+    ++ip;
+
   F77I_NEXT(); on_JUMP_ERROR:
-    ip = mOutputFailed ? code + *ip : ip + 1;
+    ip = static_cast<int>(mLastError) > 0 ? code + *ip : ip + 1;
+
+  F77I_NEXT(); on_JUMP_END:
+    ip = mLastError == IoError::END_OF_FILE ? code + *ip : ip + 1;
 
   F77I_NEXT(); on_ARG_CELL:
     put_ref(top, Ref{address_of(storage + ip[0]), ip[1], ip[2]});
@@ -1025,8 +1051,7 @@ int VM::execute() {
     return end("\nProgram aborted.\n", ABORT_STATUS);
 
   F77I_NEXT(); on_FLUSH:
-    --top;
-    mStdout.flush();
+    mFiles.flush(slot_int(*--top));
 
   F77I_NEXT(); on_PAUSE:
     if (not resumed({})) return stop({}, 0, false);

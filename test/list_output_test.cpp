@@ -19,7 +19,8 @@ namespace {
 template <typename Write>
 std::string record(Write write) {
   std::ostringstream out;
-  UnitWriter unit(out);
+  OutputStream stream_out(out);
+  UnitWriter unit(stream_out);
   ListOutput list;
   unit.open(true);
   list.begin(unit);

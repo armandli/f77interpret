@@ -48,13 +48,15 @@ Programs run with all F77 types, arrays, control flow, `STOP`, `PAUSE`,
 subroutines, functions and statement functions of the same file (arguments by
 reference, adjustable and assumed-size arrays, procedures as arguments), the
 intrinsic functions of F77 and most of GNU Fortran's for scalars, `COMMON`,
-`SAVE`, `DATA`, `BLOCK DATA`, and list-directed and formatted output
-(`PRINT`, `WRITE` with `*`, `FORMAT` labels, constant and run-time formats,
-`IOSTAT=`, `ERR=`) to standard output and internal files, printed as gfortran
-prints it.
+`SAVE`, `DATA`, `BLOCK DATA`, formatted `READ`, `WRITE` and `PRINT` (`FORMAT`
+labels, constant and run-time formats) and list-directed output, on standard
+input and output, internal files and sequential files (`OPEN`, `CLOSE`,
+`REWIND`, `BACKSPACE`, `ENDFILE`, `IOSTAT=`, `ERR=`, `END=`), with the values
+and bytes of gfortran.
 Not implemented yet, and reported with their line before anything runs:
-`EQUIVALENCE`, `ENTRY`, alternate returns, `READ`, unformatted output, other
-files and some GNU intrinsics (file system, system calls, array results).
+`EQUIVALENCE`, `ENTRY`, alternate returns, list-directed `READ`, unformatted
+and direct access files, `INQUIRE` and some GNU intrinsics (file system,
+system calls, array results).
 The REPL parses but does not run its input.
 
 The exit status is the `STOP` code (0 without one), 1 for syntax errors and
@@ -122,7 +124,7 @@ graph TD
     parser["Parser\n(recursive descent: program units, statements,\nexpressions, labels, statement order)"]
     ast["AST + per-unit SymbolTable"]
     compiler["Compiler\n(storage layout, typed bytecode)"]
-    vm["VM\n(stack machine, output)"]
+    vm["VM\n(stack machine, I/O units)"]
 
     src --> tokenizer --> parser --> ast --> compiler --> vm
 ```

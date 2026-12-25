@@ -31,8 +31,9 @@ target_compile_definitions(parser_test PRIVATE
 )
 
 add_executable(interp_test call_test.cpp compiler_test.cpp data_test.cpp
-    format_output_test.cpp intrinsic_test.cpp vm_test.cpp
-    list_output_test.cpp real_text_test.cpp record_writer_test.cpp)
+    file_test.cpp format_input_test.cpp format_output_test.cpp
+    intrinsic_test.cpp list_output_test.cpp real_text_test.cpp
+    record_reader_test.cpp record_writer_test.cpp vm_test.cpp)
 target_include_directories(interp_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(interp_test PRIVATE
     GTest::gtest_main
@@ -105,6 +106,28 @@ add_test(NAME cli_run_stdout_only
     COMMAND sh -c "$<TARGET_FILE:f77interpret> ${CMAKE_CURRENT_SOURCE_DIR}/run_error.f 2>/dev/null")
 set_tests_properties(cli_run_stdout_only PROPERTIES
     PASS_REGULAR_EXPRESSION "^ before\n$")
+# READ from standard input: a pipe has no way back, a file does
+add_test(NAME cli_run_reads_pipe
+    COMMAND sh -c "printf '1\\n2\\n3\\n' | $<TARGET_FILE:f77interpret> ${CMAKE_CURRENT_SOURCE_DIR}/run_read.f 2>&1; echo exit=$?")
+set_tests_properties(cli_run_reads_pipe PROPERTIES
+    PASS_REGULAR_EXPRESSION
+    "^           1           2          29           3          -1\nexit=0\n$")
+add_test(NAME cli_run_reads_file
+    COMMAND sh -c "f=$(mktemp) && printf '1\\n2\\n3\\n' > $f && $<TARGET_FILE:f77interpret> ${CMAKE_CURRENT_SOURCE_DIR}/run_read.f < $f 2>&1; echo exit=$?; rm -f $f")
+set_tests_properties(cli_run_reads_file PROPERTIES
+    PASS_REGULAR_EXPRESSION
+    "^           1           2           0           1           0\nexit=0\n$")
+# a standard stream that is closed at the start: its descriptor goes to no
+# file of the program
+foreach(closed "1 >&-" "2 2>&-" "0 <&-" "012 <&- >&- 2>&-")
+  separate_arguments(closed)
+  list(POP_FRONT closed name)
+  list(JOIN closed " " closed)
+  add_test(NAME cli_run_closed_${name}
+      COMMAND sh -c "d=$(mktemp -d) && cd $d && (exec </dev/null >/dev/null 2>&1 ${closed}; exec $<TARGET_FILE:f77interpret> ${CMAKE_CURRENT_SOURCE_DIR}/run_closed.f); cat named fort.12; rm -r $d")
+  set_tests_properties(cli_run_closed_${name} PROPERTIES
+      PASS_REGULAR_EXPRESSION "^record 1\nrecord 2\nrecord 1 record 2 -1\n$")
+endforeach()
 add_test(NAME cli_run_unsupported
     COMMAND sh -c "$<TARGET_FILE:f77interpret> ${CMAKE_CURRENT_SOURCE_DIR}/include_host.f -I ${CMAKE_SOURCE_DIR}/resource 2>&1; echo exit=$?")
 set_tests_properties(cli_run_unsupported PROPERTIES

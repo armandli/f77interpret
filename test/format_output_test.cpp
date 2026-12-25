@@ -138,8 +138,8 @@ TEST(FormatOutput, Errors) {
       {{"ASSIGN 10 TO I", "WRITE (*, I) 1", "   10 END"},
        "line 2: the format variable holds 10, no label of a FORMAT "
        "statement"},
-      {{"LUN = 7", "WRITE (LUN, '(I5)') 1", "END"},
-       "line 2: output to unit 7 is not supported yet"}}, 70);
+      {{"LUN = -7", "WRITE (LUN, '(I5)') 1", "END"},
+       "line 2: -7 is no unit number"}}, 70);
 }
 
 // Records before the one with the error are written.
@@ -178,8 +178,8 @@ TEST(FormatOutput, WithinOutput) {
   r = run({"WRITE (*, '(I3)', IOSTAT=I) N(1)", "END", "FUNCTION N(I)",
            "WRITE (*, '(I3)') I", "N = 1", "END"});
   EXPECT_EQ(r.error,
-            "line 4: recursive I/O: a function in the list of an output "
-            "statement writes output (in 'N', called at line 1)");
+            "line 4: recursive I/O: a function uses the unit of the I/O "
+            "statement that calls it (in 'N', called at line 1)");
 }
 
 TEST(FormatOutput, HugeFields) {

@@ -7,6 +7,7 @@
 
 #include <arith.h>
 #include <intrinsics.h>
+#include <typing.h>
 
 namespace f77i {
 
@@ -198,6 +199,7 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
     out << " " << args[0] << " ; " << mChunk.functions[args[0]].name;
 
   break; case Op::ELEM1: case Op::ELEM2: case Op::ELEM: case Op::OUT_ARRAY:
+  case Op::IN_ARRAY:
   case Op::INTERNAL_ARRAY: case Op::FORMAT_ARRAY:
   case Op::ARG_ELEM: case Op::SHAPE: case Op::BIND: case Op::ARRAY_DATA:
     out << " " << args[0] << " ; " << mChunk.arrays[args[0]].name;
@@ -208,7 +210,8 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
         << mChunk.names[args[1]];
 
   break; case Op::AND: case Op::OR: case Op::JUMP: case Op::JUMP_TRUE:
-  case Op::JUMP_FALSE: case Op::JUMP_ERROR:
+  case Op::JUMP_FALSE: case Op::JUMP_FAILED: case Op::JUMP_ERROR:
+  case Op::JUMP_END:
     target(args[0]);
 
   break; case Op::SIGN_JUMP_I: case Op::SIGN_JUMP_R4: case Op::SIGN_JUMP_R8:
@@ -236,6 +239,10 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
     out << " " << args[0] << " " << args[1];
     target(args[2]);
     out << " ; " << storage_name(args[0]);
+
+  break; case Op::IN_ITEM:
+    if (args[1] == 0) out << " CHARACTER";
+    else out << " " << type_text(FunType(static_cast<TY>(args[0]), args[1]));
 
   break; default:
     out << " " << args[0];

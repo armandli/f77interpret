@@ -31,6 +31,11 @@ C     an item of the wrong type
 C     items after an error are evaluated
       WRITE (C, '(F5.1)', IOSTAT=I) NEXT(1), NEXT(2)
       PRINT *, I, NEXT(3)
+C     an implied DO ends after an error
+      WRITE (C, '(I2, F2.0, I2)', IOSTAT=I) (NEXT(1), J = 1, 9)
+      PRINT *, I, J, NEXT(0)
+      WRITE (C, '(F2.0)', IOSTAT=I) (1, (NEXT(1), K = 1, 4), J = 3, 5)
+      PRINT *, I, J, K, NEXT(0)
       STOP
  90   PRINT *, 'not here'
       END

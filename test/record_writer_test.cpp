@@ -22,7 +22,8 @@ void put(RecordWriter& to, std::string_view text) {
 
 TEST(UnitWriter, AbandonDropsTheOpenRecordOnly) {
   std::ostringstream out;
-  UnitWriter unit(out);
+  OutputStream stream_out(out);
+  UnitWriter unit(stream_out);
   unit.open(false);
   put(unit, "one");
   unit.end_statement();
@@ -35,7 +36,8 @@ TEST(UnitWriter, AbandonDropsTheOpenRecordOnly) {
 
 TEST(UnitWriter, MovesAndBlanks) {
   std::ostringstream out;
-  UnitWriter unit(out);
+  OutputStream stream_out(out);
+  UnitWriter unit(stream_out);
   unit.open(false);
   put(unit, "abcdef");
   EXPECT_TRUE(unit.move_to(1));
@@ -56,7 +58,8 @@ TEST(UnitWriter, LongRecords) {
   std::string part(50000, 'x');
   for (bool stream : {false, true}) {
     std::ostringstream out;
-    UnitWriter unit(out);
+    OutputStream stream_out(out);
+    UnitWriter unit(stream_out);
     unit.open(stream);
     for (int i = 0; i < 5; ++i)
       put(unit, part);
@@ -74,7 +77,8 @@ TEST(UnitWriter, LongRecords) {
 
 TEST(UnitWriter, KeepOpen) {
   std::ostringstream out;
-  UnitWriter unit(out);
+  OutputStream stream_out(out);
+  UnitWriter unit(stream_out);
   unit.open(false);
   put(unit, "a");
   unit.keep_open();

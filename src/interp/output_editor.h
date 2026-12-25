@@ -4,29 +4,18 @@
 #include <cstddef>
 #include <cstdint>
 
-#include <string>
 #include <string_view>
-#include <utility>
 
 #include <alias.h>
 #include <arith.h>
+#include <io_error.h>
 #include <record_writer.h>
 
 namespace f77i {
 
-// IOSTAT= values, those of libgfortran
-enum class IoError : int {
-  NONE = 0,
-  END_OF_FILE = -1,     // also: no more records in an internal file
-  END_OF_RECORD = -2,
-  FORMAT = 5006,
-  RECURSIVE = 5021,
-};
-
 // Turns the items of one output statement into characters of its records.
-// The first error ends the statement: items after it change nothing.
-struct OutputEditor {
-  virtual ~OutputEditor() = default;
+struct OutputEditor : IoEditor {
+  static constexpr s::string_view LIST = "output list";
 
   // size is that of the item's kind
   virtual void integer(s::int64_t value, s::size_t size) = 0;
@@ -37,14 +26,6 @@ struct OutputEditor {
   virtual void complex(Complex<double> value) = 0;
   virtual void text(s::string_view value) = 0;
 
-  bool failed() const { return mError != IoError::NONE; }
-  IoError error() const { return mError; }
-  const s::string& message() const { return mMessage; }
-  void fail(IoError error, s::string message) {
-    if (failed()) return;
-    mError = error;
-    mMessage = s::move(message);
-  }
   void fail_file() {
     fail(IoError::END_OF_FILE, "the output has more records than the "
          "internal file");
@@ -53,7 +34,7 @@ struct OutputEditor {
 protected:
   void start(RecordWriter& out) {
     mOut = &out;
-    mError = IoError::NONE;
+    clear_error();
   }
   // The place of the next size characters; after an error nullptr. more
   // characters belong to the same item.
@@ -69,10 +50,6 @@ protected:
   }
 
   RecordWriter* mOut = nullptr;
-
-private:
-  s::string mMessage;
-  IoError mError = IoError::NONE;
 };
 
 } // namespace f77i
