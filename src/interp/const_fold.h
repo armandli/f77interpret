@@ -59,6 +59,11 @@ bool fold_comparison(
 // -value
 Constant negated(const Constant& value, FunType type);
 
+// The bytes that value, a numeric or LOGICAL one, has in a variable of type.
+void append_value(s::string& out, const Constant& value, FunType type);
+// The value of type that the bytes at at are.
+Constant stored_value(const char* at, FunType type);
+
 } // namespace f77i
 
 #endif // F77INTERPRET_INTERP_CONST_FOLD_H

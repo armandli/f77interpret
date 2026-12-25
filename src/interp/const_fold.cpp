@@ -16,6 +16,13 @@ namespace f77i {
 
 namespace {
 
+template <typename T>
+void append_as(s::string& out, T value) {
+  char bytes[sizeof(T)];
+  s::memcpy(bytes, &value, sizeof(T));
+  out.append(bytes, sizeof(T));
+}
+
 // a*b + sign*c*d as the double nearest to the exact value and a rest that
 // has the sign of what is left of it: enough for rounded() to be exact too.
 Wide sum_of_products(double a, double b, double sign, double c, double d) {
@@ -337,6 +344,60 @@ Constant negated(const Constant& value, FunType type) {
   out.re = -out.re;
   out.im = -out.im;
   return out;
+}
+
+void append_value(s::string& out, const Constant& value, FunType type) {
+  switch (type.type) {
+  case TY::REAL:
+    append_as(out, static_cast<float>(value.re));
+
+  break; case TY::DOUBLE:
+    append_as(out, value.re);
+
+  break; case TY::COMPLEX:
+    if (type.size == 8)
+      append_as(out, Complex<float>{static_cast<float>(value.re),
+                                      static_cast<float>(value.im)});
+    else
+      append_as(out, Complex<double>{value.re, value.im});
+
+  break; default: {
+    auto integer = static_cast<s::int64_t>(value.integer);
+    if (type.size == 1) append_as(out, static_cast<s::int8_t>(integer));
+    else if (type.size == 2)
+      append_as(out, static_cast<s::int16_t>(integer));
+    else if (type.size == 4)
+      append_as(out, static_cast<s::int32_t>(integer));
+    else append_as(out, integer);
+  }
+  }
+}
+
+Constant stored_value(const char* at, FunType type) {
+  auto* from = reinterpret_cast<const unsigned char*>(at);
+  Constant value;
+  switch (type.type) {
+  case TY::REAL:
+    value.re = load_as<float>(from);
+
+  break; case TY::DOUBLE:
+    value.re = load_as<double>(from);
+
+  break; case TY::COMPLEX:
+    if (type.size == 8) {
+      auto z = load_as<Complex<float>>(from);
+      value.re = z.re;
+      value.im = z.im;
+    } else {
+      auto z = load_as<Complex<double>>(from);
+      value.re = z.re;
+      value.im = z.im;
+    }
+
+  break; default:
+    value.integer = load_int(from, type.size);
+  }
+  return value;
 }
 
 } // namespace f77i

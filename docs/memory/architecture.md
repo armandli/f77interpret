@@ -10,6 +10,7 @@ classDiagram
         class Config {
             +string source_file
             +vector~string~ include_paths
+            +vector~string~ arguments
             +Codepoint codepoint
             +int SCSrcCol
             +int SCMaxCol
@@ -777,7 +778,9 @@ classDiagram
             +storage_alignment(type FunType) size_t
             +find_intrinsic(name string_view) optional~reference_wrapper~const IntrinsicInfo~~
             +find_gnu_intrinsic(name string_view) optional~reference_wrapper~const IntrinsicInfo~~
+            +find_intrinsic_subroutine(name string_view) optional~reference_wrapper~const SubroutineInfo~~
             +is_gnu_intrinsic_subroutine(name string_view) bool
+            +dummy_text(dummy DummyInfo) string
             +intrinsic_accepts(info IntrinsicInfo, type FunType, i size_t, count size_t) bool
             +accepts_any(info IntrinsicInfo, i size_t, count size_t) bool
             +intrinsic_domain_text(info IntrinsicInfo, i size_t, count size_t) string
@@ -785,6 +788,26 @@ classDiagram
             +intrinsic_result(info IntrinsicInfo, args span~const FunType~) FunType
             +model_value(name string_view, type FunType) optional~double~
             +model_number(name string_view, type FunType) optional~long long~
+        }
+        class DU {
+            <<enumeration>>
+            VALUE VARIABLE RESULT
+        }
+        class DummyInfo {
+            +string_view name
+            +uint8_t domain
+            +uint8_t kinds
+            +uint8_t elements
+            +DU use
+            +bool optional
+            +bool any_shape
+            +int8_t missing
+            +accepts(type FunType) bool
+        }
+        class SubroutineInfo {
+            +string_view name
+            +DummyInfo[5] dummies
+            +arguments() span~const DummyInfo~
         }
         class BareArg {
             <<enumeration>>
@@ -1116,7 +1139,8 @@ classDiagram
             #check_index(index Expr, open Token, which string) void
             #make_substring(open Token, target Expr, first Expr, last Expr, unchecked bool) Expr
             #check_substring(sub Substring, whole FunType, at Token, equivalence bool) SubstringBounds
-            #parse_arg_list(name Token, alt_returns bool, boz size_t, kind size_t, bare BareArg) vector~Expr~
+            #parse_arg_list(name Token, alt_returns bool, boz size_t, kind size_t, bare BareArg, dummies span~const DummyInfo~) vector~Expr~
+            #begin_keyword_arg(name Token, args vector~Expr~, dummies span~const DummyInfo~) size_t
             #begin_kind_arg(name Token, args vector~Expr~, kind size_t, seen bool) void
             #parse_alternate_return(allowed bool) Expr
             #check_stmt_func_args(name Token, args vector~Expr~) void
@@ -1344,6 +1368,8 @@ classDiagram
         +fold_arithmetic(op BOP, type FunType, left Constant, right Constant, int_power bool) optional~Constant~
         +fold_comparison(op BOP, type FunType, left Constant, right Constant) bool
         +negated(value Constant, type FunType) Constant
+        +append_value(out string, value Constant, type FunType) void
+        +stored_value(at char*, type FunType) Constant
     }
     class const_math_h {
         +fold_intrinsic(f IF, type FunType, x span~const Constant~) optional~Constant~
@@ -1359,15 +1385,62 @@ classDiagram
     class IF {
         <<enumeration>>
         ABS ACOS AINT and one for each other behaviour
-        CONVERT ZERO INQUIRY SIZE SIZEOF LBOUND UBOUND TRANSFER
+        ARGUMENT_COUNT CONVERT INQUIRY SIZE SIZEOF LBOUND UBOUND TRANSFER
     }
     class NativeEnv {
         <<interface>>
         +uint64_t RANDOM_START$
         +native_text(size size_t)* char*
         +native_error(message string_view)* void
+        +native_calls()* string
         +uint64_t random
         +double[2] last_time
+        +SystemState* system
+    }
+    class Target {
+        +uint8_t* data
+        +int64_t count
+        +int64_t size
+        +integer(i int64_t) int64_t
+        +set_integer(value int64_t, i int64_t) void
+        +set_integers(values span~const int64_t~) void
+        +set_text(text string_view) void
+    }
+    class SystemState {
+        +UnitTable& files
+        +ostream& err
+        +vector~string~ arguments
+        +umap~int64_t, unique_ptr~void~~ blocks
+        +vector~pid_t~ children
+        +RandomState generator
+        +int error
+        +note_error(number int) void
+    }
+    class RandomState {
+        +next() uint64_t
+        +put_seed(seed Target) void
+        +get_seed(seed Target) void
+        +restart() void
+        +randomize() void
+        -uint64_t[4] mState
+        -bool mStarted
+    }
+    class system_calls_h {
+        <<natives>>
+        files, processes, commands, memory
+        arguments, environment, unit characters
+    }
+    class calendar_h {
+        <<natives>>
+        dates and times
+    }
+    class special_functions_h {
+        +scaled_erfc(x double) double
+        +sine_pi(x double) double
+        +cosine_pi(x double) double
+        +tangent_pi(x double) double
+        +half_turns(angle double) double
+        +is_out_of_range(x double, size int64_t, rounded bool) bool
     }
     class Native {
         +call(env NativeEnv, at Slot*) void
@@ -1471,6 +1544,10 @@ classDiagram
         #check_arguments(node Call, info IntrinsicInfo) void
         #check_dummy(node Call, i size_t, dummy FunType) void
         #visit_intrinsic(node Call, info IntrinsicInfo) void
+        #visit_system(f IF, node Call, dummies span~const DummyInfo~, result FunType) void
+        #push_target(node ASTNode*, dummy DummyInfo) void
+        #check_subroutine_arguments(node Call, info SubroutineInfo) void
+        #system_call(f IF, node Call, info SubroutineInfo) void
         #finish_native(f IF, count size_t, result FunType) void
         #fold_native(native Native, args span~const Operand~, result FunType) optional~Constant~
         #intrinsic_call(node Call) bool
@@ -1618,9 +1695,15 @@ classDiagram
         +vector~DataItem~ items
         +vector~IndexOp~ ops
         +vector~DataLoop~ loops
+        +vector~DataCall~ calls
+        +const DataCall* active
         +const ASTNode* value
         +uint64_t left
         +string bytes
+    }
+    class DataCall {
+        +const Call* call
+        +vector~string_view~ loops
     }
     class EntryStep {
         +string_view name
@@ -1686,6 +1769,7 @@ classDiagram
     class UnitWriter {
         +UnitWriter(out ByteStream, each_record bool, recl size_t)
         +open(stream bool) void
+        +put_character(c char) bool
         +is_kept() bool
         +can_drop() bool
         +abandon() void
@@ -1723,6 +1807,7 @@ classDiagram
         +offset() int64_t
         +backspace() bool
         +get() int
+        +get_rest() int
         +next_line(line string) bool
         +lines() int
         +is_past_end() bool
@@ -1741,6 +1826,8 @@ classDiagram
         +truncate(offset int64_t) bool
         +size() int64_t
         +is_file() bool
+        +keeps_whole_lines() bool
+        +descriptor() int
         +close() bool
     }
     class FileStream {
@@ -1750,7 +1837,10 @@ classDiagram
         +InputStream(in istream, session bool)
     }
     class OutputStream {
-        +OutputStream(out ostream)
+        +OutputStream(out ostream, descriptor int)
+        -bool mMoves
+        -bool mFile
+        -bool mAppends
     }
     class SP {
         <<enumeration>>
@@ -1824,6 +1914,11 @@ classDiagram
         +flush()* void
         +finish()* IoStatus
         +close() IoStatus
+        +read_character() int
+        +write_character(c char) bool
+        +seek(offset int64_t, whence Whence) bool
+        +tell() int64_t
+        +descriptor() int
         +is_busy() bool
         +recl() int64_t
         +next_record() int64_t
@@ -1837,10 +1932,14 @@ classDiagram
         #stop_write(failed bool)* bool
         #drop_write() void
         #move_to_start() move_back() end_file() move_to_end()* IoStatus
+        #get_byte()* int
+        #put_byte(c char)* bool
+        #move_to(offset int64_t)* bool
         #offset() size()* int64_t
     }
     class TextUnit {
         +TextUnit(stream ByteStream, readable bool, writable bool, each_record bool, recl int64_t)
+        +keep_rest() void
         +get() int
         +next_line(line string) bool
         +lines() int
@@ -1854,6 +1953,7 @@ classDiagram
     }
     class UnitTable {
         +UnitTable(in istream, out ostream, err ostream, flush_records bool, session bool)
+        +find(number int64_t) IoUnit*
         +connect(number int64_t, formatted bool, status IoStatus) IoUnit*
         +open(number int64_t, specs UnitSpecs) IoStatus
         +close(number int64_t, specs UnitSpecs) IoStatus
@@ -2007,6 +2107,7 @@ classDiagram
         +ErrorControl errors
     }
     class VMOptions {
+        +vector~string~ arguments
         +bool trace
         +bool flush_records
         +bool session
@@ -2051,6 +2152,7 @@ classDiagram
         -const Native* mNatives
         -Chunk mChunk
         -UnitTable mFiles
+        -SystemState mSystem
         -vector~FormatCode~ mFormats
         -vector~IoStatement~ mStatements
         -IoStatement* mStatement
@@ -2116,6 +2218,17 @@ classDiagram
     intrinsics_h --> IF : names
     Native --> IF : function
     Native ..> NativeEnv : text, errors, state
+    Native ..> Target : arguments that change
+    NativeEnv --> SystemState : of a program that runs
+    VM --> SystemState : owns
+    SystemState --> UnitTable
+    SystemState --> RandomState
+    intrinsics_h ..> system_calls_h : natives
+    intrinsics_h ..> calendar_h : natives
+    intrinsics_h ..> special_functions_h
+    system_calls_h ..> SystemState
+    system_calls_h ..> IoUnit : characters, positions
+    DataList --> DataCall
     VM --|> NativeEnv : implements
     VM --> intrinsics_h : NATIVE
     Disassembler --> intrinsics_h : names of natives
@@ -2280,6 +2393,10 @@ classDiagram
     Parser --> FoldTask : nodes check_constants has to visit
     typing_h --> IntrinsicInfo : table
     IntrinsicInfo --> IR : rule
+    typing_h --> SubroutineInfo : table
+    SubroutineInfo --> DummyInfo : dummies
+    DummyInfo --> DU : use
+    Compiler ..> SubroutineInfo : checks CALLs with
     IntrinsicInfo --> FunType : fixed
     ASTPrinter --> ASTNode : inspects
     TransUnit --|> ASTNode : extends

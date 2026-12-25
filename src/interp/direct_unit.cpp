@@ -59,6 +59,20 @@ bool DirectUnit::stop_write(bool failed) {
   return not mBuffer.failed();
 }
 
+int DirectUnit::get_byte() {
+  char c = 0;
+  if (mBuffer.failed() or mBuffer.read(mOffset, &c, 1) != 1) return -1;
+  ++mOffset;
+  return static_cast<unsigned char>(c);
+}
+
+bool DirectUnit::put_byte(char c) {
+  if (mBuffer.failed()) return false;
+  mBuffer.write(mOffset, &c, 1);
+  ++mOffset;
+  return not mBuffer.failed();
+}
+
 // Reads as much as the file has, in growing pieces: RECL= may be far more.
 bool DirectUnit::Reader::load() {
   static constexpr s::size_t FIRST = 1 << 12;

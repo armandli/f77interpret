@@ -55,6 +55,9 @@ protected:
   IoStatus move_back() override;
   IoStatus end_file() override;
   IoStatus move_to_end() override;
+  int get_byte() override;
+  bool put_byte(char c) override;
+  bool move_to(s::int64_t offset) override;
   s::int64_t offset() override { return mPos; }
   s::int64_t size() override { return mBuffer.size(); }
 
@@ -69,6 +72,9 @@ private:
   void open_part(s::int32_t marker);
   bool fail_corrupt();
   bool fail_buffer() { return fail(take_status()); }
+
+  // The unit moved to a place where no record needs to start.
+  void leave_records();
 
   void start_part();
   void end_part(bool more);

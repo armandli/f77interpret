@@ -130,6 +130,11 @@ struct UnitReader final : RecordReader {
   bool backspace();
   // The next character after the open record, if there is one; -1 at the end.
   int get();
+  // The same after what the statements before have read of an open record.
+  int get_rest() {
+    split();
+    return get();
+  }
   // For a session: the next whole line, without its newline; what was left
   // of the last one is passed. False at the end of the file, after which
   // there may be more (a terminal).

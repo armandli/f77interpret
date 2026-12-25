@@ -20,6 +20,14 @@ IoStatus TextUnit::settle() {
   return {};
 }
 
+void TextUnit::start_reader() {
+  if (mMode == Mode::READING) return;
+  s::int64_t offset = mStream->offset();
+  // what a pipe has given already stays
+  if (offset >= 0) mReader.start(offset);
+  mMode = Mode::READING;
+}
+
 bool TextUnit::start_read(const Transfer& transfer, IoStatus& status) {
   if (mOpenRecord)
     status = {"READ after a WRITE that left its record open",
@@ -27,13 +35,8 @@ bool TextUnit::start_read(const Transfer& transfer, IoStatus& status) {
   else if (mMode != Mode::READING)
     status = settle();
   if (status.failed()) return false;
-  mDropped = false;
-  if (mMode != Mode::READING) {
-    s::int64_t offset = mStream->offset();
-    // what a pipe has given already stays
-    if (offset >= 0) mReader.start(offset);
-    mMode = Mode::READING;
-  }
+  mDropped = mWrote = false;
+  start_reader();
   mReader.begin();
   mList = transfer.list;
   return true;
@@ -67,14 +70,16 @@ void TextUnit::stop_read(IoError error) {
 }
 
 bool TextUnit::start_write(const Transfer& transfer, IoStatus& status) {
-  if (mMode != Mode::WRITING) {
+  if (mMode != Mode::WRITING or not mWrote) {
     status = settle();
     if (status.failed()) return false;
-    if (mStream->is_file() and not mStream->truncate(mStream->offset())) {
+    if (not mWrote and mStream->is_file() and
+        not mStream->truncate(mStream->offset())) {
       status = system_error("cannot end the file");
       return false;
     }
     mMode = Mode::WRITING;
+    mWrote = true;
   }
   mReader.set_past_end(false);
   mDropped = false;
@@ -105,7 +110,7 @@ IoStatus TextUnit::move_to_start() {
   if (status.failed()) return status;
   if (not mStream->seek(0)) return system_error("cannot rewind the unit");
   mReader.set_past_end(false);
-  mOpenRecord = mDropped = false;
+  mOpenRecord = mDropped = mWrote = false;
   return {};
 }
 
@@ -115,6 +120,7 @@ IoStatus TextUnit::move_back() {
     errno = ESPIPE;
     return system_error(WHAT);
   }
+  mWrote = false;
   bool past_end = mReader.is_past_end();
   if (not past_end and mMode == Mode::READING and mReader.backspace())
     return {};
@@ -134,6 +140,15 @@ IoStatus TextUnit::move_back() {
     return system_error(WHAT);
   }
   bool last = true;             // the newline before the position is passed
+  if (mStream->is_file()) {
+    // FSEEK may have moved beyond the end: that is in a record without a
+    // newline, which starts after the last one (libgfortran)
+    s::int64_t size = s::max<s::int64_t>(mStream->size(), 0);
+    if (end > size) {
+      end = size;
+      last = false;
+    }
+  }
   while (end > 0) {
     s::int64_t start = s::max<s::int64_t>(end - s::int64_t{sizeof block}, 0);
     auto size = static_cast<s::size_t>(end - start);
@@ -169,7 +184,7 @@ IoStatus TextUnit::end_file() {
   if (not mStream->truncate(mStream->offset()))
     return system_error("cannot end the file");
   mReader.set_past_end(true);
-  mDropped = false;
+  mDropped = mWrote = false;
   return {};
 }
 
@@ -180,8 +195,32 @@ IoStatus TextUnit::move_to_end() {
   if (mStream->is_file() and not mStream->seek_end())
     return system_error("cannot move to the end of the file");
   mReader.set_past_end(false);
-  mDropped = false;
+  mDropped = mWrote = false;
   return {};
+}
+
+int TextUnit::get_byte() {
+  if (mMode != Mode::READING and settle().failed()) return -1;
+  mOpenRecord = mDropped = false;
+  start_reader();
+  return mReader.get_rest();
+}
+
+bool TextUnit::put_byte(char c) {
+  if (mMode != Mode::WRITING) {
+    if (settle().failed()) return false;
+    mMode = Mode::WRITING;
+  }
+  mReader.set_past_end(false);
+  mOpenRecord = mDropped = false;
+  return mWriter.put_character(c);
+}
+
+bool TextUnit::move_to(s::int64_t offset) {
+  if (settle().failed()) return false;
+  mReader.set_past_end(false);
+  mOpenRecord = mDropped = false;
+  return mStream->seek(offset);
 }
 
 int TextUnit::get() {
@@ -206,7 +245,8 @@ s::int64_t TextUnit::offset() {
 }
 
 s::int64_t TextUnit::size() {
-  return mMode == Mode::WRITING ? offset() : mStream->size();
+  s::int64_t written = mStream->size();
+  return mMode == Mode::WRITING ? s::max(written, offset()) : written;
 }
 
 } // namespace f77i

@@ -15,10 +15,6 @@ s::int64_t part_length(s::int32_t marker) {
   return s::abs(s::int64_t{marker});
 }
 
-bool is_system_error(IoError error) {
-  return error > IoError::NONE and error < IoError::OPTION_CONFLICT;
-}
-
 } // namespace
 
 // Records that could not be written are gone as a whole, and the unit is
@@ -291,6 +287,39 @@ IoStatus MarkedUnit::end_file() {
   mPastEnd = true;
   mDropped = false;
   return {};
+}
+
+// Whether the next WRITE ends the file stays as it was (libgfortran).
+void MarkedUnit::leave_records() {
+  mPastEnd = mDropped = false;
+  // an error of a later write takes back nothing from before it
+  mRecord = mPos;
+  if (mBuffer.unwritten() >= mPos) mWritten = mPos;
+}
+
+int MarkedUnit::get_byte() {
+  char c = 0;
+  if (mBuffer.failed() or mBuffer.read(mPos, &c, 1) != 1) return -1;
+  ++mPos;
+  leave_records();
+  return static_cast<unsigned char>(c);
+}
+
+bool MarkedUnit::put_byte(char c) {
+  if (mBuffer.failed()) return false;
+  leave_records();
+  mBuffer.write(mPos, &c, 1);
+  ++mPos;
+  return not mBuffer.failed();
+}
+
+// After a WRITE the next one does not end the file (libgfortran).
+bool MarkedUnit::move_to(s::int64_t offset) {
+  mBuffer.flush();
+  if (mBuffer.failed()) return false;
+  mPos = offset;
+  leave_records();
+  return true;
 }
 
 IoStatus MarkedUnit::move_to_end() {

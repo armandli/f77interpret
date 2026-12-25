@@ -95,7 +95,11 @@ VM::VM(
     mErr(err),
     mMap(map),
     mFiles(in, out, err, options.flush_records, options.session),
-    mTrace(options.trace) {}
+    mSystem(mFiles, err, s::move(options.arguments)),
+    mTrace(options.trace)
+{
+  system = &mSystem;
+}
 
 int VM::run() {
   set_up();
@@ -631,6 +635,9 @@ int VM::execute() {
     native.call(*this, top);
     top += native.pushes;
   }
+
+  F77I_NEXT(); on_DROP:
+    --top;
 
   F77I_NEXT(); on_BOUND: {
     s::uint32_t index = *ip++;

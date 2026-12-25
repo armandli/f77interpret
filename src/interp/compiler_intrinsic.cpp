@@ -9,6 +9,7 @@
 #include <arith.h>
 #include <const_math.h>
 #include <intrinsics.h>
+#include <random_state.h>
 #include <typing.h>
 
 // References to intrinsic functions, CALLs of intrinsic subroutines, and
@@ -34,6 +35,7 @@ struct FoldEnv final : NativeEnv {
     return text.data();
   }
   [[noreturn]] void native_error(s::string_view) override { throw failure{}; }
+  s::string native_calls() override { return {}; }
 
   s::string text;
 };
@@ -49,7 +51,7 @@ bool is_impure(IF f) {
 bool is_transcendental(IF f) {
   switch (f) {
   case IF::SIN: case IF::COS: case IF::TAN: case IF::GAMMA:
-  case IF::LOG_GAMMA: case IF::ERF: case IF::ERFC:
+  case IF::LOG_GAMMA: case IF::ERF: case IF::ERFC: case IF::ERFC_SCALED:
     return true;
 
   default:
@@ -82,8 +84,8 @@ s::size_t native_arguments(IF f, s::size_t count) {
 FunType native_argument(IF f, s::size_t i, FunType first, FunType common) {
   switch (f) {
   case IF::CHAR: case IF::MASKL: case IF::MASKR: case IF::SELECTED_INT_KIND:
-  case IF::SELECTED_REAL_KIND: case IF::IS_IOSTAT_END:
-  case IF::IS_IOSTAT_EOR:
+  case IF::SELECTED_LOGICAL_KIND: case IF::SELECTED_REAL_KIND:
+  case IF::IS_IOSTAT_END: case IF::IS_IOSTAT_EOR:
     return WIDE;
 
   case IF::ISHFT: case IF::ISHFTC: case IF::ROTATE: case IF::SHIFTL:
@@ -224,10 +226,15 @@ void Compiler::visit_intrinsic(const Call& node, const IntrinsicInfo& info) {
       ? args.size() : s::min<s::size_t>(args.size(), info.kind_index);
   while (count > 0 and args[count - 1] == nullptr)
     --count;
+  if (uses_state(f)) {
+    auto subroutine = find_intrinsic_subroutine(name);
+    return visit_system(
+        f, node,
+        subroutine ? subroutine->get().arguments()
+                   : s::span<const DummyInfo>(),
+        result);
+  }
   switch (f) {
-  case IF::ZERO:
-    return push_constant(Constant{}, result);
-
   case IF::INQUIRY:
     return visit_inquiry(name, args[0], result);
 
@@ -250,6 +257,9 @@ void Compiler::visit_intrinsic(const Call& node, const IntrinsicInfo& info) {
   case IF::TRANSFER:
     return visit_transfer(node, count, result);
 
+  case IF::OUT_OF_RANGE:
+    return visit_out_of_range(node, count, result);
+
   case IF::COMPLEX:
     if (count == 1 and not is_boz(args[0]))
       return push_argument(args[0], result);
@@ -261,13 +271,12 @@ void Compiler::visit_intrinsic(const Call& node, const IntrinsicInfo& info) {
 
   // their argument is a Ref
   case IF::LOC: case IF::ELAPSED: case IF::DTIME:
-    push_operand(result, mChunk.code.size(), mDepth);
-    mOperands.back().value.integer = mUnit.args;
-    push_function(EK::REF_FUNCTION, f, result);
+    push_ref_function(f, result, 0);
     return push_task(EK::ARGUMENT, args[0]);
 
-  case IF::ATAN: case IF::ATAND:
-    if (count == 2) f = f == IF::ATAN ? IF::ATAN2 : IF::ATAN2D;
+  case IF::ATAN: case IF::ATAND: case IF::ATANPI:
+    if (count == 2) f = f == IF::ATAN ? IF::ATAN2
+                      : f == IF::ATAND ? IF::ATAN2D : IF::ATAN2PI;
 
   // without SIZE
   break; case IF::ISHFTC:
@@ -290,6 +299,7 @@ void Compiler::visit_intrinsic(const Call& node, const IntrinsicInfo& info) {
     else common = arith_type(common, type);
   }
   if (common.type == TY::UNKNOWN) common = WIDE;
+  if (common.type == TY::CHARACTER) common = TEXT;
   if (f == IF::MAX or f == IF::MIN) {
     // after each argument but the first the value so far is on the stack
     push_task(EK::CONVERT, nullptr, result);
@@ -507,15 +517,84 @@ void Compiler::finish_complex(FunType type) {
   push_operand(type, start.code, start.depth);
 }
 
-void Compiler::finish_ref_function(IF f, FunType result) {
+// The first operand holds what that of visit_call does.
+void Compiler::push_ref_function(IF f, FunType result, s::size_t count) {
+  push_operand(result, mChunk.code.size(), mDepth);
+  mOperands.back().value.integer = mUnit.args;
+  push_function(EK::REF_FUNCTION, f, result, count);
+}
+
+void Compiler::finish_ref_function(IF f, s::size_t count, FunType result) {
+  for (; count > 0; --count)
+    pop_operand();
   Operand start = pop_operand();
   mUnit.args = static_cast<s::size_t>(start.value.integer);
   s::uint32_t index = *find_native(f, FunType(TY::VOID), result);
-  emit(Op::NATIVE, {index}, 2);
-  push_slots(1);
+  const Native& native = natives()[index];
+  emit(Op::NATIVE, {index}, native.pops);
+  push_slots(native.pushes);
   mCallEnd = mChunk.code.size();
-  push_operand(natives()[index].result, start.code, start.depth);
-  convert_top(result);
+  if (native.result.type == TY::CHARACTER) mTemps = true;
+  push_operand(native.result, start.code, start.depth);
+  if (result.type != TY::VOID) convert_top(result);
+}
+
+void Compiler::visit_system(
+    IF f,
+    const Call& node,
+    s::span<const DummyInfo> dummies,
+    FunType result)
+{
+  const s::vector<ASTNode*>& args = node.arguments;
+  // the native takes what the subroutine has, but for the function's value
+  auto is_variable = [&](s::size_t i) {
+    return i < dummies.size() and dummies[i].use != DU::VALUE;
+  };
+  s::size_t values = 0;
+  for (s::size_t i = 0; i < args.size(); ++i) {
+    if (i < dummies.size()) check_dummy_argument(node, i, dummies[i]);
+    if (not is_variable(i)) ++values;
+  }
+  push_ref_function(f, result, values);
+  for (s::size_t i = args.size(); i-- > 0;) {
+    if (is_variable(i)) {
+      push_target(args[i], dummies[i]);
+      continue;
+    }
+    FunType type = type_of(args[i]);
+    push_argument(args[i], type.type == TY::CHARACTER ? TEXT
+                         : type.type == TY::INTEGER ? WIDE : type);
+  }
+}
+
+// The three slots of the Target for node, or for an omitted argument.
+void Compiler::push_target(const ASTNode* node, const DummyInfo& dummy) {
+  if (node == nullptr) return push_task(EK::TARGET, nullptr);
+  FunType type = type_of(node);
+  s::int64_t form = type.type == TY::CHARACTER
+      ? 0 : static_cast<s::int64_t>(type.size);
+  form += Target::LEAST * dummy.elements;
+  // the elements that the procedure declares; an array without an upper
+  // bound, or of one element (ADR-048), has those of the actual argument
+  if (is_array(node)) {
+    auto& var = static_cast<const Var&>(*node);
+    if (dummy.elements == 0 or
+        not mChunk.arrays[cell(var.name, var.rtype).array].assumed)
+      form += Target::COUNTED;
+  }
+  push_task(EK::TARGET, node, type, static_cast<s::size_t>(form));
+  if ((form & Target::COUNTED) == 0) push_task(EK::ARGUMENT, node);
+}
+
+void Compiler::finish_target(const ASTNode* node, s::size_t form) {
+  if (node == nullptr) {
+    for (int i = 0; i < 2; ++i)
+      emit_value(0, Op::CONST_I);
+  } else if ((form & Target::COUNTED) != 0) {
+    auto& var = static_cast<const Var&>(*node);
+    emit(Op::ARRAY_DATA, {cell(var.name, var.rtype).array});
+  }
+  emit_value(form, Op::CONST_I);
 }
 
 // ------------------------------------------------------------------
@@ -577,22 +656,25 @@ void Compiler::visit_len(const ASTNode* node, FunType result) {
 
 void Compiler::visit_sizeof(const Call& node, FunType result) {
   FunType type = type_of(node.arguments[0]);
-  if (type.varlen or type.type == TY::UNKNOWN)
+  if (type.type == TY::UNKNOWN)
     unsupported("this argument of the intrinsic function 'SIZEOF'");
   Constant size;
   size.integer = type.size;
-  if (not is_array(node.arguments[0])) return push_constant(size, result);
+  if (not is_array(node.arguments[0]))
+    return type.varlen ? visit_len(node.arguments[0], result)
+                       : push_constant(size, result);
   const ArrayDesc& array = mChunk.arrays[whole_array(node, 0)];
   if (array.open)
     error("SIZEOF of the assumed-size array " + quoted(array.name));
   push_constant(Constant{}, WIDE);
   finish_bound(node, BOUND_SIZE);
   Operand count = pop_operand();
-  if (count.kind == OK::CONSTANT) {
+  if (count.kind == OK::CONSTANT and not type.varlen) {
     size.integer *= count.value.integer;
     return replace_constant(count, size, result);
   }
-  emit_constant(size, WIDE);
+  if (type.varlen) emit_length(array.name, type);
+  else emit_constant(size, WIDE);
   emit(Op::MUL_I);
   push_operand(WIDE, count.code, count.depth);
   convert_top(result);
@@ -704,6 +786,33 @@ void Compiler::visit_reduction(
   convert_top(result);
 }
 
+// MOLD is not evaluated: the native takes the size of its type, negative for
+// a REAL one.
+void Compiler::visit_out_of_range(
+    const Call& node,
+    s::size_t count,
+    FunType result)
+{
+  const s::vector<ASTNode*>& args = node.arguments;
+  FunType value = type_of(args[0]);
+  FunType mold = type_of(args[1]);
+  if (is_array(args[1])) error("argument 2 of OUT_OF_RANGE must be a scalar");
+  bool to_integer = mold.type == TY::INTEGER;
+  // gfortran: "'round' argument of 'out_of_range' intrinsic at (1) shall
+  // appear only if 'x' is of type REAL and 'mold' is of type INTEGER"
+  if (count > 2 and (value.type == TY::INTEGER or not to_integer))
+    error("argument 3 of OUT_OF_RANGE is only for a REAL value and an INTEGER "
+          "type");
+  auto size = static_cast<s::int64_t>(mold.size);
+  push_task(EK::CONVERT, nullptr, result);
+  push_function(EK::FUNCTION, IF::OUT_OF_RANGE, result, 3);
+  push_argument(count > 2 ? args[2] : nullptr, FunType(TY::LOGICAL));
+  push_task(EK::DEFAULT, nullptr, WIDE,
+            static_cast<s::size_t>(to_integer ? size : -size));
+  push_argument(args[0], value.type == TY::INTEGER ? WIDE
+                                                   : FunType(TY::DOUBLE));
+}
+
 void Compiler::visit_transfer(
     const Call& node,
     s::size_t count,
@@ -711,31 +820,74 @@ void Compiler::visit_transfer(
 {
   FunType from = type_of(node.arguments[0]);
   auto fits = [](FunType type) {
-    return is_numeric(type.type) or type.type == TY::LOGICAL;
+    return is_numeric(type.type) or type.type == TY::LOGICAL or
+           type.type == TY::CHARACTER;
   };
-  if (count > 2 or is_array(node.arguments[1]) or not fits(from) or
-      not fits(result) or result.size > from.size)
+  if (count > 2 or is_array(node.arguments[0]) or
+      is_array(node.arguments[1]) or not fits(from) or not fits(result))
     unsupported("this form of 'TRANSFER'");
   push_task(EK::TRANSFER, &node, result);
   push_task(EK::VISIT, node.arguments[0]);
+  // the length of the result
+  if (result.type == TY::CHARACTER) visit_len(node.arguments[1], WIDE);
 }
 
-// Through storage.
 void Compiler::finish_transfer(FunType type) {
-  Operand from = pop_operand();
-  check_type(type);
+  if (type.type != TY::CHARACTER) check_type(type);
+  Operand from = mOperands.back();
+  bool text = from.type.type == TY::CHARACTER;
+  if (type.type == TY::CHARACTER) return finish_text_transfer(type);
   if (from.kind == OK::CONSTANT) {
-    auto [low, high] = constant_slots(from.value, from.type);
-    Slot slots[] = {type.type == TY::INTEGER or type.type == TY::LOGICAL
-                        ? to_slot(wrap_int(slot_int(low), type.size)) : low,
-                    high};
-    return replace_constant(from, slot_constant(slots, type), type);
+    s::string bytes;
+    if (text) bytes = constant_text(from.value);
+    else append_value(bytes, from.value, from.type);
+    bytes.resize(s::max(bytes.size(), type.size));
+    pop_operand();
+    return replace_constant(from, stored_value(bytes.data(), type), type);
   }
+  if (not text and type.size <= from.type.size) {
+    pop_operand();
+    store_transfer(from.type);
+    return push_loaded(Place{type, PK::FIXED, mTransferCell, NO_REF},
+                       from.code, from.depth);
+  }
+  if (not text) text_of_transfer();
+  push_constant(Constant{.integer = static_cast<Int128>(type.size)}, WIDE);
+  // the address of the bytes and of the zero bytes after them
+  finish_native(IF::TRANSFER, 2, WIDE);
+  pop_operand();
+  push_loaded(Place{type, PK::COMPUTED, 0, NO_REF}, from.code, from.depth);
+}
+
+// The operand before the top one is the length.
+void Compiler::finish_text_transfer(FunType type) {
+  if (mOperands.back().type.type != TY::CHARACTER) text_of_transfer();
+  finish_native(IF::TRANSFER, 2, type);
+}
+
+// Through storage: the top operand, a numeric or LOGICAL value, becomes a
+// text of its bytes.
+void Compiler::text_of_transfer() {
+  Operand from = pop_operand();
+  if (from.kind == OK::CONSTANT) {
+    s::string bytes;
+    append_value(bytes, from.value, from.type);
+    Constant text;
+    text.text = add_text(bytes);
+    text.length = static_cast<s::uint32_t>(bytes.size());
+    return replace_constant(from, text,
+                            FunType(TY::CHARACTER, bytes.size()));
+  }
+  store_transfer(from.type);
+  push_loaded(Place{FunType(TY::CHARACTER, from.type.size), PK::FIXED,
+                    mTransferCell, NO_REF}, from.code, from.depth);
+}
+
+// The value on the stack goes to the cell for such values.
+void Compiler::store_transfer(FunType type) {
   if (mTransferCell == NO_CELLS)
     mTransferCell = allocate("TRANSFER", FunType(TY::COMPLEX, 16), 16);
-  emit_store(Place{from.type, PK::FIXED, mTransferCell, NO_REF});
-  push_loaded(Place{type, PK::FIXED, mTransferCell, NO_REF}, from.code,
-              from.depth);
+  emit_store(Place{type, PK::FIXED, mTransferCell, NO_REF});
 }
 
 // ------------------------------------------------------------------
@@ -749,78 +901,177 @@ bool Compiler::intrinsic_call(const Call& node) {
   if (mUnit.refs.contains(name) or (sym and sym->get().external) or
       not is_gnu_intrinsic_subroutine(name))
     return false;
+  auto info = find_intrinsic_subroutine(name);
+  // gfortran: "'from' argument of 'move_alloc' intrinsic at (1) must be
+  // ALLOCATABLE", "Coarrays disabled at (1)"
+  if (not info)
+    error("the intrinsic subroutine " + quoted(name) + " is for ALLOCATABLE "
+          "arrays or coarrays, which FORTRAN 77 does not have");
+  check_subroutine_arguments(node, *info);
   const s::vector<ASTNode*>& args = node.arguments;
-  auto check_count = [&](s::size_t min, s::size_t max) {
-    if (args.size() < min or args.size() > max)
-      error("the intrinsic subroutine " + quoted(name) + " has " +
-            (min == max ? "" : s::to_string(min) + " to ") +
-            s::to_string(max) + (max == 1 ? " argument" : " arguments"));
-  };
   FunType one = args.empty() ? FunType(TY::VOID) : type_of(args[0]);
   if (name == "EXIT") {
-    check_count(0, 1);
     if (args.empty()) push_constant(Constant{}, WIDE);
     else subroutine_argument(node, 0, WIDE);
     pop_operand();
     emit(Op::EXIT);
   } else if (name == "ABORT") {
-    check_count(0, 0);
     emit(Op::ABORT);
   } else if (name == "FLUSH") {
-    check_count(0, 1);
     // all units
     if (args.empty()) push_constant(Constant{.integer = -1}, WIDE);
     else subroutine_argument(node, 0, WIDE);
     pop_operand();
     emit(Op::FLUSH);
   } else if (name == "SRAND") {
-    check_count(1, 1);
     subroutine_argument(node, 0, FunType(TY::INTEGER));
     finish_native(IF::SRAND, 1, FunType(TY::VOID));
     pop_operand();
   } else if (name == "CPU_TIME" or name == "SECOND") {
-    check_count(1, 1);
     finish_native(IF::CPU_TIME, 0, one);
     store_result(node, 0, FunType(TY::REAL));
   } else if (name == "ETIME" or name == "DTIME") {
-    check_count(2, 2);
-    if (one.type != TY::REAL)
-      error("argument 1 of " + quoted(name) + " must be REAL");
-    push_operand(FunType(TY::REAL), mChunk.code.size(), mDepth);
-    mOperands.back().value.integer = mUnit.args;
     s::size_t base = mTasks.size();
-    push_function(EK::REF_FUNCTION,
-                  name == "ETIME" ? IF::ELAPSED : IF::DTIME,
-                  FunType(TY::REAL));
+    push_ref_function(name == "ETIME" ? IF::ELAPSED : IF::DTIME,
+                      FunType(TY::REAL), 0);
     push_task(EK::ARGUMENT, args[0]);
     run_tasks(base);
     store_result(node, 1, FunType(TY::REAL));
   } else if (name == "MVBITS") {
-    check_count(5, 5);
     FunType to = type_of(args[3]);
     for (s::size_t i = 0; i < 5; ++i)
       subroutine_argument(node, i, i == 0 or i == 3 ? to : WIDE);
     finish_native(IF::MVBITS, 5, to);
     store_result(node, 3, FunType(TY::INTEGER));
   } else if (name == "SYSTEM_CLOCK") {
-    check_count(0, 3);
-    // milliseconds, or nanoseconds when all INTEGERs have 8 bytes
+    // milliseconds, or nanoseconds when all arguments have 8 bytes; there is
+    // no clock for INTEGER*1 and *2 (libgfortran)
     s::size_t size = 8;
     for (const ASTNode* arg : args)
-      if (FunType type = type_of(arg); type.type == TY::INTEGER)
-        size = s::min(size, type.size);
+      if (arg != nullptr)
+        size = s::min(size, type_of(arg).size);
     FunType clock(TY::INTEGER, size == 8 ? 8 : 4);
     for (s::size_t i = 0; i < args.size(); ++i) {
+      if (args[i] == nullptr) continue;
       Constant what;
-      what.integer = static_cast<int>(i);
-      push_constant(what, WIDE);
-      finish_native(IF::SYSTEM_CLOCK, 1, clock);
+      if (size < 4) {
+        if (i == 0) what.integer = type_of(args[0]).size == 1 ? -127 : -32767;
+        push_constant(what, WIDE);
+      } else {
+        what.integer = static_cast<int>(i);
+        push_constant(what, WIDE);
+        finish_native(IF::SYSTEM_CLOCK, 1, clock);
+      }
       store_result(node, i, type_of(args[i]));
     }
   } else {
-    unsupported("the intrinsic subroutine " + quoted(name));
+    system_call(*intrinsic_function(name), node, *info);
   }
   return true;
+}
+
+// The arguments are those of info in number, type, and in what they are.
+void Compiler::check_subroutine_arguments(
+    const Call& node,
+    const SubroutineInfo& info)
+{
+  s::span<const DummyInfo> dummies = info.arguments();
+  const s::vector<ASTNode*>& args = node.arguments;
+  if (args.size() > dummies.size())
+    error("the intrinsic subroutine " + quoted(info.name) + " has " +
+          (dummies.empty() ? "no" : s::to_string(dummies.size())) +
+          (dummies.size() == 1 ? " argument" : " arguments"));
+  for (s::size_t i = 0; i < dummies.size(); ++i) {
+    if (i < args.size() and args[i] != nullptr)
+      check_dummy_argument(node, i, dummies[i]);
+    else if (not dummies[i].optional)
+      error("the argument " + quoted(dummies[i].name) + " of " +
+            quoted(info.name) + " is missing");
+  }
+}
+
+void Compiler::check_dummy_argument(
+    const Call& node,
+    s::size_t i,
+    const DummyInfo& dummy)
+{
+  const ASTNode* arg = node.arguments[i];
+  s::string what = "argument " + s::to_string(i + 1) + " of " +
+                   quoted(node.name);
+  auto* var = dynamic_cast<const Var*>(arg);
+  auto sym = var != nullptr ? mUnit.symbols->find(var->name) : s::nullopt;
+  if (dummy.name == "HANDLER" and sym and sym->get().is_procedure())
+    unsupported("a procedure as the handler of a signal");
+  if (dynamic_cast<const AltReturn*>(arg) != nullptr)
+    error(what + " must not be a label");
+  if (is_boz(arg) or is_hollerith(arg) or not dummy.accepts(type_of(arg)))
+    error(what + " must be " + dummy_text(dummy) +
+          (is_boz(arg) or is_hollerith(arg)
+               ? "" : ", not " + type_text(type_of(arg))));
+  if (dummy.use != DU::VALUE and
+      (not is_variable_node(arg) or (sym and sym->get().is_param())))
+    error(what + " must be a variable");
+  if (dummy.any_shape) {
+    if (is_array(arg) and mChunk.arrays[whole_array(node, i)].open)
+      error("the assumed-size array " + quoted(var->name) + " as an "
+            "argument of " + quoted(node.name));
+    return;
+  }
+  if (dummy.elements == 0) {
+    if (is_array(arg)) error(what + " must not be an array");
+    return;
+  }
+  if (not is_array(arg)) error(what + " must be an array");
+  const ArrayDesc& array = mChunk.arrays[whole_array(node, i)];
+  if (array.dims.size() != 1) error(what + " must have one dimension");
+  // others: when the program runs (target_at)
+  const ArrayDim& dim = array.dims[0];
+  if (not array.assumed and array.adjustable == 0 and
+      Int128{dim.upper} - dim.lower + 1 < dummy.elements)
+    error(what + " must have at least " + s::to_string(dummy.elements) +
+          " elements");
+}
+
+// A subroutine that uses the state of the program. Its last argument, if the
+// native returns it, is stored here.
+void Compiler::system_call(
+    IF f,
+    const Call& node,
+    const SubroutineInfo& info)
+{
+  s::span<const DummyInfo> dummies = info.arguments();
+  s::vector<const ASTNode*> args(node.arguments.begin(),
+                                 node.arguments.end());
+  args.resize(dummies.size());
+  if (f == IF::RANDOM_SEED) {
+    if (s::ranges::count(args, nullptr) + 1 < s::ssize(args))
+      error("'RANDOM_SEED' has at most one argument");
+    if (args[0] != nullptr) {
+      push_constant(Constant{.integer = RandomState::SEED_SIZE}, WIDE);
+      return store_result(node, 0, FunType(TY::INTEGER));
+    }
+  }
+  s::size_t base = mTasks.size();
+  auto values = s::ranges::count(dummies, DU::VALUE, &DummyInfo::use);
+  push_ref_function(f, FunType(TY::VOID), static_cast<s::size_t>(values));
+  s::optional<s::size_t> result;
+  for (s::size_t i = dummies.size(); i-- > 0;) {
+    const DummyInfo& dummy = dummies[i];
+    FunType type = dummy.accepts(TEXT) ? TEXT
+                 : dummy.accepts(FunType(TY::LOGICAL)) ? FunType(TY::LOGICAL)
+                                                       : WIDE;
+    if (dummy.use == DU::VARIABLE) push_target(args[i], dummy);
+    else if (dummy.use == DU::RESULT) result = i;
+    else if (args[i] != nullptr) push_argument(args[i], type);
+    else push_task(EK::DEFAULT, nullptr, type,
+                   static_cast<s::size_t>(dummy.missing));
+  }
+  run_tasks(base);
+  FunType type = mOperands.back().type;
+  if (result and args[*result] != nullptr)
+    return store_result(node, *result, type);
+  pop_operand();
+  if (type.type != TY::VOID) emit(Op::DROP);
 }
 
 // Leaves argument i as an operand of the INTEGER type type.

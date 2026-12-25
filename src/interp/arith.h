@@ -237,6 +237,8 @@ inline void store_int(unsigned char* p, s::size_t size, s::int64_t v) {
 // -1, 0 or 1 for a before, equal to or after b in the processor's
 // collating sequence, the shorter one padded with blanks (F77 6.3.5).
 int compare_text(s::string_view a, s::string_view b);
+// without the blanks at its end
+s::string_view without_blanks(s::string_view text);
 
 } // namespace f77i
 

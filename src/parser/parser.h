@@ -940,7 +940,12 @@ protected:
       bool alt_returns,
       s::size_t boz = 0,
       s::size_t kind = 0,
-      BareArg bare = BareArg::PROCEDURE);
+      BareArg bare = BareArg::PROCEDURE,
+      s::span<const DummyInfo> dummies = {});
+  s::size_t begin_keyword_arg(
+      const Token& name,
+      s::vector<Expr>& args,
+      s::span<const DummyInfo> dummies);
   void begin_kind_arg(
       const Token& name,
       s::vector<Expr>& args,

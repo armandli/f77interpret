@@ -45,7 +45,7 @@ TEST_P(Programs, OutputIsGfortrans) {
   std::string expected = file_text(path + ".out");
   ASSERT_FALSE(program.empty());
   ASSERT_FALSE(expected.empty());
-  Result r = run(program);
+  Result r = run(program, "", VMOptions{.arguments = {GetParam()}});
   EXPECT_EQ(r.error, "");
   EXPECT_EQ(r.out, expected);
   EXPECT_EQ(r.status, 0);
@@ -57,19 +57,21 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Values("array_arguments", "arrays", "block_data", "branches",
                     "calls", "character_arguments", "common",
                     "common_blanks", "complex_underflow", "conversions",
-                    "data", "direct_access", "do_loops", "file_units",
+                    "data", "dates", "direct_access", "do_loops", "file_units",
                     "format_control", "format_descriptors", "format_reals",
                     "hollerith", "inquire", "integer_constants", "integration",
                     "internal_files", "internal_reads",
                     "intrinsic_arguments", "intrinsic_arrays",
                     "intrinsic_dummies",
                     "intrinsic_expressions", "intrinsic_inquiries",
-                    "intrinsic_names", "intrinsic_text", "intrinsic_values",
+                    "intrinsic_names", "intrinsic_scalars", "intrinsic_text",
+                    "intrinsic_values",
                     "items", "linear_solver", "list_records", "list_values",
-                    "operators", "output_status", "read_fields", "read_records",
-                    "reals", "run_time_formats",
-                    "shared_terminals", "statement_functions", "table",
-                    "unformatted", "word_count"),
+                    "operators", "output_status", "random_numbers",
+                    "read_fields", "read_records", "reals", "run_time_formats",
+                    "shared_terminals", "statement_functions", "system_files",
+                    "system_texts", "table",
+                    "unformatted", "unit_characters", "word_count"),
     [](const testing::TestParamInfo<const char*>& info) {
       return std::string(info.param);
     });
@@ -387,7 +389,7 @@ TEST(VM, Pause) {
 }
 
 TEST(VM, Trace) {
-  Result r = run(source({"I = 3", "END"}), "", VMOptions{true, false});
+  Result r = run(source({"I = 3", "END"}), "", VMOptions{.trace = true});
   EXPECT_EQ(r.err,
             "          [ ]\n"
             "000000     1  CONST_I      3\n"

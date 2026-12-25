@@ -1,7 +1,9 @@
 #include <unistd.h>
+#include <algorithm>
 #include <iostream>
 #include <fstream>
 #include <map>
+#include <string_view>
 #include <CLI/CLI.hpp>
 #include <alias.h>
 #include <config.h>
@@ -41,8 +43,18 @@ int main(int argc, char* argv[]) {
   app.add_flag("--debug-trace", config.debug_trace,
       "print the value stack and each instruction to stderr while the program "
       "runs");
+  app.footer("What follows -- are the arguments of the program (IARGC, "
+             "GETARG).");
 
-  CLI11_PARSE(app, argc, argv);
+  // CLI11 has no way to leave them alone: it would take them as more files
+  char** end = argv + argc;
+  char** words = s::find(argv, end, s::string_view("--"));
+  CLI11_PARSE(app, static_cast<int>(words - argv), argv);
+  if (words != end) ++words;
+  // "-- file.f a b"
+  if (config.source_file.empty() and words != end)
+    config.source_file = *words++;
+  config.arguments.assign(words, end);
   config.codepoint = CODEPOINTS.at(codepoint);
 
   f77i::DescriptorInput buffer(STDIN_FILENO);

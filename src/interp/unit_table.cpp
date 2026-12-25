@@ -11,6 +11,7 @@
 #include <initializer_list>
 
 #include <byte_stream.h>
+#include <arith.h>
 #include <direct_unit.h>
 #include <marked_unit.h>
 
@@ -18,14 +19,10 @@ namespace f77i {
 
 namespace {
 
-s::string_view trimmed(s::string_view text) {
-  return text.substr(0, text.find_last_not_of(' ') + 1);
-}
-
 // Whether text is word, which is in upper case, in any case and with blanks
 // after it.
 bool is_word(s::string_view text, s::string_view word) {
-  text = trimmed(text);
+  text = without_blanks(text);
   return s::equal(text.begin(), text.end(), word.begin(), word.end(),
                   [](char a, char b) {
                     return (a >= 'a' and a <= 'z' ? a - 'a' + 'A' : a) == b;
@@ -49,7 +46,8 @@ int choice(
   }
   if (not status.failed())
     status = {s::string(name) + "= cannot be '" +
-              s::string(trimmed(specs[kind])) + "'", IoError::BAD_OPTION};
+              s::string(without_blanks(specs[kind])) + "'",
+              IoError::BAD_OPTION};
   return -1;
 }
 
@@ -64,7 +62,7 @@ IoStatus bad_unit(s::int64_t number, IoError error = IoError::BAD_UNIT) {
 
 // The name in FILE=
 s::string file_name(s::string_view text) {
-  text = trimmed(text);
+  text = without_blanks(text);
   return s::string(text.substr(0, text.find('\0')));
 }
 
@@ -223,12 +221,18 @@ UnitTable::UnitTable(
   : mInput(s::make_shared<TextUnit>(s::make_unique<InputStream>(in, session),
                                     true, false))
 {
+  auto add_output = [this](int number, s::ostream& stream, int descriptor,
+                           bool each_record) {
+    auto unit = s::make_shared<TextUnit>(
+        s::make_unique<OutputStream>(stream, descriptor), false, true,
+        each_record);
+    unit->keep_rest();
+    mUnits.emplace(number, s::move(unit));
+  };
   // an OPEN with STATUS='UNKNOWN' is an error for these (libgfortran)
-  mUnits.emplace(0, s::make_shared<TextUnit>(s::make_unique<OutputStream>(err),
-                                           false, true, true));
+  add_output(0, err, STDERR_FILENO, true);
   mUnits.emplace(5, mInput);
-  mUnits.emplace(6, s::make_shared<TextUnit>(s::make_unique<OutputStream>(out),
-                                           false, true, flush_records));
+  add_output(6, out, STDOUT_FILENO, flush_records);
   mUnits[0]->name = "stderr";
   mUnits[5]->name = "stdin";
   mUnits[6]->name = "stdout";

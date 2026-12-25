@@ -36,6 +36,8 @@ struct TextUnit final : IoUnit {
     mWriter.flush();
     return mWriter.take_status();
   }
+  // The first WRITE does not end the file, as one after a WRITE.
+  void keep_rest() { mWrote = true; }
   // The next character of input, after the open record; -1 at the end.
   int get();
   // The next line, see UnitReader.
@@ -56,6 +58,9 @@ protected:
   IoStatus move_back() override;
   IoStatus end_file() override;
   IoStatus move_to_end() override;
+  int get_byte() override;
+  bool put_byte(char c) override;
+  bool move_to(s::int64_t offset) override;
   s::int64_t offset() override;
   s::int64_t size() override;
 
@@ -65,12 +70,17 @@ private:
   // Leaves the stream where the unit is, for a stream that has offsets;
   // others stay as they are.
   IoStatus settle();
+  // The reader takes the bytes from where the unit is.
+  void start_reader();
 
   UnitReader mReader;
   UnitWriter mWriter;
   Mode mMode = Mode::IDLE;
   bool mList = false;           // the READ is list-directed
   bool mOpenRecord = false;     // the last WRITE left its record open
+  bool mWrote = false;          // the last statement was a WRITE: the next one
+                                // does not end the file, wherever FSEEK,
+                                // FGETC or FPUTC moved the unit (libgfortran)
   bool mDropped = false;        // the record of the last WRITE is lost;
                                 // BACKSPACE goes back over it
 };

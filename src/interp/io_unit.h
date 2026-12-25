@@ -62,6 +62,9 @@ struct IoUnit {
   // POSITION= of INQUIRE: that of the OPEN until the unit moves
   enum class Position : s::uint8_t { ASIS, REWIND, APPEND, MOVED };
 
+  // What the offset of FSEEK counts from
+  enum class Whence : s::uint8_t { START, POSITION, END };
+
   // RECL= if the OPEN has none; its low half is what INTEGER*4 shows, as in
   // libgfortran
   static constexpr s::int64_t NO_RECL = 0x7FFFFFFF7FFFFFFF;
@@ -126,6 +129,21 @@ struct IoUnit {
   virtual IoStatus finish() = 0;
   IoStatus close();
 
+  // Bytes at the position, whatever the records are (FGETC, FPUTC, FSEEK and
+  // FTELL). The next READ or WRITE starts where they leave the unit, which is
+  // not busy.
+  // The next byte; -1 at the end, after an error and if the unit is not open
+  // for reading.
+  int read_character();
+  bool write_character(char c);
+  // False, and nothing moves, for an offset before the start of the file or
+  // a unit that has no offsets.
+  bool seek(s::int64_t offset, Whence whence);
+  // The offset, negative if the unit has none.
+  s::int64_t tell() { return mStream->offset() < 0 ? -1 : offset(); }
+  // see ByteStream
+  int descriptor() const { return mStream->descriptor(); }
+
   bool is_busy() const { return mBusy; }
   bool is_readable() const { return mReadable; }
   bool is_writable() const { return mWritable; }
@@ -152,6 +170,9 @@ protected:
   virtual IoStatus move_back() = 0;
   virtual IoStatus end_file() = 0;
   virtual IoStatus move_to_end() = 0;
+  virtual int get_byte() = 0;
+  virtual bool put_byte(char c) = 0;
+  virtual bool move_to(s::int64_t offset) = 0;
   // The offset in the file, with what is buffered; negative if there is none.
   virtual s::int64_t offset() = 0;
   // the size of the file, with what is buffered

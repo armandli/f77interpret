@@ -29,13 +29,6 @@ constexpr s::uint64_t MAX_DATA_STEPS = 200'000'000;
 constexpr s::uint64_t MAX_DATA_RECORDS = 4'000'000;
 constexpr s::uint64_t MAX_DATA_BYTES = 268'435'456;
 
-template <typename T>
-void append_as(s::string& out, T value) {
-  char bytes[sizeof(T)];
-  s::memcpy(bytes, &value, sizeof(T));
-  out.append(bytes, sizeof(T));
-}
-
 s::string repeated_text(s::string_view text, s::size_t count) {
   s::string out;
   out.reserve(text.size() * count);
@@ -599,12 +592,62 @@ void Compiler::add_index(const ASTNode* node, s::int64_t missing) {
         if (op->op == from) mData.ops.push_back(IndexOp{0, kind});
       nodes.push_back(op->left);
       nodes.push_back(op->right);
+    } else if (auto* call = dynamic_cast<const Call*>(next);
+               call != nullptr and uses_loop(*call)) {
+      mData.ops.push_back(IndexOp{static_cast<s::int64_t>(mData.calls.size()),
+                                  IK::CALL});
+      mData.calls.push_back(DataCall{call, {}});
+      for (const auto& [variable, item] : mData.open)
+        mData.calls.back().loops.push_back(variable);
     } else {
       mData.ops.push_back(index_leaf(next));
     }
   }
   s::reverse(mData.ops.begin() + start, mData.ops.end());
   mData.ends.push_back(mData.ops.size());
+}
+
+// Whether an argument has a variable of an implied DO around the item.
+bool Compiler::uses_loop(const Call& call) const {
+  s::vector<const ASTNode*> nodes{&call};
+  while (not nodes.empty()) {
+    const ASTNode* node = nodes.back();
+    nodes.pop_back();
+    if (node == nullptr) continue;
+    if (auto* var = dynamic_cast<const Var*>(node))
+      for (const auto& [variable, item] : mData.open)
+        if (same_name(variable, var->name)) return true;
+    s::vector<const ASTNode*> parts = operands(node);
+    nodes.insert(nodes.end(), parts.begin(), parts.end());
+  }
+  return false;
+}
+
+// The value of a reference in which visit() finds those of the variables of
+// the implied DOs.
+s::int64_t Compiler::call_value(const DataCall& call) {
+  s::size_t text = mChunk.text.size();
+  mData.active = &call;
+  Operand operand = compile_expr(call.call);
+  mData.active = nullptr;
+  drop(operand);
+  mChunk.text.resize(text);
+  return data_integer(*call.call, operand);
+}
+
+s::int64_t Compiler::data_integer(const Call& call, const Operand& operand) {
+  if (operand.kind != OK::CONSTANT or operand.type.type != TY::INTEGER)
+    unsupported("a reference to the function " + quoted(call.name) +
+                " in a DATA list");
+  return static_cast<s::int64_t>(operand.value.integer);
+}
+
+s::optional<Constant> Compiler::loop_value(s::string_view name) const {
+  const s::vector<s::string_view>& loops = mData.active->loops;
+  for (s::size_t i = loops.size(); i-- > 0;)
+    if (same_name(loops[i], name))
+      return Constant{.integer = mData.loops[i].value};
+  return s::nullopt;
 }
 
 Compiler::IndexOp Compiler::index_leaf(const ASTNode* node) {
@@ -619,10 +662,7 @@ Compiler::IndexOp Compiler::index_leaf(const ASTNode* node) {
   } else if (auto* call = dynamic_cast<const Call*>(node)) {
     Operand operand = compile_expr(call);
     drop(operand);
-    if (operand.kind != OK::CONSTANT or operand.type.type != TY::INTEGER)
-      unsupported("a reference to the function " + quoted(call->name) +
-                  " in a DATA list");
-    value = operand.value.integer;
+    value = data_integer(*call, operand);
   } else {
     unsupported("this kind of expression in a DATA list");
   }
@@ -637,6 +677,11 @@ s::int64_t Compiler::index_value(s::size_t index) {
   s::size_t i = index == 0 ? 0 : mData.ends[index - 1];
   for (; i < mData.ends[index]; ++i) {
     const IndexOp& op = mData.ops[i];
+    if (op.kind == IK::CALL) {
+      stack.push_back(call_value(mData.calls[static_cast<s::size_t>(
+          op.value)]));
+      continue;
+    }
     if (op.kind == IK::CONSTANT or op.kind == IK::LOOP) {
       stack.push_back(op.kind == IK::CONSTANT
                           ? op.value
@@ -829,30 +874,7 @@ void Compiler::convert_value(FunType type) {
       value = in_range(operand, type);
     }
   }
-  switch (type.type) {
-  case TY::REAL:
-    append_as(bytes, static_cast<float>(value.re));
-
-  break; case TY::DOUBLE:
-    append_as(bytes, value.re);
-
-  break; case TY::COMPLEX:
-    if (type.size == 8)
-      append_as(bytes, Complex<float>{static_cast<float>(value.re),
-                                      static_cast<float>(value.im)});
-    else
-      append_as(bytes, Complex<double>{value.re, value.im});
-
-  break; default: {
-    auto integer = static_cast<s::int64_t>(value.integer);
-    if (type.size == 1) append_as(bytes, static_cast<s::int8_t>(integer));
-    else if (type.size == 2)
-      append_as(bytes, static_cast<s::int16_t>(integer));
-    else if (type.size == 4)
-      append_as(bytes, static_cast<s::int32_t>(integer));
-    else append_as(bytes, integer);
-  }
-  }
+  append_value(bytes, value, type);
 }
 
 // The numeric or LOGICAL constant converted to type. The parser reports a

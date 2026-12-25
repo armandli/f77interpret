@@ -88,10 +88,8 @@ TEST(Intrinsic, ConstantsOutsideTheDomain) {
 
 TEST(Intrinsic, CompileErrors) {
   expect_errors({
-      {{"PRINT *, 1", "I = SYSTEM('ls')", "END"},
-       "line 2: the intrinsic function 'SYSTEM' is not supported yet"},
-      {{"CALL SYSTEM('ls')", "END"},
-       "line 1: the intrinsic subroutine 'SYSTEM' is not supported yet"},
+      {{"DIMENSION A(3)", "X = NORM2(A)", "END"},
+       "line 2: the intrinsic function 'NORM2' is not supported yet"},
       {{"DIMENSION A(2, 3)", "PRINT *, SUM(A, 1)", "END"},
        "line 2: a dimension or mask in 'SUM' is not supported yet"},
       {{"DIMENSION A(2, 3)", "PRINT *, UBOUND(A)", "END"},
@@ -122,8 +120,10 @@ TEST(Intrinsic, TypesTheParserDoesNotKnow) {
     {"I = INT(1, TRANSFER(3, 1))", "invalid kind 3 for INTEGER in INT"},
     {"C = CHAR(65, TRANSFER(2, 1))",
      "invalid kind 2 for CHARACTER in CHAR"},
-    {"CALL FLUSH('A')", "argument 1 of 'FLUSH' must be INTEGER"},
-    {"CALL FLUSH(TRANSFER(Z, Z))", "argument 1 of 'FLUSH' must be INTEGER"},
+    {"CALL FLUSH('A')",
+     "argument 1 of 'FLUSH' must be INTEGER, not CHARACTER*1"},
+    {"CALL FLUSH(TRANSFER(Z, Z))",
+     "argument 1 of 'FLUSH' must be INTEGER, not COMPLEX*16"},
     {"IF (TRANSFER(Z, Z)) I = 1", "a condition must be LOGICAL, not "
                                   "COMPLEX*16"},
     {"IF (TRANSFER(1, 1)) GO TO 9", "a condition must be LOGICAL, not "
@@ -169,7 +169,8 @@ TEST(Intrinsic, TypesTheParserDoesNotKnow) {
     {"X = SF(TRANSFER(Z, Z))",
      "type mismatch in argument 1 of statement function 'SF': passed "
      "COMPLEX*16 to REAL"},
-    {"CALL EXIT(TRANSFER(Z, Z))", "argument 1 of 'EXIT' must be INTEGER"},
+    {"CALL EXIT(TRANSFER(Z, Z))",
+     "argument 1 of 'EXIT' must be INTEGER, not COMPLEX*16"},
   };
   for (const auto& c : CASES) {
     Result r = run({"COMPLEX*16 Z", "CHARACTER*4 C", "LOGICAL L",
@@ -246,6 +247,67 @@ TEST(Intrinsic, Time) {
                   "PRINT *, A, B, J, M, L", "END"});
   EXPECT_EQ(r.error, "");
   EXPECT_EQ(r.out, " T T        1000  2147483647           1000000000\n");
+}
+
+// The kind of the count is the smallest of all arguments, REAL ones included.
+TEST(Intrinsic, KindOfSystemClock) {
+  Result r = run({"REAL*8 D, E", "INTEGER*8 K, L", "INTEGER*2 N",
+                  "CALL SYSTEM_CLOCK(COUNT_RATE=X)",
+                  "CALL SYSTEM_CLOCK(K, Y)",
+                  "CALL SYSTEM_CLOCK(COUNT_RATE=Z, COUNT_MAX=K)",
+                  "CALL SYSTEM_CLOCK(COUNT_RATE=D)",
+                  "CALL SYSTEM_CLOCK(L, E, L)",
+                  "PRINT '(5F13.1)', X, Y, Z, D, E", "PRINT *, K, L",
+                  "CALL SYSTEM_CLOCK(COUNT_RATE=D, COUNT_MAX=I)",
+                  "PRINT '(F13.1)', D", "END"});
+  EXPECT_EQ(r.error, "");
+  EXPECT_EQ(r.out,
+            "       1000.0       1000.0       1000.0 1000000000.0 "
+            "1000000000.0\n"
+            "           2147483647  9223372036854775807\n"
+            "       1000.0\n");
+  // no clock for small kinds
+  r = run({"INTEGER*1 K", "INTEGER*2 L", "CALL SYSTEM_CLOCK(I, K, J)",
+           "PRINT *, I, K, J", "CALL SYSTEM_CLOCK(K, X)", "PRINT *, K, X",
+           "CALL SYSTEM_CLOCK(L)", "PRINT *, L", "END"});
+  EXPECT_EQ(r.error, "");
+  EXPECT_EQ(r.out, "      -32767    0           0\n"
+                   " -127   0.00000000    \n -32767\n");
+}
+
+// The folded values are the ones of 100 bits; zeros have the signs of
+// gfortran's.
+TEST(Intrinsic, HalfTurnsAtRunTime) {
+  Result r = run({"DOUBLE PRECISION D", "DO 1 I = -4, 4", "D = I * 0.5D0",
+                  "X = D", "1     PRINT '(4F5.1)', SINPI(D), "
+                  "COSPI(D), SINPI(X), COSPI(X)", "D = 1D300",
+                  "PRINT *, SINPI(D), COSPI(D), TANPI(D)", "D = 0.5D0",
+                  "PRINT *, TANPI(D), TANPI(-D), ASINPI(D * 2)",
+                  "PRINT *, ATANPI(D / D), ATAN2PI(-D, -D)", "END"});
+  EXPECT_EQ(r.error, "");
+  EXPECT_EQ(r.out,
+            " -0.0  1.0 -0.0  1.0\n"
+            "  1.0  0.0  1.0  0.0\n"
+            " -0.0 -1.0 -0.0 -1.0\n"
+            " -1.0  0.0 -1.0  0.0\n"
+            "  0.0  1.0  0.0  1.0\n"
+            "  1.0  0.0  1.0  0.0\n"
+            "  0.0 -1.0  0.0 -1.0\n"
+            " -1.0  0.0 -1.0  0.0\n"
+            "  0.0  1.0  0.0  1.0\n"
+            "   0.0000000000000000        1.0000000000000000        "
+            "0.0000000000000000     \n"
+            "                  Infinity                 -Infinity  "
+            "0.50000000000000000     \n"
+            "  0.25000000000000000      -0.75000000000000000     \n");
+}
+
+TEST(Intrinsic, ExtremeTexts) {
+  Result r = run({"CHARACTER*2 A, B*5, C*5", "A = 'zz'", "B = 'zz'",
+                  "C = MAX(A, B)", "PRINT *, C, '|', LEN(MAX(A, B))",
+                  "PRINT *, MAX(B, A) .EQ. A, MIN(A, 'zz', B(1:1))", "END"});
+  EXPECT_EQ(r.error, "");
+  EXPECT_EQ(r.out, " zz   |           5\n T z \n");
 }
 
 // A reference whose name has another type than the intrinsic (ADR-024) is

@@ -84,6 +84,13 @@ s::pair<Wide, Wide> sine_cosine_degrees(double x) {
   return rotated(wide(turn - 90 * quadrant) * DEGREE, quadrant);
 }
 
+// of half turns
+s::pair<Wide, Wide> sine_cosine_pi(double x) {
+  double turn = s::fmod(x, 2);
+  double quadrant = s::nearbyint(turn * 2);
+  return rotated(wide(turn - quadrant / 2) * PI, quadrant);
+}
+
 // The mantissa and the exponent of 2 of exp(w): small results lose bits when
 // they are scaled.
 s::pair<Wide, int> scaled_exponential(Wide w) {
@@ -233,6 +240,17 @@ s::optional<Wide> real_function(IF f, double x, double y) {
   case IF::ACOSD:  return angle(complement(x), wide(x)) * DEGREES;
   case IF::ATAND:  return arc_tangent(wide(x)) * DEGREES;
   case IF::ATAN2D: return angle(wide(x), wide(y)) * DEGREES;
+  case IF::ASINPI: return angle(wide(x), complement(x)) / PI;
+  case IF::ACOSPI: return angle(complement(x), wide(x)) / PI;
+  case IF::ATANPI: return arc_tangent(wide(x)) / PI;
+  case IF::ATAN2PI: return angle(wide(x), wide(y)) / PI;
+
+  // zeros and infinities are the native's
+  case IF::SINPI: case IF::COSPI: case IF::TANPI: {
+    auto [sine, cosine] = sine_cosine_pi(x);
+    if (sine.hi == 0 or cosine.hi == 0) return s::nullopt;
+    return f == IF::SINPI ? sine : f == IF::COSPI ? cosine : sine / cosine;
+  }
 
   case IF::SIND: {
     Wide sine = sine_cosine_degrees(x).first;

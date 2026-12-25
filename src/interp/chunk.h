@@ -152,6 +152,8 @@ using Slot = s::uint64_t;
   F77I_OP(OR_I, 0, 2, 1)                                                      \
   F77I_OP(XOR_I, 0, 2, 1)                                                     \
   F77I_OP(NATIVE, 1, VARIES, 0)                                               \
+  /* pops a value that nothing uses */                                        \
+  F77I_OP(DROP, 0, 1, 0)                                                      \
   /* index into Chunk::arrays: BOUND what (BOUND_*), pops the dimension, 0    \
      for all; ARRAY_DATA pushes the address and the number of elements */     \
   F77I_OP(BOUND, 2, 1, 1)                                                     \

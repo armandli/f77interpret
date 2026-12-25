@@ -36,7 +36,7 @@ add_executable(interp_test association_test.cpp call_test.cpp
     format_output_test.cpp inquire_test.cpp intrinsic_test.cpp
     list_input_test.cpp list_output_test.cpp real_text_test.cpp
     record_reader_test.cpp record_writer_test.cpp session_test.cpp
-    unformatted_test.cpp vm_test.cpp)
+    system_test.cpp unformatted_test.cpp vm_test.cpp)
 target_include_directories(interp_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(interp_test PRIVATE
     GTest::gtest_main
@@ -195,6 +195,27 @@ add_test(NAME cli_two_files
     COMMAND sh -c "$<TARGET_FILE:f77interpret> a.f b.f 2>&1; echo exit=$?")
 set_tests_properties(cli_two_files PROPERTIES PASS_REGULAR_EXPRESSION
     "The following argument was not expected: b\\.f.*exit=109")
+# what follows -- is the program's (ADR-003)
+add_test(NAME cli_program_arguments
+    COMMAND sh -c "f=$(mktemp) && printf '      CHARACTER*9 C\n      DO 1 I = 0, IARGC()\n      CALL GETARG(I, C)\n    1 IF (I .GT. 0) PRINT *, C\n      END\n' > $f; $<TARGET_FILE:f77interpret> $f -I . -- a.f '-I b' -- --help; $<TARGET_FILE:f77interpret> -- $f x; $<TARGET_FILE:f77interpret> $f; echo exit=$?; rm -f $f")
+set_tests_properties(cli_program_arguments PROPERTIES PASS_REGULAR_EXPRESSION
+    "^ a\\.f      \n -I b     \n --       \n --help   \n x        \nexit=0\n$")
+# the output of a command comes after what the program has written before it
+add_test(NAME cli_system_output_order
+    COMMAND sh -c "f=$(mktemp) && printf '      PRINT *, 1\n      CALL SYSTEM(\"echo 2\")\n      PRINT *, 3\n      CALL EXECUTE_COMMAND_LINE(\"echo 4\")\n      PRINT *, 5\n      END\n' > $f; $<TARGET_FILE:f77interpret> $f; rm -f $f")
+set_tests_properties(cli_system_output_order PROPERTIES PASS_REGULAR_EXPRESSION
+    "^           1\n2\n           3\n4\n           5\n$")
+# standard output has offsets when it is a file; one that is open for
+# appending keeps what it had, and FTELL is its size
+add_test(NAME cli_seek_output
+    COMMAND sh -c "d=$(mktemp -d) && f=${CMAKE_CURRENT_SOURCE_DIR}/seek_output.f; $<TARGET_FILE:f77interpret> $f 2>&1 > $d/new; cat $d/new; echo old > $d/old; $<TARGET_FILE:f77interpret> $f 2>&1 >> $d/old; cat $d/old; rm -r $d")
+set_tests_properties(cli_seek_output PROPERTIES PASS_REGULAR_EXPRESSION
+    "^          13                   13  APPEND  \n           0          15                   15\n           9           0           0\n           5\n          17                   17  ASIS    \n           0          30                   30\n           9           0          22\nold\n         123\n           4\n           5\n           6\n$")
+# a device ends anywhere
+add_test(NAME cli_endfile_null_device
+    COMMAND sh -c "f=$(mktemp) && printf '      PRINT *, 1\n      ENDFILE 6\n      OPEN (10, FILE=\"/dev/null\")\n      WRITE (10, *) 1\n      ENDFILE (10, IOSTAT=I)\n      CLOSE (10)\n      OPEN (10, FILE=\"/dev/null\", ACTION=\"READ\")\n      ENDFILE (10, IOSTAT=J)\n      WRITE (0, *) I, J\n      END\n' > $f; $<TARGET_FILE:f77interpret> $f 2>&1 > /dev/null; echo exit=$?; rm -f $f")
+set_tests_properties(cli_endfile_null_device PROPERTIES
+    PASS_REGULAR_EXPRESSION "^           0          22\nexit=0\n$")
 add_test(NAME cli_bad_codepoint
     COMMAND sh -c "$<TARGET_FILE:f77interpret> --codepoint UTF9 2>&1; echo exit=$?")
 set_tests_properties(cli_bad_codepoint PROPERTIES PASS_REGULAR_EXPRESSION

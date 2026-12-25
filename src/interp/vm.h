@@ -29,11 +29,14 @@
 #include <record_reader.h>
 #include <record_writer.h>
 #include <source_map.h>
+#include <system_state.h>
 #include <unit_table.h>
 
 namespace f77i {
 
 struct VMOptions {
+  // of the program; that of number 0 is its name
+  s::vector<s::string> arguments;
   // every instruction goes to the error stream before it runs, after the
   // value stack
   bool trace = false;
@@ -282,6 +285,7 @@ protected:
   [[noreturn]] void native_error(s::string_view message) override {
     fail(mNativeIp, s::string(message));
   }
+  s::string native_calls() override;
   // what BOUND gives for the array index and dimension dim, from 1, or 0
   s::int64_t array_bound(
       const s::uint32_t* ip,
@@ -336,6 +340,11 @@ protected:
       const ErrorControl& errors,
       IoError error,
       const s::string& message) const;
+  // for ERR=, END= and IERRNO
+  void set_last_error(IoError error) {
+    mLastError = error;
+    if (is_system_error(error)) mSystem.note_error(static_cast<int>(error));
+  }
   void check_statement(const s::uint32_t* ip) const {
     const IoEditor& editor = *mStatement->editor;
     if (editor.failed())
@@ -370,6 +379,7 @@ private:
   s::ostream& mErr;
   const SourceMap* mMap;
   UnitTable mFiles;
+  SystemState mSystem;
   // pages of a large array that nothing uses are never touched
   s::unique_ptr<unsigned char, FreeStorage> mStorage;
   s::vector<Slot> mStack;

@@ -649,7 +649,10 @@ void Compiler::run_tasks(s::size_t base) {
       finish_extreme(task.function, task.node, task.type);
 
     break; case EK::REF_FUNCTION:
-      finish_ref_function(task.function, task.type);
+      finish_ref_function(task.function, task.count, task.type);
+
+    break; case EK::TARGET:
+      finish_target(task.node, task.count);
 
     break; case EK::DEFAULT: {
       Constant value;
@@ -833,6 +836,9 @@ double Compiler::complex_part(s::string_view text, s::size_t size) {
 }
 
 void Compiler::visit_variable(const Var& node) {
+  if (mData.active != nullptr)
+    if (auto value = loop_value(node.name))
+      return push_constant(*value, node.rtype);
   auto sym = mUnit.symbols->find(node.name);
   if (sym and sym->get().is_param() and not is_function_dummy(node.name)) {
     const ParamValue& param = param_value(node.name);

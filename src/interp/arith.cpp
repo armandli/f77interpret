@@ -27,4 +27,10 @@ int compare_text(s::string_view a, s::string_view b) {
   return 0;
 }
 
+s::string_view without_blanks(s::string_view text) {
+  while (text.ends_with(' '))
+    text.remove_suffix(1);
+  return text;
+}
+
 } // namespace f77i

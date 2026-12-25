@@ -90,6 +90,8 @@ struct UnitWriter final : RecordWriter {
   void keep_open() override { mOpenEnd = true; }
   bool next_record() override;
   void end_statement() override;
+  // c goes to the position, and no record ends; false after an error
+  bool put_character(char c);
   // drops the open record; the line ends if a part of it is written
   void abandon();
   // writes the records that have ended

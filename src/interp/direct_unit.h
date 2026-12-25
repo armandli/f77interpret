@@ -62,7 +62,13 @@ protected:
             IoError::OPTION_CONFLICT};
   }
   IoStatus move_to_end() override { return {}; }
-  s::int64_t offset() override { return 0; }
+  int get_byte() override;
+  bool put_byte(char c) override;
+  bool move_to(s::int64_t offset) override {
+    mOffset = offset;
+    return true;
+  }
+  s::int64_t offset() override { return mOffset; }
   s::int64_t size() override { return mBuffer.size(); }
 
 private:
@@ -131,6 +137,7 @@ private:
   void pass_record() {
     mNext = ++mRecord;
     mDone = 0;
+    mOffset = record_offset();
   }
 
   FileBuffer mBuffer;
@@ -140,6 +147,8 @@ private:
   s::int64_t mRecord = 1;       // the one that is read or written
   s::int64_t mDone = 0;         // unformatted: bytes of it so far
   s::int64_t mNext = 1;         // NEXTREC= of INQUIRE
+  s::int64_t mOffset = 0;       // of FTELL and FGETC: after the last record
+                                // until they move it
 };
 
 } // namespace f77i

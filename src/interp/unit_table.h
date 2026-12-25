@@ -85,6 +85,14 @@ struct UnitTable {
       bool flush_records,
       bool session = false);
 
+  // The unit, nullptr if it is not connected
+  IoUnit* find(s::int64_t number) {
+    if (mLast != nullptr and mLastNumber == number) return mLast;
+    auto it = mUnits.find(number);
+    if (it == mUnits.end()) return nullptr;
+    mLastNumber = number;
+    return mLast = it->second.get();
+  }
   // The unit for a READ or WRITE, connected now if it is not, for formatted
   // records or others; nullptr if that fails, for the reason in status.
   IoUnit* connect(s::int64_t number, bool formatted, IoStatus& status) {
@@ -110,14 +118,6 @@ struct UnitTable {
   int input_lines() { return mInput->lines(); }
 
 private:
-  // nullptr if it is not connected
-  IoUnit* find(s::int64_t number) {
-    if (mLast != nullptr and mLastNumber == number) return mLast;
-    auto it = mUnits.find(number);
-    if (it == mUnits.end()) return nullptr;
-    mLastNumber = number;
-    return mLast = it->second.get();
-  }
   IoUnit* connect_new(s::int64_t number, bool formatted, IoStatus& status);
   // The new unit replaces none.
   IoStatus open_file(
