@@ -27,7 +27,9 @@ From the last review of interp-procedures slice C. (1) `fold_complex` (const_fol
 
 ## parser-size-chains
 
-`DIMENSION A2(SIZE(A1)), A3(SIZE(A2)), ...` takes quadratic time in the parser (8000 arrays: 27 s): `Parser::array_size` and `const_int` call each other down the whole chain for every array; the size of an array whose bounds are known could be kept with its symbol. The compiler is linear for such chains
+Done (ADR-045, amended). The description was out of date: chains of constant bounds in a file were linear since ast-deep-nesting-2 (`Parser::bound_value` kept the values). Still quadratic were chains without a value (they start at an adjustable or assumed-size array, at an array dimensioned later or never, or are circles), because "not constant" was found again for every array; constant chains entered in the REPL array by array, because each block started without the kept values; and pairs like `B1(SIZEOF(X1))`, `X1(SIZE(A))`, each of which dropped all kept values. Now `Parser::BoundCache` keeps what every bound folded to, known or not, with the bounds that used it, and a statement that dimensions a name or makes it a PARAMETER drops only the bounds that depend on it; the REPL keeps it from block to block unless a block fails. Debug, `--debug-parser`, 2000 arrays before and after: adjustable chain 7.6 s, 0.09 s (8000: 0.27 s); `SIZE(A1)+SIZE(A1)-N` 13.3 s, 0.16 s; REPL, a block for each array 14.4 s, 0.33 s (as with bounds `(1+2)`)
+
+Left: the symbol table that the REPL copies for each block (ADR-037, ADR-057 (9)); after a failed block all bounds are folded again once; a chain of CHARACTER PARAMETERs entered in the REPL one per block (`PARAMETER (C2=C1)`) is still quadratic, since `mParamChars` is cleared at each block
 
 ## interp-formatted-io
 

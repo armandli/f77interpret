@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cstddef>
+#include <ctime>
 #include <limits>
 #include <sstream>
 #include <string>
@@ -166,6 +167,57 @@ TEST(ReplTest, ParseBlockReturnsTheNewStatements) {
   EXPECT_EQ(parser.session()->body.stmts.size(), 3u);
   // an empty block adds nothing
   EXPECT_TRUE(parser.parse_block(isf.tokens().size()).empty());
+}
+
+// The array bounds folded in a block are known in the next one: a chain of
+// SIZE entered array by array takes about as long as arrays of constant size,
+// also with blocks between them that hold only a comment or a unit.
+TEST(ReplTest, ChainOfArrayBoundsOverBlocks) {
+  std::clock_t times[2];
+  for (int i = 0; i < 2; ++i) {
+    std::string text = "DIMENSION A0(3)\n\n";
+    for (int k = 1; k <= 1000; ++k)
+      text += "DIMENSION A" + std::to_string(k) + "(" +
+              (i == 0 ? "1+2" : "SIZE(A" + std::to_string(k - 1) + ")") +
+              ")\n\n" +
+              (k % 2 == 0 ? "! note\n\n" : "* note\n\n") +
+              (k % 10 == 0 ? "SUBROUTINE S\nEND\n\n" : "");
+    std::clock_t start = std::clock();
+    ReplRun r = run(text + "DATA A1000(4) /1.0/\n");
+    times[i] = std::clock() - start;
+    EXPECT_EQ(r.err, "error: line 4303: DATA element of 'A1000' above the "
+                     "array upper bound\n");
+  }
+  EXPECT_LT(times[1], 3 * times[0]);
+}
+
+// What is known of the bounds of a failed block goes with it: later nodes may
+// stand where its nodes were.
+TEST(ReplTest, BoundsOfFailedBlocksAreForgotten) {
+  const std::string tail = ") /1.0/\n\n";
+  std::string text = "DIMENSION X(SIZEOF(Y))\n\n";
+  std::string errors;
+  int line = 3;
+  for (int k = 2; k <= 40; ++k) {
+    // a block of statements or a unit, both with an error in the last line
+    std::string n = std::to_string(k);
+    std::string bad = "DIMENSION A(1+" + n + "), B(SIZE(A)), Y(2)\nZ = (\n";
+    text += k % 2 == 0 ? "DIMENSION C(SIZE(X))\n" + bad + "\n"
+                       : "SUBROUTINE S\n" + bad + "END\n\n";
+    errors += "error: line " + std::to_string(line + 2) +
+              ": unexpected end of statement\n";
+    line += k % 2 == 0 ? 4 : 5;
+    text += "DIMENSION D" + n + "(2+" + n + "), E" + n + "(SIZE(D" + n +
+            "))\nDATA E" + n + "(" + std::to_string(k + 2) + tail +
+            "DATA E" + n + "(" + std::to_string(k + 3) + tail;
+    errors += "error: line " + std::to_string(line + 3) +
+              ": DATA element of 'E" + n + "' above the array upper bound\n";
+    line += 5;
+  }
+  // Y was never dimensioned
+  errors += "error: line " + std::to_string(line) +
+            ": DATA element of 'X' above the array upper bound\n";
+  EXPECT_EQ(run(text + "DATA X(5" + tail).err, errors);
 }
 
 // The fixed-form blank rules apply to input lines too (ADR-043)

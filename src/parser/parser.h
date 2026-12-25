@@ -273,6 +273,18 @@ protected:
     s::size_t statements;
   };
 
+  // What bound_value knows of an array bound that is an expression.
+  struct BoundInfo {
+    s::vector<const ASTNode*> users;  // the bounds whose folding used it
+    s::optional<long long> value;     // nullopt: not constant, or not yet
+    bool folded = false;              // value is what it folds to
+  };
+  struct BoundCache {
+    umap<const ASTNode*, BoundInfo> bounds;
+    // the bounds that use a name which was neither an array nor a PARAMETER
+    umap<s::string, s::vector<const ASTNode*>> names;
+  };
+
   // An operator of parse_expr whose right operand is not complete.
   struct Pending {
     Expr left;            // without a node for a sign or .NOT.
@@ -540,6 +552,7 @@ protected:
             s::string(name.value) + "' has no IMPLICIT type");
   }
   s::unique_ptr<ASTNode> parse_unit();
+  s::unique_ptr<ASTNode> parse_unit_kind();
   s::unique_ptr<ASTNode> parse_program();
   s::unique_ptr<ASTNode> parse_subroutine();
   s::unique_ptr<ASTNode> parse_function();
@@ -682,6 +695,15 @@ protected:
   s::optional<long long> bound_value(
       const ASTNode* bound,
       const Token& at) const;
+  s::optional<long long> fold_bound_chain(
+      const ASTNode* bound,
+      const Token& at) const;
+  s::optional<long long> fold_bound(
+      const ASTNode* bound,
+      const Token& at) const;
+  void keep_bound(const ASTNode* bound, s::optional<long long> value) const;
+  int scan_bound(const ASTNode* bound) const;
+  void forget_bounds(s::string_view name);
   s::optional<long long> array_size(const Symbol& sym, const Token& at) const;
   void check_data_item(
       const ASTNode* item,
@@ -1004,10 +1026,7 @@ private:
   s::vector<GlobalName> mGlobalNames;  // in source order, as mGlobalRefs
   // folded values of CHARACTER PARAMETERs (const_chars)
   mutable umap<const Param*, s::optional<s::string>> mParamChars;
-  // folded values of the array bounds that are expressions (bound_value)
-  mutable umap<const ASTNode*, long long> mBoundValues;
-  // names those values use as scalars; dimensioned later they change them
-  mutable uset<s::string> mBoundScalars;
+  mutable BoundCache mBounds;  // of the unit being parsed
   // the constant operations and references folded by check_constants, empty
   // outside it
   mutable umap<const ASTNode*, Folded> mFolded;
@@ -1016,6 +1035,7 @@ private:
   mutable s::vector<FoldTask> mFoldTasks;
   // the bound past MAX_BOUND_CHAIN levels that bound_value did not fold
   mutable const ASTNode* mBoundCut = nullptr;
+  mutable const ASTNode* mBoundUser = nullptr;  // the bound being folded
   s::string_view mStmtName;
   s::size_t mMatchBase;
   // parse_expr nesting: the outermost expression of an executable
@@ -1035,6 +1055,9 @@ private:
   mutable int mBoundChain = 0;  // levels of the bounds being folded
   int mNesting = 0;       // NestingGuard levels and exponents open
   bool mInterface;        // parsing the bodies of an INTERFACE block
+  // interactive session: mBounds is good for the next block; a failed block
+  // may have freed the nodes that are its keys
+  bool mBoundsKept = false;
   // parsing an executable statement: names need a type under IMPLICIT
   // NONE (check_typed)
   bool mExecStmt = false;

@@ -315,24 +315,6 @@ bool is_leaf(const ASTNode* node) {
          dynamic_cast<const Lit*>(node) != nullptr;
 }
 
-// Levels of recursion const_int needs for node, which loops along left
-// operands (fold_left_chain).
-int nesting_of(const ASTNode* node) {
-  int deepest = 0;
-  s::vector<s::pair<const ASTNode*, int>> todo{{node, 1}};
-  while (not todo.empty()) {
-    auto [n, level] = todo.back();
-    todo.pop_back();
-    deepest = s::max(deepest, level);
-    auto* b = dynamic_cast<const BinaryOp*>(n);
-    for (const ASTNode* part : operands(n))
-      if (part != nullptr)
-        todo.emplace_back(
-            part, b != nullptr and part == b->left ? level : level + 1);
-  }
-  return deepest;
-}
-
 // Trips of a DO from first to last by step (F77 11.10.3); nullopt past 64
 // bits.
 s::optional<long long> trip_count(
@@ -1045,9 +1027,6 @@ s::optional<long long> Parser::type_inquiry(
   if (v == nullptr) return s::nullopt;
   auto sym = mSymbols->find(v->name);
   bool array = sym and sym->get().is_array();
-  // a later DIMENSION X(8) changes the bound SIZEOF(X)
-  if (not array and mBoundChain != 0)
-    mBoundScalars.insert(SymbolTable::key(v->name));
   if (name == "RANK")
     return array ? static_cast<long long>(sym->get().dims->size()) : 0;
   if (bytes) {
@@ -1218,52 +1197,126 @@ s::optional<long long> Parser::int_intrinsic_value(
   return value;
 }
 
-// Value of an array bound, 1 for an omitted lower one. An expression is
-// folded once: in DIMENSION B(SIZE(A)), C(SIZE(B)), ... each bound would fold
-// all those before it. A bound known only later, of an array dimensioned
-// after its use (gfortran accepts DIMENSION B(SIZE(A)), A(3)), is followed
-// through MAX_BOUND_CHAIN levels of other bounds; the bound past them is
-// folded on its own and the first one again. It is unknown when that bound
-// stays so (A(SIZE(B)), B(SIZE(A))).
+// Value of an array bound, 1 for an omitted lower one; nullopt when it is
+// not constant or not known yet. An expression is folded once and its result
+// kept, known or not: in DIMENSION B(SIZE(A)), C(SIZE(B)), ... each bound
+// would fold all those before it. forget_bounds drops what a later statement
+// changes.
 s::optional<long long> Parser::bound_value(
     const ASTNode* bound,
     const Token& at) const
 {
   if (bound == nullptr) return 1;
+  // a name alone is used as a scalar for good: no array or PARAMETER later
   if (is_leaf(bound)) return const_int(bound, at);
-  auto it = mBoundValues.find(bound);
-  if (it != mBoundValues.end()) return it->second;
-  int levels = nesting_of(bound);
-  if (mBoundChain != 0) {
-    if (mBoundChain + levels > MAX_BOUND_CHAIN) {
-      mBoundCut = bound;
-      return s::nullopt;
-    }
-    mBoundChain += levels;
-    s::optional<long long> value = const_int(bound, at);
-    mBoundChain -= levels;
-    if (value) mBoundValues.emplace(bound, *value);
-    return value;
-  }
+  BoundInfo& info = mBounds.bounds[bound];
+  if (mBoundUser != nullptr) info.users.push_back(mBoundUser);
+  if (info.folded) return info.value;
+  if (mBoundUser == nullptr) return fold_bound_chain(bound, at);
+  return fold_bound(bound, at);
+}
+
+// Folds a bound that names an array dimensioned after its use (gfortran
+// accepts DIMENSION B(SIZE(A)), A(3)) through MAX_BOUND_CHAIN levels of
+// other bounds; the bound past them is folded on its own and the first one
+// again. A bound that needs itself (A(SIZE(B)), B(SIZE(A))) has no value.
+s::optional<long long> Parser::fold_bound_chain(
+    const ASTNode* bound,
+    const Token& at) const
+{
   s::vector<const ASTNode*> open{bound};
   uset<const ASTNode*> cuts;
-  s::optional<long long> value;
-  while (not open.empty()) {
+  while (true) {
     const ASTNode* next = open.back();
     mBoundCut = nullptr;
-    mBoundChain = nesting_of(next);
-    value = const_int(next, at);
-    mBoundChain = 0;
-    if (value) {
-      mBoundValues.emplace(next, *value);
-      open.pop_back();
-    } else if (mBoundCut != nullptr and cuts.insert(mBoundCut).second) {
-      open.push_back(mBoundCut);
-    } else {
-      return s::nullopt;
+    s::optional<long long> value = fold_bound(next, at);
+    if (not value and mBoundCut != nullptr) {
+      if (cuts.insert(mBoundCut).second) {
+        open.push_back(mBoundCut);
+        continue;
+      }
+      keep_bound(next, value);  // a cycle
     }
+    open.pop_back();
+    if (open.empty()) return value;
   }
+}
+
+// Folds the expression bound within the bounds that use it, if any. Past
+// MAX_BOUND_CHAIN levels it is left to fold_bound_chain, in mBoundCut.
+s::optional<long long> Parser::fold_bound(
+    const ASTNode* bound,
+    const Token& at) const
+{
+  int levels = scan_bound(bound);
+  if (mBoundUser != nullptr and mBoundChain + levels > MAX_BOUND_CHAIN) {
+    mBoundCut = bound;
+    return s::nullopt;
+  }
+  const ASTNode* user = s::exchange(mBoundUser, bound);
+  mBoundChain += levels;
+  s::optional<long long> value = const_int(bound, at);
+  mBoundChain -= levels;
+  mBoundUser = user;
+  if (value or mBoundCut == nullptr) keep_bound(bound, value);
   return value;
+}
+
+// Keeps what a bound folded to; not that it is unknown while a dummy argument
+// of the statement function being parsed hides an intrinsic, which the bound
+// may reference.
+void Parser::keep_bound(
+    const ASTNode* bound,
+    s::optional<long long> value) const
+{
+  if (not value)
+    for (s::string_view arg : mStmtArgs)
+      if (find_intrinsic(arg) or find_gnu_intrinsic(arg)) return;
+  BoundInfo& info = mBounds.bounds[bound];
+  info.value = value;
+  info.folded = true;
+}
+
+// Notes that the value of bound depends on the names in it which are neither
+// arrays nor PARAMETERs yet: a later DIMENSION X(8) changes SIZEOF(X).
+// Returns the levels of recursion const_int needs for bound, which loops
+// along left operands (fold_left_chain).
+int Parser::scan_bound(const ASTNode* bound) const {
+  int deepest = 0;
+  s::vector<s::pair<const ASTNode*, int>> todo{{bound, 1}};
+  while (not todo.empty()) {
+    auto [n, level] = todo.back();
+    todo.pop_back();
+    deepest = s::max(deepest, level);
+    if (auto* v = dynamic_cast<const Var*>(n)) {
+      auto sym = mSymbols->find(v->name);
+      if (not sym or not (sym->get().is_array() or sym->get().is_param()))
+        mBounds.names[SymbolTable::key(v->name)].push_back(bound);
+      continue;
+    }
+    auto* b = dynamic_cast<const BinaryOp*>(n);
+    for (const ASTNode* part : operands(n))
+      if (part != nullptr)
+        todo.emplace_back(
+            part, b != nullptr and part == b->left ? level : level + 1);
+  }
+  return deepest;
+}
+
+// name became an array or a PARAMETER: drops what is kept of the bounds that
+// use it, directly or through the bounds of other arrays.
+void Parser::forget_bounds(s::string_view name) {
+  auto named = mBounds.names.extract(SymbolTable::key(name));
+  if (named.empty()) return;
+  s::vector<const ASTNode*> todo = s::move(named.mapped());
+  while (not todo.empty()) {
+    auto it = mBounds.bounds.find(todo.back());
+    todo.pop_back();
+    if (it == mBounds.bounds.end()) continue;
+    const s::vector<const ASTNode*>& users = it->second.users;
+    todo.insert(todo.end(), users.begin(), users.end());
+    mBounds.bounds.erase(it);
+  }
 }
 
 // Element count of an array with constant bounds; nullopt otherwise and past

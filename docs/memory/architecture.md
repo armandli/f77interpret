@@ -866,6 +866,15 @@ classDiagram
             +fold_left_chain(node ASTNode*, follow Follow, leaf Leaf, step Step) auto
             +same_type(a FunType, b FunType) bool
         }
+        class BoundCache {
+            +umap~const ASTNode*, BoundInfo~ bounds
+            +umap~string, vector~const ASTNode*~~ names
+        }
+        class BoundInfo {
+            +vector~const ASTNode*~ users
+            +optional~long long~ value
+            +bool folded
+        }
         class Pending {
             +Expr left
             +const Token* at
@@ -896,12 +905,12 @@ classDiagram
             -vector~size_t~ mMatch
             -vector~Pending~ mPending
             -umap~const Param*, optional~string~~ mParamChars
-            -umap~const ASTNode*, long long~ mBoundValues
-            -uset~string~ mBoundScalars
+            -BoundCache mBounds
             -umap~const ASTNode*, Folded~ mFolded
             -vector~Folded~ mFoldValues
             -vector~FoldTask~ mFoldTasks
             -const ASTNode* mBoundCut
+            -const ASTNode* mBoundUser
             -string_view mStmtName
             -size_t mMatchBase
             -size_t mPos
@@ -915,6 +924,7 @@ classDiagram
             -int mBoundChain
             -int mNesting
             -bool mInterface
+            -bool mBoundsKept
             -bool mExecStmt
             -BareArg mBareArg
             +Parser(tokens const vector~Token~&, map const SourceMap*)
@@ -988,6 +998,7 @@ classDiagram
             #check_global_names() void
             #check_typed(name Token, type FunType, function bool) void
             #parse_unit() unique_ptr~ASTNode~
+            #parse_unit_kind() unique_ptr~ASTNode~
             #parse_program() unique_ptr~ASTNode~
             #parse_subroutine() unique_ptr~ASTNode~
             #parse_function() unique_ptr~ASTNode~
@@ -1054,6 +1065,11 @@ classDiagram
             #int_intrinsic_value(call Call, values span~const long long~, at Token) optional~long long~
             #fold_intrinsic(call Call, at Token, env ConstEnv) optional~long long~
             #bound_value(bound ASTNode*, at Token) optional~long long~
+            #fold_bound_chain(bound ASTNode*, at Token) optional~long long~
+            #fold_bound(bound ASTNode*, at Token) optional~long long~
+            #keep_bound(bound ASTNode*, value optional~long long~) void
+            #scan_bound(bound ASTNode*) int
+            #forget_bounds(name string_view) void
             #array_size(sym Symbol, at Token) optional~long long~
             #check_data_item(item ASTNode*, active ConstEnv, at Token) void
             #check_data_element(element Indexing, env ConstEnv, at Token) void
@@ -2373,6 +2389,8 @@ classDiagram
     Parser --> parser_util_h : uses
     Parser --> NestingGuard : one per nesting level (MAX_NESTING)
     Parser --> Pending : operators waiting for their right operand
+    Parser --> BoundCache : folded array bounds of the unit
+    BoundCache --> BoundInfo
     Pending --> Expr : left operand
     ASTPrinter --> Task : stack of tasks
     Task --> PK : kind
