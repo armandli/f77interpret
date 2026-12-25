@@ -868,9 +868,10 @@ s::uint32_t Compiler::intrinsic_unit(
     return it->second;
   auto index = static_cast<s::uint32_t>(mChunk.units.size());
   s::vector<FunType> types = passed_types(name, info);
-  UnitDesc unit{s::string(name), intrinsic_result(info, types), 0,
-                static_cast<s::uint32_t>(mChunk.refs.size()),
-                static_cast<s::uint32_t>(types.size()), 0};
+  auto refs = static_cast<s::uint32_t>(mChunk.refs.size());
+  UnitDesc unit{s::string(name), intrinsic_result(info, types), 0, refs,
+                static_cast<s::uint32_t>(types.size()), 0, index, refs, 0, 0,
+                0, 0};
   for (s::size_t i = 0; i < types.size(); ++i)
     add_ref(s::string(1, "XY"[i]));
   s::string prefix = s::exchange(mUnitPrefix, unit.name + ".");

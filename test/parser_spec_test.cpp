@@ -2499,6 +2499,38 @@ TEST_F(ParserSpecTest, EquivalenceAndCommonStorage) {
     {{"COMMON /B/ C", "CHARACTER*8 C, D*4", "EQUIVALENCE (C(1:1), D(2:2))"},
      "line 3: EQUIVALENCE of 'D' extends COMMON /B/ before its first "
      "element"},
+    // gfortran takes the absolute value of the offset and accepts it
+    {{"COMMON /B/ B(3)", "DIMENSION A(3)", "EQUIVALENCE (B(-3), A(1))"},
+     "line 3: EQUIVALENCE of 'A' extends COMMON /B/ before its first "
+     "element"},
+    // gfortran: "violates alignment requirements"
+    {{"CHARACTER*8 C", "EQUIVALENCE (C(2:2), D), (C(3:3), I)",
+      "DOUBLE PRECISION D"},
+     "line 2: EQUIVALENCE of 'I' violates the alignment of its type"},
+    {{"CHARACTER*8 C", "EQUIVALENCE (C(2:2), H), (C(4:4), D)",
+      "DOUBLE PRECISION D", "INTEGER*2 H"}, ""},
+    // "Rank mismatch in array reference", "Array 'a' at (1) with
+    // non-constant bounds cannot be an EQUIVALENCE object"
+    {{"REAL A(2,2)", "EQUIVALENCE (A(1), X)"},
+     "line 2: element of 'A' in EQUIVALENCE has 1 subscript, the array 2 "
+     "dimensions"},
+    {{"EQUIVALENCE (A(1), X)"}, "line 1: 'A' in EQUIVALENCE is not an array"},
+    {{"SUBROUTINE S(N)", "REAL A(N)", "EQUIVALENCE (A, X)"},
+     "line 3: array 'A' in EQUIVALENCE must have constant bounds"},
+    {{"SUBROUTINE S", "EQUIVALENCE (A, X)", "ENTRY E(A)"},
+     "line 3: 'A' cannot be a dummy argument of ENTRY 'E'"},
+    {{"SUBROUTINE S", "REAL A(*)", "ENTRY E"},
+     "line 2: assumed-size array 'A' must be a dummy argument"},
+    {{"SUBROUTINE S", "REAL A(*)", "ENTRY E(A)"}, ""},
+    // "COMMON attribute conflicts with SAVE attribute in 'b'"
+    {{"COMMON /B/ A", "EQUIVALENCE (A, B)", "SAVE B"},
+     "line 3: 'B', which EQUIVALENCE joins to a COMMON variable, cannot be "
+     "saved"},
+    {{"SAVE C", "EQUIVALENCE (B, C), (A, B)", "COMMON /B/ A"},
+     "line 1: 'C', which EQUIVALENCE joins to a COMMON variable, cannot be "
+     "saved"},
+    {{"COMMON /B/ A", "EQUIVALENCE (A, B), (C, D)", "SAVE C, /B/"}, ""},
+    {{"COMMON /B/ A", "EQUIVALENCE (A, B)", "SAVE"}, ""},
   });
   // consistent layouts, extension past the end: accepted by gfortran
   EXPECT_EQ(error_of(source({

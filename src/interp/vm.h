@@ -103,8 +103,10 @@ protected:
     Ref* refs;
     Slot result;            // address of the result's cell
     TempText::Mark temps;   // where its own begin
+    Unit* owner;            // of an ENTRY its unit, else itself
+    Slot index;             // of its alternate return, 0 for a plain one
     s::uint32_t params;     // number of refs a call sets
-    bool active;
+    bool active;            // of the owner: it or one of its ENTRYs is
   };
 
   // An array as it is now: a dummy's differs from call to call.
@@ -187,6 +189,15 @@ protected:
   bool is_missing(const Ref& ref) const {
     return ref.address == reinterpret_cast<s::uintptr_t>(&mMissing);
   }
+  // of what LOSE_REF is for
+  bool is_lost(const Ref& ref) const {
+    return ref.address == reinterpret_cast<s::uintptr_t>(&mLost);
+  }
+  static Ref no_ref(const unsigned char& reason) {
+    return Ref{reinterpret_cast<s::uintptr_t>(&reason), 0, NO_LENGTH};
+  }
+  // CLEAR
+  void clear(const UnitDesc& unit);
   const s::uint32_t* call(
       Unit& unit,
       const Slot* args,
@@ -330,7 +341,9 @@ private:
   TempText mTemps;
   IoError mLastError = IoError::NONE;      // of the last I/O statement
   bool mTrace;
-  unsigned char mMissing = 0;      // the address of refs without an argument
+  // the addresses of refs that stand for nothing (no_ref)
+  unsigned char mMissing = 0;
+  unsigned char mLost = 0;
 };
 
 } // namespace f77i

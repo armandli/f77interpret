@@ -12,13 +12,23 @@
 
 namespace f77i {
 
+namespace {
+
+// a *label argument
+bool is_alternate(const ASTNode* argument) {
+  return dynamic_cast<const AltReturn*>(argument) != nullptr;
+}
+
+} // namespace
+
 // ------------------------------------------------------------------
 // units
 // ------------------------------------------------------------------
 
 void Compiler::collect_units(const TransUnit& file) {
   for (const ASTNode* unit : file.units) {
-    Source source{unit, nullptr, nullptr, nullptr, nullptr, {}, false, 0};
+    Source source{};
+    source.node = unit;
     if (auto* sub = dynamic_cast<const Sub*>(unit)) {
       source.name = sub->name;
       source.body = &sub->body;
@@ -39,15 +49,31 @@ void Compiler::collect_units(const TransUnit& file) {
       source.body = &prog->body;
       source.symbols = &prog->symbols;
     }
-    source.commons = s::any_of(
-        source.body->stmts.begin(), source.body->stmts.end(),
-        [](const ASTNode* node) {
-          return dynamic_cast<const Common*>(node) != nullptr;
-        });
-    mFile.push_back(source);
-    if (source.parameters != nullptr)
-      mProcedures.try_emplace(SymbolTable::key(source.name), source,
-                              s::nullopt);
+    auto has_star = [](const s::vector<s::string_view>& names) {
+      return s::ranges::find(names, "*") != names.end();
+    };
+    source.alternates = source.parameters != nullptr and
+                        has_star(*source.parameters);
+    for (const ASTNode* node : source.body->stmts) {
+      if (dynamic_cast<const Common*>(node) != nullptr) source.commons = true;
+      auto* entry = dynamic_cast<const Entry*>(node);
+      if (entry == nullptr) continue;
+      source.entries.push_back(entry);
+      source.alternates = source.alternates or has_star(entry->parameters);
+      if (source.function == nullptr) continue;
+      for (FunType type : {source.function->return_type, entry->rtype})
+        if (type.type == TY::CHARACTER and not type.varlen)
+          mEntryRoom = s::max(mEntryRoom,
+                              static_cast<s::uint32_t>(type.size));
+    }
+    if (source.parameters != nullptr) {
+      mProcedures.try_emplace(SymbolTable::key(source.name), mFile.size(), 0,
+                              NO_CELLS);
+      for (s::size_t i = 0; i < source.entries.size(); ++i)
+        mProcedures.try_emplace(SymbolTable::key(source.entries[i]->name),
+                                mFile.size(), i + 1, NO_CELLS);
+    }
+    mFile.push_back(s::move(source));
   }
 }
 
@@ -59,78 +85,142 @@ void Compiler::open_unit(const Source& source) {
   mLine = source.node->line;
 }
 
+// The unit and after it its ENTRYs, each a unit of the chunk of its own but
+// for the storage: where one is called, all are active (ADR-055).
 s::uint32_t Compiler::add_unit(const Source& source) {
-  UnitDesc unit{{}, FunType(TY::VOID), 0,
-                static_cast<s::uint32_t>(mChunk.refs.size()), 0, 0};
-  if (auto* sub = dynamic_cast<const Sub*>(source.node)) {
-    unit.name = SymbolTable::key(sub->name);
-  } else if (source.function != nullptr) {
-    unit.name = SymbolTable::key(source.function->name);
-    unit.result = source.function->return_type;
-    check_type(unit.result);
-    if (unit.result.type == TY::CHARACTER) {
-      add_ref(unit.name);
-    } else {
-      s::string prefix = s::exchange(mUnitPrefix, unit.name + ".");
-      unit.cell = allocate(unit.name, unit.result, unit.result.size);
-      mUnitPrefix = s::move(prefix);
-    }
+  bool function = source.function != nullptr;
+  s::uint32_t index = add_entry(
+      source, function ? source.function->return_type : FunType(TY::VOID));
+  Source part = source;
+  part.entries.clear();
+  part.entry = true;
+  for (const Entry* entry : source.entries) {
+    part.name = entry->name;
+    part.parameters = &entry->parameters;
+    s::uint32_t added = add_entry(part, entry->rtype);
+    mChunk.units[added].owner = index;
   }
-  if (source.parameters != nullptr)
-    for (s::string_view name : *source.parameters) {
-      if (name == "*")
-        unsupported("the alternate return dummy '*' of " + quoted(unit.name));
-      add_ref(name);
-    }
-  unit.params = static_cast<s::uint32_t>(mChunk.refs.size()) - unit.refs;
-  mChunk.units.push_back(s::move(unit));
-  mSources.push_back(source);
-  return static_cast<s::uint32_t>(mChunk.units.size() - 1);
+  if (not function) return index;
+  // the results are one variable, whatever their types (gfortran)
+  s::span<UnitDesc> units(mChunk.units.begin() + index, mChunk.units.end());
+  s::size_t size = 0;
+  for (const UnitDesc& unit : units)
+    if (not unit.result.varlen) size = s::max(size, unit.result.size);
+  if (units.front().result.type == TY::CHARACTER) {
+    for (s::size_t i = index; units.size() > 1 and i < mSources.size(); ++i)
+      mSources[i].room = static_cast<s::uint32_t>(size);
+    return index;
+  }
+  s::string prefix = s::exchange(mUnitPrefix, units.front().name + ".");
+  s::uint32_t cell = allocate(
+      units.front().name,
+      units.size() > 1 ? FunType(TY::UNKNOWN) : units.front().result, size);
+  mUnitPrefix = s::move(prefix);
+  for (UnitDesc& unit : units)
+    unit.cell = cell;
+  return index;
 }
 
-// The unit the procedure name is, which is then compiled.
+s::uint32_t Compiler::add_entry(const Source& source, FunType result) {
+  auto index = static_cast<s::uint32_t>(mChunk.units.size());
+  auto refs = static_cast<s::uint32_t>(mChunk.refs.size());
+  UnitDesc unit{SymbolTable::key(source.name), result, 0, refs, 0, 0, index,
+                refs, 0, 0, 0, 0};
+  if (dynamic_cast<const Prog*>(source.node) != nullptr) unit.name.clear();
+  if (result.type != TY::VOID) check_type(result);
+  if (result.type == TY::CHARACTER) {
+    add_ref(unit.name);
+    unit.results = 1;
+  }
+  if (source.parameters != nullptr)
+    for (s::string_view name : *source.parameters)
+      if (name != "*") add_ref(name);
+  unit.params = static_cast<s::uint32_t>(mChunk.refs.size()) - refs;
+  mChunk.units.push_back(s::move(unit));
+  mSources.push_back(source);
+  return index;
+}
+
+// The unit or ENTRY the procedure name is, which is then compiled.
 s::uint32_t Compiler::unit_index(s::string_view name) {
   auto it = mProcedures.find(SymbolTable::key(name));
-  if (it != mProcedures.end()) {
-    auto& [source, index] = it->second;
-    if (not index) index = add_unit(source);
-    return *index;
+  if (it == mProcedures.end())
+    error("the procedure " + quoted(name) + " is not defined in the file");
+  Procedure& procedure = it->second;
+  if (procedure.unit == NO_CELLS) {
+    const Source& source = mFile[procedure.source];
+    Procedure& unit = mProcedures.find(SymbolTable::key(source.name))->second;
+    if (unit.unit == NO_CELLS) unit.unit = add_unit(source);
+    procedure.unit = unit.unit + static_cast<s::uint32_t>(procedure.entry);
   }
-  for (const auto& [key, procedure] : mProcedures)
-    for (const ASTNode* node : procedure.first.body->stmts)
-      if (auto* entry = dynamic_cast<const Entry*>(node);
-          entry != nullptr and same_name(entry->name, name))
-        unsupported("a reference to the ENTRY " + quoted(name));
-  error("the procedure " + quoted(name) + " is not defined in the file");
+  return procedure.unit;
 }
 
 void Compiler::compile_unit(s::size_t index) {
   open_unit(mSources[index]);
   mUnit.index = index;
   mUnit.runs = true;
+  auto arrays = static_cast<s::uint32_t>(mChunk.arrays.size());
   const UnitDesc unit = mChunk.units[index];
   if (index > 0) mUnitPrefix = unit.name + ".";
-  s::uint32_t ref = unit.refs;
-  if (unit.result.type == TY::CHARACTER) mUnit.refs.emplace(unit.name, ref++);
-  if (mUnit.source.parameters != nullptr)
-    for (s::string_view name : *mUnit.source.parameters)
-      mUnit.refs.emplace(SymbolTable::key(name), ref++);
+  bool entries = not mUnit.source.entries.empty();
+  if (mUnit.source.function != nullptr) {
+    mUnit.results.insert(unit.name);
+    for (const Entry* entry : mUnit.source.entries)
+      mUnit.results.insert(SymbolTable::key(entry->name));
+  }
+  if (entries) {
+    add_dummies(index);
+  } else {
+    s::uint32_t ref = unit.refs;
+    if (unit.result.type == TY::CHARACTER) mUnit.refs.emplace(unit.name, ref++);
+    if (mUnit.source.parameters != nullptr)
+      for (s::string_view name : *mUnit.source.parameters)
+        if (name != "*") mUnit.refs.emplace(SymbolTable::key(name), ref++);
+  }
   read_declarations(*mUnit.source.body);
   mMaxDepth = 0;
   s::uint32_t start = here();
+  mUnit.starts.push_back(start);
   mOpenBlocks.push_back(open_block());
   compile_body(mUnit.source.body->stmts);
-  emit(index == 0 ? Op::HALT : Op::RETURN);
+  return_statement(nullptr);
   close_block(mOpenBlocks.back());
   mOpenBlocks.pop_back();
   resolve_labels();
   resolve_formats();
   compile_functions();
-  mChunk.units[index].entry = compile_entry(start);
+  if (entries) compile_entries(index);
+  else mChunk.units[index].entry = compile_entry(start);
+  mChunk.units[index].arrays = arrays;
+  mChunk.units[index].array_count =
+      static_cast<s::uint32_t>(mChunk.arrays.size()) - arrays;
   // the slots of a unit are above those of the units that wait for it
   mChunk.stack_size += mMaxDepth;
   assert(mDepth == 0 and mOperands.empty() and mLoops.empty());
   initialize_unit();
+}
+
+// The refs the body of a unit with ENTRYs uses, whichever of them is called:
+// of the names of CHARACTER results, each of which has its own length, and of
+// the dummies of all lists. A call sets those of its list.
+void Compiler::add_dummies(s::size_t index) {
+  auto first = static_cast<s::uint32_t>(mChunk.refs.size());
+  auto count = [&] {
+    return static_cast<s::uint32_t>(mChunk.refs.size()) - first;
+  };
+  s::size_t end = index + 1 + mUnit.source.entries.size();
+  UnitDesc& unit = mChunk.units[index];
+  if (unit.result.type == TY::CHARACTER)
+    for (s::size_t i = index; i < end; ++i)
+      mUnit.refs.emplace(mChunk.units[i].name, add_ref(mChunk.units[i].name));
+  unit.results = count();
+  for (s::size_t i = index; i < end; ++i)
+    for (s::string_view name : *mSources[i].parameters)
+      if (name != "*" and not mUnit.refs.contains(SymbolTable::key(name)))
+        mUnit.refs.emplace(SymbolTable::key(name), add_ref(name));
+  unit.dummies = first;
+  unit.dummy_count = count();
 }
 
 // ------------------------------------------------------------------
@@ -216,37 +306,87 @@ void Compiler::add_step(
 s::uint32_t Compiler::compile_entry(s::uint32_t body) {
   if (mUnit.steps.empty()) return body;
   s::uint32_t entry = here();
+  compile_steps();
+  mChunk.code[emit_jump(Op::JUMP)] = body;
+  return entry;
+}
+
+// The same for a unit with ENTRYs: at each the refs of the body take the
+// arguments of its list, all others stand for nothing.
+void Compiler::compile_entries(s::size_t index) {
+  const s::uint32_t first = mChunk.units[index].dummies;
+  const s::uint32_t results = mChunk.units[index].results;
+  for (s::size_t i = 0; i < mUnit.starts.size(); ++i) {
+    mLine = i == 0 ? mUnit.source.node->line
+                   : mUnit.source.entries[i - 1]->line;
+    s::uint32_t entry = here();
+    emit(Op::CLEAR, {static_cast<s::uint32_t>(index)});
+    s::uint32_t ref = mChunk.units[index + i].refs;
+    mUnit.given.clear();
+    if (results != 0) emit(Op::COPY_REF, {ref++, first, results});
+    for (s::string_view name : *mSources[index + i].parameters) {
+      if (name == "*") continue;
+      s::uint32_t to = mUnit.refs.find(SymbolTable::key(name))->second;
+      emit(Op::COPY_REF, {ref++, to, 1});
+      mUnit.given.insert(to);
+    }
+    for (EntryStep& step : mUnit.steps)
+      step.open = step.done = step.skipped = false;
+    compile_steps();
+    mChunk.code[emit_jump(Op::JUMP)] = mUnit.starts[i];
+    mChunk.units[index + i].entry = entry;
+  }
+}
+
+void Compiler::compile_steps() {
   s::size_t functions = mUnit.used_functions.size();
   for (s::size_t i = 0; i < mUnit.steps.size(); ++i)
     order_step(i);
   if (mUnit.used_functions.size() > functions)
     unsupported("a statement function in a specification expression");
-  mChunk.code[emit_jump(Op::JUMP)] = body;
-  return entry;
 }
 
-// Compiles a step after those it depends on.
+// Compiles a step after those it depends on, unless one of the dummies it
+// needs has no argument.
 void Compiler::order_step(s::size_t index) {
   s::vector<s::size_t> waiting{index};
   while (not waiting.empty()) {
     s::size_t at = waiting.back();
     if (not mUnit.steps[at].open) {
       mUnit.steps[at].open = true;
-      push_step_names(EntryStep(mUnit.steps[at]), waiting);
+      StepNeeds needs = step_needs(EntryStep(mUnit.steps[at]));
+      waiting.insert(waiting.end(), needs.steps.begin(), needs.steps.end());
       continue;
     }
     waiting.pop_back();
     if (mUnit.steps[at].done) continue;
     mUnit.steps[at].done = true;
-    compile_step(EntryStep(mUnit.steps[at]));
+    EntryStep step = mUnit.steps[at];
+    if (not mUnit.source.entries.empty()) {
+      StepNeeds needs = step_needs(step);
+      if (needs.missing or
+          s::ranges::any_of(needs.steps, [this](s::size_t i) {
+            return mUnit.steps[i].skipped;
+          })) {
+        mUnit.steps[at].skipped = true;
+        skip_step(step);
+        continue;
+      }
+    }
+    compile_step(step);
   }
 }
 
-void Compiler::push_step_names(
-    const EntryStep& step,
-    s::vector<s::size_t>& out)
-{
-  if (step.after != EntryStep::NONE) out.push_back(step.after);
+Compiler::StepNeeds Compiler::step_needs(const EntryStep& step) {
+  StepNeeds needs{{}, false};
+  auto note_dummy = [&](s::string_view name) {
+    auto ref = mUnit.refs.find(SymbolTable::key(name));
+    if (ref != mUnit.refs.end() and not mUnit.results.contains(ref->first) and
+        not mUnit.given.contains(ref->second))
+      needs.missing = true;
+  };
+  note_dummy(step.name);
+  if (step.after != EntryStep::NONE) needs.steps.push_back(step.after);
   s::vector<const ASTNode*> nodes{step.kind == EN::LENGTH ? step.length
                                                           : nullptr};
   if (step.kind == EN::ARRAY)
@@ -267,14 +407,27 @@ void Compiler::push_step_names(
     if (var == nullptr) continue;
     auto sym = mUnit.symbols->find(var->name);
     if (sym and sym->get().is_param()) continue;
+    note_dummy(var->name);
     cell(var->name, var->rtype);
     auto it = mUnit.last_steps.find(SymbolTable::key(var->name));
     if (it == mUnit.last_steps.end()) continue;
     const EntryStep& needed = mUnit.steps[it->second];
     if (needed.open and not needed.done)
       error("the declaration of " + quoted(step.name) + " depends on itself");
-    out.push_back(it->second);
+    needs.steps.push_back(it->second);
   }
+  return needs;
+}
+
+// What the step would have prepared must not be used: an automatic object
+// has what the last call left, a dummy may have an argument.
+void Compiler::skip_step(const EntryStep& step) {
+  s::uint32_t ref = step.kind == EN::ARRAY ? mChunk.arrays[step.index].ref
+                                           : step.index;
+  auto dummy = mUnit.refs.find(step.name);
+  if (dummy == mUnit.refs.end() or mUnit.results.contains(step.name) or
+      mUnit.given.contains(ref))
+    emit(Op::LOSE_REF, {ref});
 }
 
 void Compiler::compile_step(const EntryStep& step) {
@@ -485,17 +638,20 @@ void Compiler::visit_call(const Call& node) {
     return visit_function(node, *function);
   if (auto info = intrinsic(node.name); info and node.rtype.type != TY::VOID)
     return visit_intrinsic(node, *info);
-  callee(node);
+  Callee callee = this->callee(node);
+  if (not callee.dummy) check_alternates(node, callee.index);
   push_operand(node.rtype, mChunk.code.size(), mDepth);
   mOperands.back().value.integer = mUnit.args;
   if (node.rtype.type == TY::CHARACTER) {
     emit_length(node.name, node.rtype);
-    emit(Op::RESULT_S);
+    emit(Op::RESULT_S, {callee.dummy ? mEntryRoom
+                                     : mSources[callee.index].room});
     mTemps = true;
   }
   push_task(EK::CALL, &node);
   for (s::size_t i = node.arguments.size(); i-- > 0;)
-    push_task(EK::ARGUMENT, node.arguments[i]);
+    if (not is_alternate(node.arguments[i]))
+      push_task(EK::ARGUMENT, node.arguments[i]);
 }
 
 void Compiler::finish_call(const Call& node) {
@@ -504,7 +660,9 @@ void Compiler::finish_call(const Call& node) {
   Callee callee = this->callee(node);
   FunType type = node.rtype;
   bool text = type.type == TY::CHARACTER;
-  s::size_t count = node.arguments.size() + (text ? 1 : 0);
+  auto alternates = static_cast<s::size_t>(
+      s::ranges::count_if(node.arguments, is_alternate));
+  s::size_t count = node.arguments.size() - alternates + (text ? 1 : 0);
   if (count > INT32_MAX / 2) error("too many arguments");
   auto refs = static_cast<s::uint32_t>(count);
   int pops = 2 * static_cast<int>(count);
@@ -526,6 +684,55 @@ void Compiler::finish_call(const Call& node) {
   push_loaded(result, start.code, start.depth);
 }
 
+// A *label argument stands where the procedure has a dummy *, and no other
+// one, but either list may be longer (gfortran).
+void Compiler::check_alternates(const Call& node, s::uint32_t unit) {
+  const s::vector<s::string_view>* dummies = mSources[unit].parameters;
+  if (dummies == nullptr) return;
+  s::size_t count = s::min(dummies->size(), node.arguments.size());
+  for (s::size_t i = 0; i < count; ++i) {
+    bool star = (*dummies)[i] == "*";
+    if (star == is_alternate(node.arguments[i])) continue;
+    error("argument " + s::to_string(i + 1) + " of " + quoted(node.name) +
+          (star ? " must be an alternate return: the dummy argument is '*'"
+                : " is an alternate return, but the dummy argument is " +
+                      quoted((*dummies)[i])));
+  }
+}
+
+// CALL S(A, *10, *20): RETURN 2 in S goes to 20 (ADR-055).
+void Compiler::call_statement(const Call& node) {
+  if (not intrinsic_call(node)) compile_expr(&node);
+  free_temps();
+  s::vector<int> labels;
+  for (const ASTNode* argument : node.arguments)
+    if (is_alternate(argument))
+      labels.push_back(static_cast<const AltReturn*>(argument)->target);
+  if (labels.empty()) return;
+  emit(Op::RETURN_INDEX);
+  emit(Op::JUMP_TABLE, {static_cast<s::uint32_t>(labels.size())});
+  for (int label : labels)
+    jump_to(label);
+}
+
+// RETURN index, or a plain RETURN or END. Without a dummy * in any of the
+// unit's lists the index means nothing (gfortran).
+void Compiler::return_statement(const ASTNode* index) {
+  // a main program's RETURN is its END (gfortran)
+  if (mUnit.source.parameters == nullptr) return emit(Op::HALT);
+  if (mUnit.source.alternates) {
+    if (index != nullptr) {
+      require(index, {TY::INTEGER}, "an alternate RETURN index");
+      compile_as(index, FunType(TY::INTEGER));
+      free_temps();
+    } else {
+      emit_value(0, Op::CONST_I);
+    }
+    emit(Op::SET_INDEX);
+  }
+  emit(Op::RETURN);
+}
+
 // ------------------------------------------------------------------
 // actual arguments: each leaves a Ref on the stack
 // ------------------------------------------------------------------
@@ -542,8 +749,6 @@ void Compiler::argument(const ASTNode* node) {
     push_bounds(*sub);
     return push_task(EK::ARGUMENT, sub->target);
   }
-  if (dynamic_cast<const AltReturn*>(node) != nullptr)
-    unsupported("an alternate return argument");
   if (auto* n = dynamic_cast<const UnaryOp*>(node);
       n != nullptr and n->op == UOP::PAREN and is_array(n->expr)) {
     auto& var = static_cast<const Var&>(*n->expr);

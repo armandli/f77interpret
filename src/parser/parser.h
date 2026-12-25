@@ -102,11 +102,12 @@ protected:
   // a type under IMPLICIT NONE (UNTYPED_ARG). A variable in the arguments of
   // an intrinsic in an array bound need not be INTEGER (BOUND_ARG). Under
   // IMPLICIT NONE a name in a specification statement needs a type by END
-  // (UNTYPED_NAME).
+  // (UNTYPED_NAME). An ENTRY may make an array A(*) a dummy (ASSUMED_SIZE).
+  // EQUIVALENCE may join a name in SAVE to COMMON (SAVED_NAME).
   enum class DK : int {
     BOUND_VAR, ASSUMED_LENGTH, SAVED_BLOCK, ASSIGNED_GOTO, ASSIGNED_FORMAT,
     BLOCK_DATA_COMMON, LENGTH_VAR, AUTOMATIC, ASSUMED_FUNCTION, ENTRY_DUMMY,
-    UNTYPED_ARG, BOUND_ARG, UNTYPED_NAME,
+    UNTYPED_ARG, BOUND_ARG, UNTYPED_NAME, ASSUMED_SIZE, SAVED_NAME,
   };
   // kind of program unit
   enum class UK : int { MAIN, SUBROUTINE, FUNCTION, BLOCK_DATA };
@@ -431,8 +432,10 @@ protected:
   void check_unit();
   void finish_entries();
   void retype_equivalenced();
+  void check_equivalenced(const ASTNode* item, const Token& at) const;
   uset<s::string> equivalent_to_common() const;
   void check_storage();
+  [[noreturn]] void assumed_size_error(const Token& name) const;
   // sym got a type or bounds: the size of its storage
   void note_storage(const Symbol& sym) {
     if (sym.in_common or sym.equivalenced) mUnit.storage_changed = true;

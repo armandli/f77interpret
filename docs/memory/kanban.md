@@ -3,7 +3,6 @@
 ```mermaid
 kanban
     open[Open]
-        interp-storage-association["interp-storage-association: EQUIVALENCE, ENTRY and alternate returns"]
         interp-list-read["interp-list-read: List-directed READ"]
         interp-repl["interp-repl: Execute REPL blocks"]
         interp-gnu-intrinsics["interp-gnu-intrinsics: Remaining GNU intrinsic functions and subroutines"]
@@ -11,6 +10,7 @@ kanban
         parser-size-chains["parser-size-chains: Fold chains of SIZE in array bounds in linear time"]
     inprogress[In Progress]
     complete[Complete]
+        interp-storage-association["interp-storage-association: EQUIVALENCE, ENTRY and alternate returns"]
         interp-formatted-io["interp-formatted-io: FORMAT execution and file I/O"]
         interp-procedures["interp-procedures: Procedure calls, intrinsics, COMMON, SAVE and DATA"]
         interp-core["interp-core: Core interpreter: values, control flow, list-directed output"]

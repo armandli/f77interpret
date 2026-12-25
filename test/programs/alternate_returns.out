@@ -1,0 +1,20 @@
+          -1  PLAIN
+           0  PLAIN
+           1  TEN
+           2  TWENTY
+           3  THIRTY
+           4  PLAIN
+ SEVENTY           2
+ SEVENTY           3
+ MIX           4
+ SEVENTY           4
+ MIX           5
+ SEVENTY           5
+ MIX           6
+ SEVENTY           6
+ STAYS           3           1
+ OUT AT           3           2
+ LOOP LEFT AT           3
+ LATE           2
+ PASSED
+ DONE

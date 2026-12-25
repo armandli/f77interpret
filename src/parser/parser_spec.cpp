@@ -311,10 +311,16 @@ s::vector<s::unique_ptr<ASTNode>> Parser::parse_bounds(
     error(name, "array " + quoted(name.value) + " has more than " +
           s::to_string(MAX_RANK) + " dimensions");
   auto sym = mSymbols->find(name.value);
-  if (assumed and not (sym and sym->get().dummy))
-    error(name, "assumed-size array " + quoted(name.value) +
-          " must be a dummy argument");
+  if (assumed and not (sym and sym->get().dummy)) {
+    if (not subprogram()) assumed_size_error(name);
+    mUnit.deferred.push_back(Deferred{&name, name.value, DK::ASSUMED_SIZE});
+  }
   return dims;
+}
+
+void Parser::assumed_size_error(const Token& name) const {
+  error(name, "assumed-size array " + quoted(name.value) +
+        " must be a dummy argument");
 }
 
 // A non-constant bound makes an adjustable (dummy) or automatic (local)
@@ -912,6 +918,7 @@ s::unique_ptr<ASTNode> Parser::parse_save() {
                          : sym.is_param() ? "PARAMETER " : "procedure ") +
               quoted(name) + " cannot be saved");
       sym.saved = true;
+      mUnit.deferred.push_back(Deferred{&name_tok, name, DK::SAVED_NAME});
       note_specified(name_tok, name);
       variables.push_back(name);
     }

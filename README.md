@@ -48,15 +48,16 @@ Programs run with all F77 types, arrays, control flow, `STOP`, `PAUSE`,
 subroutines, functions and statement functions of the same file (arguments by
 reference, adjustable and assumed-size arrays, procedures as arguments), the
 intrinsic functions of F77 and most of GNU Fortran's for scalars, `COMMON`,
-`SAVE`, `DATA`, `BLOCK DATA`, formatted `READ`, `WRITE` and `PRINT` (`FORMAT`
-labels, constant and run-time formats) and list-directed output, on standard
+`EQUIVALENCE` (with the storage layout of gfortran), `SAVE`, `DATA`,
+`BLOCK DATA`, `ENTRY`, alternate returns, formatted `READ`, `WRITE` and
+`PRINT` (`FORMAT` labels, constant and run-time formats) and list-directed output, on standard
 input and output, internal files, and sequential and direct access files,
 formatted and unformatted (`OPEN`, `CLOSE`, `INQUIRE`, `REWIND`, `BACKSPACE`,
 `ENDFILE`, `REC=`, `RECL=`, `IOSTAT=`, `ERR=`, `END=`), with the values and
 bytes of gfortran; unformatted files can be exchanged with its programs.
 Not implemented yet, and reported with their line before anything runs:
-`EQUIVALENCE`, `ENTRY`, alternate returns, list-directed `READ` and some GNU
-intrinsics (file system, system calls, array results).
+list-directed `READ` and some GNU intrinsics (file system, system calls,
+array results).
 The REPL parses but does not run its input.
 
 The exit status is the `STOP` code (0 without one), 1 for syntax errors and

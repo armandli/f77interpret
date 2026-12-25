@@ -41,6 +41,9 @@ FunType sign_type(FunType operand);
 s::optional<FunType> sized_type(TY type, s::size_t len);
 // REAL of byte size size: REAL*8 is DOUBLE PRECISION
 FunType real_of_size(s::size_t size);
+// what gfortran makes the addresses of a type multiples of: its size, for
+// COMPLEX that of a part, for CHARACTER 1; 8 for UNKNOWN
+s::size_t storage_alignment(FunType type);
 
 // How an intrinsic's result type follows from its arguments.
 enum class IR : int {

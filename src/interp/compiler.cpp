@@ -84,16 +84,6 @@ s::string literal_text(s::string_view text) {
   return out;
 }
 
-// The statement's keyword, for messages; empty for a node that is not an
-// executable statement.
-s::string_view statement_name(const ASTNode* node) {
-  if (dynamic_cast<const Equivalence*>(node) != nullptr)
-    return "the EQUIVALENCE statement";
-  if (dynamic_cast<const Entry*>(node) != nullptr)
-    return "the ENTRY statement";
-  return {};
-}
-
 // Whether a branch may go to the statement.
 bool is_executable(const ASTNode* node) {
   return dynamic_cast<const Assign*>(node) != nullptr or
@@ -143,8 +133,8 @@ Chunk Compiler::compile(const TransUnit& file) {
   add_unit(*main);
   // compiling a unit adds those it refers to
   for (s::size_t i = 0; i < mSources.size(); ++i)
-    if (mSources[i].node != nullptr) compile_unit(i);
-    else compile_intrinsic_unit(i);
+    if (mSources[i].node == nullptr) compile_intrinsic_unit(i);
+    else if (not mSources[i].entry) compile_unit(i);
   initialize_others();
   store_areas();
   s::sort(mChunk.labels.begin(), mChunk.labels.end(),
@@ -353,7 +343,7 @@ s::uint32_t Compiler::allocate(
     FunType type,
     s::uint64_t size)
 {
-  s::uint64_t align = alignment(type);
+  s::uint64_t align = storage_alignment(type);
   s::uint64_t offset = (mChunk.storage_size + align - 1) / align * align;
   if (offset > MAX_STORAGE or size > MAX_STORAGE - offset)
     error("the storage of " + quoted(name) + " exceeds the limit of " +
@@ -397,8 +387,7 @@ Compiler::Cell Compiler::new_cell(s::string_view name, FunType type) {
     cell.ref = add_ref(name);
   } else if (ref != mUnit.refs.end()) {
     cell.ref = ref->second;
-  } else if (mUnit.source.function != nullptr and
-             same_name(name, mUnit.source.function->name)) {
+  } else if (mUnit.results.contains(name)) {
     cell.offset = mChunk.units[mUnit.index].cell;
     return cell;
   }
@@ -415,13 +404,14 @@ Compiler::Cell Compiler::new_cell(s::string_view name, FunType type) {
   }
   s::optional<ArrayDesc> desc;
   if (array) desc = array_shape(name, type, *sym->get().dims);
-  if (s::optional<Member> member = common_member(name)) {
+  if (s::optional<Member> member = area_member(name);
+      member and member->area != NO_AREA) {
     cell.offset = area_offset(member->area) + member->offset;
     cell.extent = static_cast<s::uint32_t>(
         mUnit.area_sizes.at(member->area) - member->offset);
   } else {
     if (desc) cell.extent = desc->extent;
-    cell.offset = allocate(name, type, cell.extent);
+    if (not member) cell.offset = allocate(name, type, cell.extent);
   }
   if (desc) {
     desc->base = cell.offset;
@@ -1357,11 +1347,12 @@ void Compiler::statement(const ASTNode* node) {
     mUnit.format_nodes.emplace(n->label, n);
     return;
   }
-  if (auto* n = dynamic_cast<const Return*>(node)) return return_statement(*n);
+  if (auto* n = dynamic_cast<const Return*>(node))
+    return return_statement(n->expr);
   if (auto* n = dynamic_cast<const Call*>(node)) return call_statement(*n);
   if (auto* n = dynamic_cast<const Param*>(node)) return define_param(*n);
-  s::string_view name = statement_name(node);
-  if (not name.empty()) unsupported(name);
+  if (dynamic_cast<const Entry*>(node) != nullptr)
+    mUnit.starts.push_back(here());
   // CONTINUE, and declarations: the symbol table has what they say
 }
 
