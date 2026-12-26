@@ -133,4 +133,103 @@ void VM::gather(const s::uint32_t* ip) {
                                         array.text ? array.size : held};
 }
 
+// ------------------------------------------------------------------
+// sections in the loops and assignments of vm_array.cpp, which are as fast
+// for arrays of a few elements as if there were none: nothing here is inlined
+// ------------------------------------------------------------------
+
+// Where GATHER has copied the elements to.
+Slot VM::copy_address(s::uint32_t index) const {
+  return mRefs[mChunk.arrays[index].ref].address;
+}
+
+void VM::fill_section(const Array& array, const unsigned char* value) const {
+  constexpr ArrayDim NO_STEPS[MAX_RANK] = {};
+  move_elements(Layout{array.address, array.dims},
+                Layout{reinterpret_cast<s::uintptr_t>(value), NO_STEPS},
+                array.dims, array.rank, array.size);
+}
+
+void VM::copy_section(const s::uint32_t* ip) {
+  const Array& target = mArrays[ip[0]];
+  const Array& source = mArrays[ip[1]];
+  Layout to = layout(ip, ip[0]);
+  Layout from = layout(ip, ip[1]);
+  check_shapes(ip, ip[0], ip[1]);
+  if (target.count == 0) return;
+  if (not may_store(ip[0], ip[1])) {
+    char* copy = temp_array(ip, source.count * source.size);
+    Layout dense = dense_layout(source,
+                                reinterpret_cast<s::uintptr_t>(copy));
+    move_elements(dense, from, source.dims, source.rank, source.size);
+    from = dense;
+  }
+  move_elements(to, from, target.dims, target.rank, target.size);
+}
+
+Layout VM::layout(const s::uint32_t* ip, s::uint32_t index) const {
+  check_extent(ip, index);
+  const Array& array = mArrays[index];
+  return Layout{array.address, array.dims};
+}
+
+bool VM::may_store(s::uint32_t to, s::uint32_t from) const {
+  const Array& target = mArrays[to];
+  const Array& source = mArrays[from];
+  return stores_apart(Layout{target.address, target.dims}, target.size,
+                      Layout{source.address, source.dims}, source.size,
+                      target.dims, target.rank);
+}
+
+Layout VM::dense_layout(const Array& array, Slot address) {
+  s::uint64_t stride = array.size;
+  for (s::uint32_t i = 0; i < array.rank; ++i) {
+    mDense[i].stride = stride;
+    stride *= array.dims[i].declared();
+  }
+  return Layout{address, mDense.data()};
+}
+
+// Copies elements that lie one after the other from the address from on to
+// their places.
+void VM::scatter(s::uint32_t index, Slot from) {
+  const Array& array = mArrays[index];
+  move_elements(Layout{array.address, array.dims}, dense_layout(array, from),
+                array.dims, array.rank, array.size);
+}
+
+// The loop of open_elements, whose elements are stored from destination on,
+// has sections: it goes by rows.
+void VM::open_rows(const s::uint32_t* ip, Slot destination) {
+  s::uint32_t target = ip[2];
+  const s::uint32_t* arrays = ip + 4;
+  s::uint32_t count = ip[0] - 3;
+  unsigned char* cells = mStorage.get() + ip[1];
+  bool stores = target != NO_ARRAY;
+  const Array& shape = mArrays[
+      stores and not mChunk.arrays[target].temporary ? target : arrays[0]];
+  mLayouts.clear();
+  mLayouts.push_back(mLanded != 0 ? dense_layout(shape, mLanded)
+                     : Layout{destination, stores ? mArrays[target].dims
+                                                  : shape.dims});
+  for (s::uint32_t i = 0; i < count; ++i)
+    mLayouts.push_back(layout(ip, arrays[i]));
+  mRows.open(mLayouts, shape.dims, shape.rank);
+  for (s::uint32_t i = 0; i <= count; ++i)
+    store_as(cells + ElementCells::cursor(ElementCells::STEP, i),
+             mLayouts[i].step);
+  store_as(cells, mRows.count - 1);
+}
+
+bool VM::next_row(const s::uint32_t* ip) {
+  if (not mRows.next()) return false;
+  unsigned char* cells = mStorage.get() + ip[0];
+  s::size_t first = (ip[1] - ElementCells::cursor(ip[0], 0)) /
+                    ElementCells::CURSOR;
+  for (s::size_t i = first; i < first + ip[2]; ++i)
+    store_as(cells + ElementCells::cursor(0, i), mRows.start(mLayouts[i]));
+  store_as(cells, mRows.count - 1);
+  return true;
+}
+
 } // namespace f77i

@@ -1185,6 +1185,7 @@ protected:
     push_constant(value, type);
   }
   void visit(const ASTNode* node);
+  [[noreturn]] void no_scalar(const ASTNode* section);
   void visit_binary(const BinaryOp& node);
   void visit_concat(const BinaryOp& node);
   Operand literal(const Lit& node);
@@ -1240,7 +1241,11 @@ protected:
       push_visit_as(indexes[i], FunType(TY::INTEGER, 8));
     }
   }
-  s::uint32_t subscripted_array(const Indexing& node);
+  s::uint32_t subscripted_array(const Indexing& node, const Cell& array) const;
+  s::uint32_t subscripted_array(const Indexing& node) {
+    return subscripted_array(
+        node, cell(node.variable->name, node.variable->rtype));
+  }
   Place element_place(const Indexing& node);
   void push_loaded(const Place& place, s::size_t code, s::size_t depth);
   Constant complex_constant(s::string_view text, s::size_t part);

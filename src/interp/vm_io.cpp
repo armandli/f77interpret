@@ -303,8 +303,7 @@ void VM::each_element(const Array& array, Work work) const {
 void VM::output_array(const s::uint32_t* ip, s::uint32_t index) {
   const Array& array = mArrays[index];
   s::size_t size = array.size;
-  if (not array.strided and size != 0 and array.count > array.extent / size)
-    bad_element(ip, index);
+  check_extent(ip, index);
   if (mStatement->output == &mStatement->raw_output) {
     RawOutput& out = mStatement->raw_output;
     return each_run(array, [&](const unsigned char* bytes, s::size_t count) {
@@ -355,8 +354,7 @@ void VM::input_item(
 void VM::input_array(const s::uint32_t* ip, s::uint32_t index) {
   const Array& array = mArrays[index];
   s::size_t size = array.size;
-  if (not array.strided and size != 0 and array.count > array.extent / size)
-    bad_element(ip, index);
+  check_extent(ip, index);
   TY type = mChunk.arrays[index].type.type;
   InputEditor& in = *mStatement->reads;
   if (&in == &mStatement->raw_input) {

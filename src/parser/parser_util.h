@@ -80,15 +80,18 @@ inline bool is_variable_node(const ASTNode* node) {
 
 // first:last:step, not a subscript
 inline bool is_triplet(const ASTNode* index) {
-  return dynamic_cast<const Triplet*>(index) != nullptr;
+  return index != nullptr and index->is_triplet();
+}
+
+inline bool has_triplet(const Indexing& node) {
+  return s::ranges::any_of(node.indexes->indexes, is_triplet);
 }
 
 // An array section, or a substring of each element of one.
 inline bool is_section(const ASTNode* node) {
   if (auto* sub = dynamic_cast<const Substring*>(node)) node = sub->target;
   auto* element = dynamic_cast<const Indexing*>(node);
-  return element != nullptr and
-         s::ranges::any_of(element->indexes->indexes, is_triplet);
+  return element != nullptr and has_triplet(*element);
 }
 
 // The reference to an array that the section node is made of.
@@ -325,8 +328,10 @@ inline s::vector<const ASTNode*> operands(const ASTNode* node) {
     return {i->indexes->indexes.begin(), i->indexes->indexes.end()};
   if (auto* s = dynamic_cast<const Substring*>(node))
     return {s->target, s->first, s->last};
-  if (auto* t = dynamic_cast<const Triplet*>(node))
+  if (is_triplet(node)) {
+    auto* t = static_cast<const Triplet*>(node);
     return {t->first, t->last, t->step};
+  }
   return {};
 }
 
@@ -340,7 +345,7 @@ inline s::vector<const ASTNode*> subscripts(const ASTNode* item) {
     exprs.push_back(sub->last);
   } else if (auto* element = dynamic_cast<const Indexing*>(item)) {
     for (const ASTNode* index : element->indexes->indexes) {
-      if (dynamic_cast<const Triplet*>(index) == nullptr) {
+      if (not is_triplet(index)) {
         exprs.push_back(index);
         continue;
       }

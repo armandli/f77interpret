@@ -39,11 +39,14 @@ static constexpr int kInvalidLabel = -1;
 struct ASTNode {
   ASTNode() : label(kInvalidLabel) {}
   explicit ASTNode(int label) : label(label) {}
-  virtual ~ASTNode() = default;
+  virtual ~ASTNode();
 
   // Moves the pointers to the nodes this node owns to out and leaves none
   // behind.
   virtual void take_children(s::vector<ASTNode*>& /*out*/) {}
+  // Whether this is a Triplet: every subscript is asked, and a dynamic_cast
+  // that fails takes much longer.
+  virtual bool is_triplet() const { return false; }
 
   int label;
   // 1-based physical line a statement starts at, 0 in other nodes; a
@@ -744,6 +747,7 @@ struct Triplet : ASTNode {
       int label = kInvalidLabel)
     : ASTNode(label), first(first), last(last), step(step) {}
   ~Triplet() override { delete_children(); }
+  bool is_triplet() const override { return true; }
   void take_children(s::vector<ASTNode*>& out) override {
     take(out, first);
     take(out, last);

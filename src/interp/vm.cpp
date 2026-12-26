@@ -151,15 +151,11 @@ s::uint32_t VM::label_target(const s::uint32_t* ip, s::int64_t label) const {
 // other from there on.
 void VM::put_array(const s::uint32_t* ip, s::uint32_t index, Slot* at) const {
   const Array& array = mArrays[index];
-  if (array.strided) {
-    // GATHER has copied them
-    at[0] = mRefs[mChunk.arrays[index].ref].address;
-  } else {
-    if (array.size != 0 and array.count > array.extent / array.size)
-      bad_element(ip, index);
-    at[0] = array.address;
-  }
+  at[0] = array.address;
   at[1] = array.count;
+  // at does not leave this function: execute() needs no stack guard then
+  if (array.strided) at[0] = copy_address(index);
+  check_extent(ip, index);
 }
 
 // STOP: the output, then on the error stream a note on the floating-point
@@ -1145,7 +1141,8 @@ int VM::execute() {
     if (ip[3] != 0) mTemps.release(mElementTemps);
     auto left = load_as<s::uint64_t>(storage + ip[0]);
     if (left != 0) store_as(storage + ip[0], left - 1);
-    ip = left != 0 or next_row(ip) ? code + ip[4] : ip + 5;
+    ip = left != 0 or (mRows.are_open() and next_row(ip))
+        ? code + ip[4] : ip + 5;
   }
 
   F77I_NEXT(); on_STEP: {

@@ -145,6 +145,8 @@ TEST(ArraySection, ErrorsAtRunTime) {
       {"PRINT *, (A(I:I+1), I = 8, 10)",
        "subscript 10 of dimension 1 of the array 'A' is outside its bounds "
        "1:9"},
+      {"PRINT *, LEN(C(3:2)(-L:L))",
+       "the length 18446744073709551615 of a substring of 'C' is too large"},
       // as with any element
       {"PRINT *, M(4,2:1)",
        "subscript 4 of dimension 1 of the array 'M' is outside its bounds "
@@ -321,6 +323,52 @@ TEST(ArraySection, DataErrors) {
     EXPECT_EQ(r.status, 1) << data;
     EXPECT_EQ(r.error.substr(0, 8), "line 2: ") << data << r.error;
   }
+}
+
+// What the parser leaves to the compiler: subscripts it cannot fold, and
+// implied DOs beyond its budget (Data.ErrorsBeyondTheParsersBudget).
+TEST(ArraySection, DataErrorsOfTheCompiler) {
+  auto error_of = [](const std::string& data) {
+    return run_lines({"INTEGER A(9)", "INTEGER*1 B(500000000)", data,
+                      "PRINT *, A(1), B(1)", "END"}).error;
+  };
+  EXPECT_EQ(error_of("DATA (A(I*1.0), I = 1, 3) /3*1/"),
+            "line 3: a REAL subscript that is not constant in a DATA list is "
+            "not supported yet");
+  EXPECT_EQ(error_of("DATA (A(1:I*1.0), I = 1, 2) /3*1/"),
+            "line 3: a REAL subscript that is not constant in a DATA list is "
+            "not supported yet");
+  EXPECT_EQ(error_of("DATA (A(2:1:30000-I), I = 1, 40000), A(1) /1/"),
+            "line 3: the stride of a section in a DATA list is zero");
+  // the parser checks the first and the last trip
+  EXPECT_EQ(error_of("DATA (A(9:9+I/25001-I/25002), I = 1, 40000)\n"
+                     "     &/40001*1/"),
+            "line 3: the subscript 10 of 'A' in a DATA list is outside 1:9");
+  EXPECT_EQ(error_of("DATA B(1:500000000:2) /250000000*1/"),
+            "line 3: the sections in DATA take more than 200000000 steps");
+}
+
+// gfortran has garbage or the last value in some of these records, reads
+// zeros, or refuses the format.
+TEST(ArraySection, InternalFilesWhereGfortranIsWrong) {
+  auto written = [](const std::string& statement) {
+    return run_lines({"CHARACTER*4 C(3)", "INTEGER I(2)", "C = '....'",
+                      "I = 7", statement, "PRINT '(3A,I3,2I2)', C, K, I",
+                      "END"}).out;
+  };
+  EXPECT_EQ(written("WRITE (C(1:2), '(I2)', IOSTAT=K) 1, 3, 5"),
+            " 1   3  .... -1 7 7\n");
+  EXPECT_EQ(written("WRITE (C(1:3:2), '(I2)', IOSTAT=K) 1, 3, 5"),
+            " 1  .... 3   -1 7 7\n");
+  EXPECT_EQ(written("WRITE (C(1:3)(4:4), '(I1)', IOSTAT=K) 1"),
+            "...1........  0 7 7\n");
+  EXPECT_EQ(written("READ (C(3:2), '(I2)', IOSTAT=K) I"),
+            "............ -1 7 7\n");
+  EXPECT_EQ(written("READ (C(3:2), *, IOSTAT=K) I"),
+            "............ -1 7 7\n");
+  EXPECT_EQ(run_lines({"CHARACTER*4 C(2)", "C(1) = '(I'", "C(2) = '5)'",
+                       "PRINT C(1:2)(1:2), 7", "END"}).out,
+            "    7\n");
 }
 
 // REAL subscripts are truncated; they were read as the digits before the

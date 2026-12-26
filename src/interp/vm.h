@@ -325,10 +325,13 @@ protected:
   // array expressions (vm_array.cpp); ip is at the operands of FILL, COPY,
   // ELEMENTS and END_ELEMENTS
   void fill_array(const s::uint32_t* ip) const;
+  void fill_section(const Array& array, const unsigned char* value) const;
   void copy_array(const s::uint32_t* ip);
+  void copy_section(const s::uint32_t* ip);
   // false if the arrays have no elements
   bool open_elements(const s::uint32_t* ip);
-  // the cursors go to the next row of sections; ip is at the operands of
+  void open_rows(const s::uint32_t* ip, Slot destination);
+  // The cursors go to the next row of sections; ip is at the operands of
   // NEXT_ELEMENTS. False if there is none.
   bool next_row(const s::uint32_t* ip);
   void close_elements(const s::uint32_t* ip);
@@ -452,6 +455,15 @@ protected:
       s::uint32_t size);
   void input_array(const s::uint32_t* ip, s::uint32_t index);
   void put_array(const s::uint32_t* ip, s::uint32_t index, Slot* at) const;
+  Slot copy_address(s::uint32_t index) const;
+  // The elements of a dummy must be within its actual argument; SECTION has
+  // checked those of a section with gaps.
+  void check_extent(const s::uint32_t* ip, s::uint32_t index) const {
+    const Array& array = mArrays[index];
+    if (not array.strided and array.size != 0 and
+        array.count > array.extent / array.size)
+      bad_element(ip, index);
+  }
   int stop(s::string_view code, int status, bool message = true);
   int end(s::string_view message, int status);
   bool resumed(s::string_view code);

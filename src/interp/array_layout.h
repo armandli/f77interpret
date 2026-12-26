@@ -51,6 +51,9 @@ struct Rows {
       s::uint32_t rank);
   // Moves to the next row; false if there is none.
   bool next();
+  // there are no rows to go to from here on
+  void close() { mFirst = mRank = 0; }
+  bool are_open() const { return mFirst != mRank; }
   // where the row begins in one of the arrays
   Slot start(const Layout& array) const;
 

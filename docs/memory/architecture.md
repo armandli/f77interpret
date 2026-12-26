@@ -175,6 +175,7 @@ classDiagram
             +ASTNode(label int)
             +~ASTNode() virtual
             +take_children(out vector~ASTNode*~) void virtual
+            +is_triplet() bool virtual
             #delete_children() void
             #take(out vector~ASTNode*~, child T*)$ void
             #take_all(out vector~ASTNode*~, list vector~ASTNode*~)$ void
@@ -548,6 +549,7 @@ classDiagram
             +ASTNode* step
             +Triplet(first ASTNode*, last ASTNode*, step ASTNode*, label int)
             +~Triplet() override
+            +is_triplet() bool override
         }
         class TransUnit {
             +vector~ASTNode*~ units
@@ -1654,6 +1656,11 @@ classDiagram
         #compile_section(node ASTNode*) uint32_t
         #simply_contiguous(node ASTNode*) bool
         #assign_section(item DataItem) void
+        #assign_part(item DataItem, offset uint64_t, index size_t) void
+        #count_steps(steps Int128, what string_view) void
+        #may_be_constant(node ASTNode*) bool
+        #subscripted_array(node Indexing, array Cell) uint32_t
+        #no_scalar(section ASTNode*) void
         #intrinsic(name string) optional~reference_wrapper~const IntrinsicInfo~~
         #type_of(node ASTNode*) FunType
         #declared_type(node ASTNode*) FunType
@@ -2314,6 +2321,11 @@ classDiagram
         #place_section(ip uint32_t*, at Slot*) void
         #settle_section(ip uint32_t*) void
         #gather(ip uint32_t*) void
+        #fill_section(array Array, value unsigned char*) void
+        #copy_section(ip uint32_t*) void
+        #open_rows(ip uint32_t*, destination Slot) void
+        #copy_address(index uint32_t) Slot
+        #check_extent(ip uint32_t*, index uint32_t) void
         #each_run(array Array, work Work) void
         #each_element(array Array, work Work) void
         #check_shapes(ip uint32_t*, a uint32_t, b uint32_t) void
@@ -2385,6 +2397,8 @@ classDiagram
         +open(arrays span~Layout~, shape ArrayDim*, rank uint32_t) void
         +next() bool
         +start(array Layout) Slot
+        +close() void
+        +are_open() bool
         +uint64_t count
         -const ArrayDim* mShape
         -uint32_t mFirst

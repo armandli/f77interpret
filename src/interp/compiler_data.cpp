@@ -855,8 +855,12 @@ void Compiler::assign_section(const DataItem& item) {
   if (lines.front().stride == type.size and
       dynamic_cast<const Substring*>(item.node) == nullptr)
     dense = s::exchange(lines.front().count, 1);
+  // no overflow: the array has as many elements
+  s::uint64_t steps = 1;
+  for (const Line& along : lines)
+    steps *= along.count;
+  count_steps(steps, "sections");
   while (true) {
-    count_steps(1, "sections");
     s::uint64_t offset = start;
     for (const Line& along : lines)
       offset += along.next * along.stride;

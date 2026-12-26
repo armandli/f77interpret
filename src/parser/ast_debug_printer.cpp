@@ -197,14 +197,14 @@ ASTPrinter::Tasks ASTPrinter::print_node(
     return print_call(out, *n, depth);
   if (const auto* n = dynamic_cast<const Lit*>(node))
     return print_lit(out, *n, depth);
-  if (const auto* n = dynamic_cast<const Triplet*>(node))
-    return print_triplet(out, *n, depth);
   if (const auto* n = dynamic_cast<const Indexing*>(node))
     return print_indexing(out, *n, depth);
   if (const auto* n = dynamic_cast<const Decl*>(node))
     return print_decl(out, *n, depth);
   if (const auto* n = dynamic_cast<const IndexList*>(node))
     return print_indexlist(out, *n, depth);
+  if (const auto* n = dynamic_cast<const Triplet*>(node))
+    return print_triplet(out, *n, depth);
   indent(out, depth) << "<unknown ASTNode>\n";
   return {};
 }

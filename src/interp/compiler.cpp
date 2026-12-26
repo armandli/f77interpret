@@ -790,13 +790,11 @@ void Compiler::push_loaded(
 
 void Compiler::visit(const ASTNode* node) {
   if (not mElements.empty() and visit_element(node)) return;
-  if (is_section(node))
-    error(array_text(mChunk.arrays[product_array(node)]) +
-          " where a scalar is needed");
   if (auto* n = dynamic_cast<const BinaryOp*>(node)) return visit_binary(*n);
   if (auto* n = dynamic_cast<const Var*>(node)) return visit_variable(*n);
   if (auto* n = dynamic_cast<const Lit*>(node)) return visit_literal(*n);
   if (auto* n = dynamic_cast<const Indexing*>(node)) {
+    if (has_triplet(*n)) no_scalar(n);
     push_task(EK::ELEMENT, n);
     return push_subscripts(*n);
   }
@@ -805,10 +803,17 @@ void Compiler::visit(const ASTNode* node) {
     if (n->op != UOP::POS and n->op != UOP::PAREN) push_task(EK::UNARY, n);
     return push_task(EK::VISIT, n->expr);
   }
-  if (auto* n = dynamic_cast<const Substring*>(node))
+  if (auto* n = dynamic_cast<const Substring*>(node)) {
+    if (is_section(n)) no_scalar(n);
     return visit_substring(*n);
+  }
   if (auto* n = dynamic_cast<const Call*>(node)) return visit_call(*n);
   unsupported("this kind of expression");
+}
+
+void Compiler::no_scalar(const ASTNode* section) {
+  error(array_text(mChunk.arrays[product_array(section)]) +
+        " where a scalar is needed");
 }
 
 void Compiler::visit_binary(const BinaryOp& node) {
@@ -1251,9 +1256,12 @@ s::uint32_t Compiler::substring_name(const Substring& node) {
                                       : SymbolTable::key(variable->name));
 }
 
-// The array that node has a part of.
-s::uint32_t Compiler::subscripted_array(const Indexing& node) {
-  s::uint32_t index = cell(node.variable->name, node.variable->rtype).array;
+// The array that node has a part of, in cell array.
+s::uint32_t Compiler::subscripted_array(
+    const Indexing& node,
+    const Cell& array) const
+{
+  s::uint32_t index = array.array;
   if (index == SCALAR)
     unsupported(quoted(node.variable->name) + " with subscripts");
   s::size_t rank = mChunk.arrays[index].dims.size();
@@ -1266,8 +1274,8 @@ s::uint32_t Compiler::subscripted_array(const Indexing& node) {
 // Where the element is whose subscripts are the top operands. Constant
 // subscripts within the bounds need no code.
 Compiler::Place Compiler::element_place(const Indexing& node) {
-  const ArrayDesc& desc = mChunk.arrays[subscripted_array(node)];
   Cell array = cell(node.variable->name, node.variable->rtype);
+  const ArrayDesc& desc = mChunk.arrays[subscripted_array(node, array)];
   s::size_t rank = desc.dims.size();
   auto first = mOperands.end() - static_cast<s::ptrdiff_t>(rank);
   s::uint64_t offset = desc.base;
@@ -1517,7 +1525,9 @@ void Compiler::statement(const ASTNode* node) {
 }
 
 void Compiler::assign(const Assign& node) {
-  if (names_array(node.variable))
+  // the kind of the target is asked once, as most are variables or elements
+  auto* element = dynamic_cast<const Indexing*>(node.variable);
+  if (element != nullptr ? has_triplet(*element) : names_array(node.variable))
     return assign_array(node.variable, node.expr);
   FunType type = node_type(node.variable);
   if (type.type == TY::CHARACTER) {
