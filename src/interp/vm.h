@@ -290,6 +290,7 @@ protected:
   s::int64_t array_bound(
       const s::uint32_t* ip,
       s::uint32_t index,
+      s::uint32_t what,
       s::int64_t dim) const;
   Ref copy_ref(const s::uint32_t* ip, s::string_view text);
   // reports the ref of the dummy argument name if it stands for no data
@@ -325,13 +326,48 @@ protected:
   bool open_elements(const s::uint32_t* ip);
   void close_elements(const s::uint32_t* ip);
   void check_shapes(const s::uint32_t* ip, s::uint32_t a, s::uint32_t b) const;
-  // gives the temporary array its shape, that of like, and memory
+  // gives the temporary array its shape, its elements, their size and memory
   void make_temporary(
       const s::uint32_t* ip,
       s::uint32_t index,
-      s::uint32_t like,
+      s::span<const s::uint64_t> extents,
+      s::uint64_t count,
       s::uint64_t size);
   char* temp_array(const s::uint32_t* ip, s::uint64_t bytes);
+
+  // functions whose value is an array (vm_product.cpp): the operands of
+  // PRODUCE at ip, its slots at at
+  struct View;
+  void produce(const s::uint32_t* ip, const Slot* at);
+  View view(const s::uint32_t* ip, s::uint32_t index) const;
+  static View ref_view(const Slot* at);
+  // the array for the value, whose dimensions have extents
+  unsigned char* open_product(
+      const s::uint32_t* ip,
+      s::span<const s::uint64_t> extents,
+      s::uint64_t size);
+  // the dimension DIM, from 0
+  s::uint32_t line_dimension(
+      const s::uint32_t* ip,
+      s::int64_t dim,
+      s::uint32_t rank) const;
+  void check_lines(
+      const s::uint32_t* ip,
+      const View& array,
+      const View& other,
+      s::uint32_t dim,
+      s::string_view what) const;
+  void multiply(const s::uint32_t* ip);
+  void reshape(const s::uint32_t* ip);
+  void transpose(const s::uint32_t* ip);
+  void spread(const s::uint32_t* ip, const Slot* at);
+  void pack(const s::uint32_t* ip, const Slot* at);
+  void unpack(const s::uint32_t* ip, const Slot* at);
+  void shift(const s::uint32_t* ip, const Slot* at);
+  void put_bounds(const s::uint32_t* ip);
+  void transfer(const s::uint32_t* ip, const Slot* at);
+  void locate(const s::uint32_t* ip, const Slot* at);
+  void reduce(const s::uint32_t* ip, const Slot* at);
 
   // the code offset of label for the assigned GO TO at ip
   s::uint32_t label_target(const s::uint32_t* ip, s::int64_t label) const;

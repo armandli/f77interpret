@@ -779,7 +779,7 @@ classDiagram
             +storage_alignment(type FunType) size_t
             +find_intrinsic(name string_view) optional~reference_wrapper~const IntrinsicInfo~~
             +find_gnu_intrinsic(name string_view) optional~reference_wrapper~const IntrinsicInfo~~
-            +reduction_dummies(name string_view) span~const DummyInfo~
+            +array_dummies(name string_view) span~const DummyInfo~
             +find_intrinsic_subroutine(name string_view) optional~reference_wrapper~const SubroutineInfo~~
             +is_gnu_intrinsic_subroutine(name string_view) bool
             +dummy_text(dummy DummyInfo) string
@@ -1333,6 +1333,26 @@ classDiagram
         +bool open
         +bool temporary
     }
+    class View {
+        +at(i uint64_t) unsigned char*
+        +const unsigned char* data
+        +uint64_t count
+        +const ArrayDim* dims
+        +uint32_t size
+        +uint32_t rank
+    }
+    class Factor {
+        +unsigned char* data
+        +size_t row
+        +size_t column
+        +bool vector
+        +at~T~(i size_t, j size_t) T
+    }
+    class Fused {
+        +multiply~T~(a Factor, b Factor, m size_t, k size_t, n size_t, store Store)$ void
+        +norm~T~(count size_t, value Value)$ T
+        +times~T~(a Complex~T~, b Complex~T~)$ Complex~T~
+    }
     class ElementCells {
         +uint32_t STEP$
         +uint32_t CURSOR$
@@ -1429,7 +1449,8 @@ classDiagram
     class IF {
         <<enumeration>>
         ABS ACOS AINT and one for each other behaviour
-        ARGUMENT_COUNT CONVERT INQUIRY SIZE SIZEOF LBOUND UBOUND TRANSFER
+        ARGUMENT_COUNT CONVERT INQUIRY SIZE SIZEOF LBOUND UBOUND
+        CSHIFT EOSHIFT MATMUL PACK RESHAPE SHAPE SPREAD TRANSPOSE UNPACK TRANSFER
     }
     class NativeEnv {
         <<interface>>
@@ -1581,7 +1602,9 @@ classDiagram
         #place_inquired(name string) void
         #is_elemental(node Call) bool
         #parts(node ASTNode*) vector~Part~
+        #element_operands(node ASTNode*) vector~const ASTNode*~
         #first_array(node ASTNode*) uint32_t
+        #element_array(node ASTNode*) uint32_t
         #conform(loop Elements, index uint32_t) void
         #add_operands(loop Elements, node ASTNode*, shared vector~const ASTNode*~) bool
         #open_elements(loop Elements) void
@@ -1594,7 +1617,17 @@ classDiagram
         #add_temporary(type FunType, rank size_t) uint32_t
         #assign_array(variable Var, value ASTNode*) void
         #no_array(node Call, i size_t) void
+        #reduction_type(f IF, node Call) FunType
         #visit_reduction(f IF, node Call, result FunType) void
+        #array_function(node ASTNode*) optional~IF~
+        #product_array(node ASTNode*) uint32_t
+        #describe(node Call, f IF) uint32_t
+        #value_extents(node Call, f IF) vector~uint64_t~
+        #shape_array(node Call, i size_t, runs bool) uint32_t
+        #visit_product(node Call) void
+        #push_reduction(node Call, f IF, product Product, arrays array~uint32_t~) void
+        #transposed(node ASTNode*, type FunType) const ASTNode*
+        #finish_product(node Call) void
         #intrinsic(name string) optional~reference_wrapper~const IntrinsicInfo~~
         #type_of(node ASTNode*) FunType
         #declared_type(node ASTNode*) FunType
@@ -1621,6 +1654,7 @@ classDiagram
         -uint64_t mDataBytes
         -KeyMap~uint32_t~ mIntrinsicUnits
         -umap~const ASTNode*, FunType~ mTypes
+        -umap~const ASTNode*, Product~ mProducts
         -UnitState mUnit
         -vector~Source~ mFile
         -KeyMap~Procedure~ mProcedures
@@ -1652,6 +1686,12 @@ classDiagram
         +umap~const ASTNode*, Operand~ shared
         +uint32_t cells
         +uint32_t start
+    }
+    class Product {
+        +uint32_t array
+        +uint32_t native
+        +uint32_t bits
+        +array~uint32_t~ arguments
     }
     class Part {
         +const ASTNode* node
@@ -2217,7 +2257,7 @@ classDiagram
         #call(unit Unit, args Slot*, count size_t, ip uint32_t*) const uint32_t*
         #bind(ip uint32_t*, index uint32_t, bounds Slot*) void
         #fail(ip uint32_t*, message string) void
-        #array_bound(ip uint32_t*, index uint32_t, dim int64_t) int64_t
+        #array_bound(ip uint32_t*, index uint32_t, what uint32_t, dim int64_t) int64_t
         #put_array(ip uint32_t*, index uint32_t, at Slot*) void
         #clear(unit UnitDesc) void
         #end(message string_view, status int) int
@@ -2239,7 +2279,13 @@ classDiagram
         #open_elements(ip uint32_t*) bool
         #close_elements(ip uint32_t*) void
         #check_shapes(ip uint32_t*, a uint32_t, b uint32_t) void
-        #make_temporary(ip uint32_t*, index uint32_t, like uint32_t, size uint64_t) void
+        #make_temporary(ip uint32_t*, index uint32_t, extents span~const uint64_t~, count uint64_t, size uint64_t) void
+        #produce(ip uint32_t*, at Slot*) void
+        #view(ip uint32_t*, index uint32_t) View
+        #open_product(ip uint32_t*, extents span~const uint64_t~, size uint64_t) unsigned char*
+        #multiply(ip uint32_t*) void
+        #locate(ip uint32_t*, at Slot*) void
+        #reduce(ip uint32_t*, at Slot*) void
         #input_item(ip uint32_t*, ref Ref, type TY, size uint32_t) void
         #input_array(ip uint32_t*, index uint32_t) void
         -const uint32_t* mNativeIp
@@ -2334,6 +2380,9 @@ classDiagram
     Compiler --> Loop : open loops
     Compiler --> Elements : loops over array elements
     Compiler ..> Part : nodes of an array expression
+    Compiler --> Product : functions whose value is an array
+    VM ..> Fused : MATMUL, NORM2 and COMPLEX PRODUCT
+    VM ..> View : arguments of PRODUCE
     Elements ..> ElementCells : cursors
     VM ..> ElementCells : steps
     Compiler --> UnitState : the unit being compiled

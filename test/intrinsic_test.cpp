@@ -89,9 +89,9 @@ TEST(Intrinsic, ConstantsOutsideTheDomain) {
 TEST(Intrinsic, CompileErrors) {
   expect_errors({
       {{"DIMENSION A(3)", "X = SHAPE(A)", "END"},
-       "line 2: the intrinsic function 'SHAPE' is not supported yet"},
-      {{"DIMENSION A(2, 3)", "PRINT *, UBOUND(A)", "END"},
-       "line 2: 'UBOUND' without a dimension is not supported yet"},
+       "line 2: the array that 'SHAPE' gives is where a scalar is needed"},
+      {{"DIMENSION A(2, 3)", "PRINT *, SIZE(A, 0)", "END"},
+       "line 2: the array 'A' has no dimension 0"},
       {{"DIMENSION A(2, 3)", "PRINT *, SIZE(A, 3)", "END"},
        "line 2: the array 'A' has no dimension 3"},
       {{"CALL S(X)", "END", "SUBROUTINE S(A)", "DIMENSION A(2, *)",

@@ -86,6 +86,7 @@ C     once, also for an array without elements
       CALL LOWER(A, IA, R, 4, 2)
       PRINT *, A, IA, R
       CALL PLACES
+      CALL ENDS
       END
 
 C     operands in the storage of the array: at the same place, elements
@@ -151,6 +152,32 @@ C     of another size, before it and after it; CHARACTER scalars in it
       C(2,3) = 9
       R = R - C
       A = A - IA
+      END
+
+C     an operand that must be copied before one that need not, and operands
+C     that end where the array begins or begin where it ends
+      SUBROUTINE ENDS
+      INTEGER I, J(8), J1(4), J2(4), J3(4), N(12), LOW(4), MID(4)
+      INTEGER*2 HIGH(4), LAST(4)
+      EQUIVALENCE (J(1), J1(1)), (J(2), J2(1))
+      EQUIVALENCE (N(1), LOW(1)), (N(3), LAST(1)), (N(5), MID(1))
+      EQUIVALENCE (N(9), HIGH(1))
+      DATA J3 /100, 200, 300, 400/
+      DO 1 I = 1, 8
+    1 J(I) = I
+      LOW = 5
+      LAST = 7
+      HIGH = 3
+      MID = LOW + HIGH
+      PRINT *, MID, LAST, HIGH
+      MID = LAST*HIGH + LOW
+      PRINT *, MID, LAST, HIGH
+      J2 = J1 + J3
+      PRINT *, J
+      J2 = J1*2 + J2
+      PRINT *, J
+      J2 = J1 + J2 + J3
+      PRINT *, J
       END
 
       REAL FUNCTION F(X)

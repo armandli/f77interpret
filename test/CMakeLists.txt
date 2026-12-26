@@ -30,7 +30,8 @@ target_compile_definitions(parser_test PRIVATE
     F77I_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
-add_executable(interp_test array_expression_test.cpp association_test.cpp
+add_executable(interp_test array_expression_test.cpp array_function_test.cpp
+    association_test.cpp
     call_test.cpp
     compiler_test.cpp data_test.cpp
     direct_test.cpp file_test.cpp format_input_test.cpp

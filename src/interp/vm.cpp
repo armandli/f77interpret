@@ -641,7 +641,7 @@ int VM::execute() {
 
   F77I_NEXT(); on_BOUND: {
     s::uint32_t index = *ip++;
-    top[-1] = to_slot(array_bound(ip, index, slot_int(top[-1])));
+    top[-1] = to_slot(array_bound(ip, index, *ip, slot_int(top[-1])));
     ++ip;
   }
 
@@ -1102,6 +1102,11 @@ int VM::execute() {
 
   F77I_NEXT(); on_ELEMENTS:
     ip = open_elements(ip) ? ip + 1 + ip[0] : code + ip[3];
+
+  F77I_NEXT(); on_PRODUCE:
+    top -= product_slots(static_cast<IF>(*ip));
+    produce(ip, top);
+    ip += 8;
 
   F77I_NEXT(); on_NEXT_ELEMENTS: {
     unsigned char* cursor = storage + ip[1];

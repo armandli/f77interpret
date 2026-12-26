@@ -35,6 +35,10 @@ bool names_storage(Op op) {
   }
 }
 
+s::string array_text(const ArrayDesc& array) {
+  return array.temporary ? array.name : "'" + array.name + "'";
+}
+
 s::string different_shapes(
     const ArrayDesc& a,
     const ArrayDesc& b,
@@ -42,11 +46,8 @@ s::string different_shapes(
     s::uint64_t m,
     s::uint64_t n)
 {
-  auto name = [](const ArrayDesc& array) {
-    return array.temporary ? array.name : "'" + array.name + "'";
-  };
-  return "the shapes of " + name(a) + " and " + name(b) + " differ: " +
-         s::to_string(m) + " and " + s::to_string(n) +
+  return "the shapes of " + array_text(a) + " and " + array_text(b) +
+         " differ: " + s::to_string(m) + " and " + s::to_string(n) +
          " elements in dimension " + s::to_string(dim + 1);
 }
 

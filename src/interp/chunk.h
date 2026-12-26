@@ -346,6 +346,11 @@ using Slot = s::uint64_t;
   F77I_OP(NEXT_ELEMENTS, 5, 0, 0)                                             \
   F77I_OP(STEP, 1, 0, 0)                                                      \
   F77I_OP(END_ELEMENTS, 2, 0, 0)                                              \
+  /* PRODUCE computes the value of an intrinsic function that is an array     \
+     (ADR-060): the function (IF), the temporary array that gets it, the      \
+     index of a native, PRODUCE_* bits, the arrays that are its arguments, or \
+     NO_ARRAY; pops product_slots() slots with the others */                  \
+  F77I_OP(PRODUCE, 8, VARIES, 0)                                              \
   /* CALL FLUSH (pops the unit, negative: all), EXIT (the status), ABORT;     \
      END and STOP; SUSPEND ends an input block of a session */                \
   F77I_OP(FLUSH, 0, 1, 0)                                                     \
@@ -383,11 +388,23 @@ constexpr s::uint32_t SUBSTR_FIRST = 1;
 constexpr s::uint32_t SUBSTR_LAST = 2;
 
 // BOUND's second operand: SIZE, LBOUND or UBOUND, or LBOUND of an expression
-// with the shape of the array
+// with the shape of the array; SIZE of the dimension 0 is that of the array,
+// EXTENT is SIZE of a dimension that must be one of the array's
 constexpr s::uint32_t BOUND_SIZE = 0;
 constexpr s::uint32_t BOUND_LOWER = 1;
 constexpr s::uint32_t BOUND_UPPER = 2;
 constexpr s::uint32_t BOUND_ONE = 3;
+constexpr s::uint32_t BOUND_EXTENT = 4;
+
+// PRODUCE's fourth operand. Of MATMUL: the argument is the array whose
+// transposed one is meant. Of a reduction: gfortran calls its library, which
+// rounds less. Of TRANSFER: SIZE is given. Of LBOUND and UBOUND: the argument
+// is an expression, whose subscripts start at 1.
+constexpr s::uint32_t PRODUCE_TRANSPOSED_A = 1;
+constexpr s::uint32_t PRODUCE_TRANSPOSED_B = 2;
+constexpr s::uint32_t PRODUCE_FUSED = 1;
+constexpr s::uint32_t PRODUCE_SIZED = 1;
+constexpr s::uint32_t PRODUCE_EXPRESSION = 1;
 
 // The errors an I/O statement handles: IOSTAT= takes every one, ERR= not the
 // end of a file or record, END= only that of a file.
@@ -428,6 +445,11 @@ struct ArrayDim {
 // stands for. Extents and strides of a dummy or automatic array, and bounds
 // that are not constant, are known on entry to the unit.
 struct ArrayDesc {
+  // whether the dimension i has constant bounds
+  bool is_fixed(s::size_t i) const {
+    return (adjustable >> i & 1) == 0 and not (open and i + 1 == dims.size());
+  }
+
   s::string name;
   s::vector<ArrayDim> dims;
   s::uint64_t count;    // elements
@@ -441,13 +463,15 @@ struct ArrayDesc {
   bool assumed;         // A(*), or the A(1) of a dummy: as large as the
                         // actual argument (ADR-048)
   bool open;            // A(*) only: it has no last upper bound
-  // the values of an array expression: ELEMENTS gives it the shape of its
-  // operands and memory until the statement ends
+  // the values of an array expression or of a function: ELEMENTS or PRODUCE
+  // gives it its shape and memory until the statement ends
   bool temporary = false;
 };
 
 constexpr s::uint32_t NO_ARRAY = UINT32_MAX;
 
+// "'A'", or what a temporary array has the values of
+s::string array_text(const ArrayDesc& array);
 // The message for two arrays in one expression with m and n elements in
 // dimension dim, from 0.
 s::string different_shapes(

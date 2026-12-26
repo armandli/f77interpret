@@ -706,6 +706,30 @@ void Compiler::run_tasks(s::size_t base) {
     break; case EK::REDUCE:
       finish_reduction(task);
 
+    break; case EK::ARRAY_TEXT: {
+      s::size_t code = mChunk.code.size();
+      s::size_t depth = mDepth;
+      auto index = static_cast<s::uint32_t>(task.count);
+      array_data(index);
+      if (mChunk.arrays[index].type.type != TY::CHARACTER)
+        emit_value(mChunk.arrays[index].type.size, Op::CONST_I);
+      emit(Op::MUL_I);
+      push_operand(FunType(TY::CHARACTER, VT::VARLEN), code, depth);
+    }
+
+    break; case EK::ARRAY_LENGTH: {
+      s::size_t code = mChunk.code.size();
+      s::size_t depth = mDepth;
+      emit(Op::LENGTH, {mChunk.arrays[task.count].ref});
+      push_operand(FunType(TY::INTEGER, 8), code, depth);
+    }
+
+    break; case EK::PRODUCE:
+      visit_product(static_cast<const Call&>(*task.node));
+
+    break; case EK::PRODUCED:
+      finish_product(static_cast<const Call&>(*task.node));
+
     break; default:
       assert(false); // should never get here
     }

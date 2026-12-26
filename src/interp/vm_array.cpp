@@ -7,19 +7,12 @@
 
 #include <arith.h>
 #include <parser_util.h>
+#include <typing.h>
 
 // Array expressions: loops over the elements of arrays, and the temporary
 // arrays that take their values (ADR-059).
 
 namespace f77i {
-
-namespace {
-
-unsigned char* bytes_at(Slot address) {
-  return reinterpret_cast<unsigned char*>(static_cast<s::uintptr_t>(address));
-}
-
-} // namespace
 
 // The compiler has checked ranks, and bounds that are constant.
 void VM::check_shapes(
@@ -74,25 +67,24 @@ char* VM::temp_array(const s::uint32_t* ip, s::uint64_t bytes) {
 void VM::make_temporary(
     const s::uint32_t* ip,
     s::uint32_t index,
-    s::uint32_t like,
+    s::span<const s::uint64_t> extents,
+    s::uint64_t count,
     s::uint64_t size)
 {
-  const Array& shape = mArrays[like];
   Array& array = mArrays[index];
-  array.size = static_cast<s::uint32_t>(size);
-  array.count = shape.count;
   s::uint64_t bytes = 0;
-  if (size > UINT32_MAX or
-      __builtin_mul_overflow(size, shape.count, &bytes) or bytes > UINT32_MAX)
+  if (size > UINT32_MAX or __builtin_mul_overflow(size, count, &bytes) or
+      bytes > UINT32_MAX)
     fail(ip, "an array expression has more than " + s::to_string(UINT32_MAX) +
          " bytes");
+  array.size = static_cast<s::uint32_t>(size);
+  array.count = count;
   s::uint64_t stride = size;
-  for (s::uint32_t i = 0; i < array.rank; ++i) {
-    s::uint64_t extent = shape.dims[i].declared();
-    array.dims[i] = ArrayDim{1, static_cast<s::int64_t>(extent), extent,
-                             stride};
+  for (s::size_t i = 0; i < extents.size(); ++i) {
+    array.dims[i] = ArrayDim{1, static_cast<s::int64_t>(extents[i]),
+                             extents[i], stride};
     // of an empty array it does not matter
-    stride *= extent;
+    stride *= extents[i];
   }
   array.address = reinterpret_cast<s::uintptr_t>(temp_array(ip, bytes));
   array.extent = bytes;
@@ -146,7 +138,11 @@ bool VM::open_elements(const s::uint32_t* ip) {
   }
   s::uint64_t elements = mArrays[like].count;
   if (temporary) {
-    make_temporary(ip, target, like, size);
+    s::uint64_t extents[MAX_RANK];
+    const Array& shape = mArrays[like];
+    for (s::uint32_t i = 0; i < shape.rank; ++i)
+      extents[i] = shape.dims[i].declared();
+    make_temporary(ip, target, s::span(extents, shape.rank), elements, size);
     destination[0] = mArrays[target].address;
   } else if (overlaps) {
     destination[0] = reinterpret_cast<s::uintptr_t>(

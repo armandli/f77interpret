@@ -775,7 +775,7 @@ TEST(SessionTest, ArrayExpressions) {
                   "K(2) = 0\nM = 8/K\n\n"
                   "PRINT *, M, K + M\n\n"
                   "M = K + N(1)\n\n"
-                  "K = MATMUL(K, K)\n\n"
+                  "K = MAXLOC(K)\n\n"
                   "SUBROUTINE S(A, N)\nINTEGER A(N), B(N+1)\n"
                   "COMMON /C/ I(5)\nDATA B /3*2/\nEND\n\n"
                   "SUBROUTINE T(A, N)\nINTEGER A(N)\nCOMMON /C/ I(5)\n"
@@ -785,8 +785,26 @@ TEST(SessionTest, ArrayExpressions) {
   EXPECT_EQ(s.out, "5 5 5 60 14 14 2 5 5 6 5 9 42 45 45 8 8 2 3 0 0 0");
   EXPECT_NE(s.err.find("integer division by zero"), std::string::npos)
       << s.err;
-  EXPECT_NE(s.err.find("'MATMUL' is not supported yet"), std::string::npos)
+  EXPECT_NE(s.err.find("the value of MAXLOC differ"), std::string::npos)
       << s.err;
+}
+
+// The values of functions are arrays of one block only.
+TEST(SessionTest, ArrayFunctions) {
+  Session s = run("INTEGER M(2,2), N(2,2), I(2)\nM = 1\nM(1,2) = 3\n\n"
+                  "N = MATMUL(TRANSPOSE(M), M)\nPRINT *, N\n\n"
+                  "I = SUM(N, 3)\n\n"
+                  "K = 5\nI = SUM(N, K)\n\n"
+                  "I = MAXLOC(N) + SPREAD(K, 1, 2)\nPRINT *, I, SHAPE(N)\n\n"
+                  "SUBROUTINE T(A, N)\nINTEGER A(N, N)\n"
+                  "A = CSHIFT(A, SUM(A, 1), N)\nEND\n\n"
+                  "CALL T(M, 2)\nPRINT *, M\n\n"
+                  "M = RESHAPE(I, SHAPE(M), PAD=I)\nPRINT *, M\n");
+  EXPECT_EQ(s.out, "2 4 4 10 7 7 2 2 1 1 3 1 7 7 7 7");
+  EXPECT_NE(s.err.find("the array argument of SUM has no dimension 3"),
+            std::string::npos) << s.err;
+  EXPECT_NE(s.err.find("the array argument of SUM has no dimension 5"),
+            std::string::npos) << s.err;
 }
 
 // A block that fails while it is compiled leaves neither an open loop nor the

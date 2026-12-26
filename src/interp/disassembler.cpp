@@ -186,7 +186,8 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
     out << " " << args[0] << " "
         << (args[1] == BOUND_SIZE ? "size"
             : args[1] == BOUND_LOWER ? "lower"
-            : args[1] == BOUND_UPPER ? "upper" : "one")
+            : args[1] == BOUND_UPPER ? "upper"
+            : args[1] == BOUND_EXTENT ? "extent" : "one")
         << " ; " << mChunk.arrays[args[0]].name;
 
   break; case Op::ARG_CELL:
@@ -268,6 +269,12 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
     if (args[2] != NO_ARRAY) out << " " << mChunk.arrays[args[2]].name << " =";
     for (s::uint32_t i = 4; i <= args[0]; ++i)
       out << " " << mChunk.arrays[args[i]].name;
+
+  break; case Op::PRODUCE:
+    out << " " << args[2] << " " << args[3] << " ; "
+        << function_name(static_cast<IF>(args[0]));
+    for (s::uint32_t i = 4; i < 8; ++i)
+      out << " " << (args[i] == NO_ARRAY ? "-" : mChunk.arrays[args[i]].name);
 
   break; case Op::NEXT_ELEMENTS:
     out << " " << args[0] << " " << args[1] << " " << args[2]
