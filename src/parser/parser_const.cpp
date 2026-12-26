@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include <constant_value.h>
 #include <parser_util.h>
 #include <typing.h>
 
@@ -412,13 +413,20 @@ const ASTNode* Parser::non_constant(
         });
   }
   if (auto* c = dynamic_cast<const Call*>(node)) {
+    if (c->known != nullptr) return nullptr;
     auto intrinsic = any_intrinsic_of(c->name, resolve(c->name));
     if (not intrinsic) return node;
-    if (constant_inquiry(*c, *intrinsic)) return nullptr;
-    if (not intrinsic->get().constant) return node;
-    for (const ASTNode* arg : c->arguments)
-      if (const ASTNode* bad = non_constant(arg, env)) return bad;
-    return nullptr;
+    // one search for the value of the whole reference, not one for each of
+    // those in its arguments
+    const Token* at = s::exchange(mConstantAt, nullptr);
+    const ASTNode* bad = constant_inquiry(*c, *intrinsic) ? nullptr : node;
+    if (bad != nullptr and intrinsic->get().constant) {
+      bad = nullptr;
+      for (const ASTNode* arg : c->arguments)
+        if (bad = non_constant(arg, env); bad != nullptr) break;
+    }
+    mConstantAt = at;
+    return bad != nullptr and find_value(*c, env) ? nullptr : bad;
   }
   if (auto* sub = dynamic_cast<const Substring*>(node)) {
     if (const ASTNode* bad = non_constant(sub->target, env)) return bad;
@@ -426,6 +434,83 @@ const ASTNode* Parser::non_constant(
     return non_constant(sub->last, env);
   }
   return node;
+}
+
+const ASTNode* Parser::not_constant(
+    const ASTNode* node,
+    const Token& at,
+    const ConstEnv& env) const
+{
+  const Token* outer = s::exchange(mConstantAt, &at);
+  const ASTNode* bad = non_constant(node, env);
+  mConstantAt = outer;
+  return bad;
+}
+
+// Whether there is an array in the arguments of an intrinsic function in expr,
+// or a function that makes one. The value of an inquiry about a whole array,
+// SIZE(A), is known without find_value if it is constant.
+bool Parser::uses_arrays(const ASTNode& expr) const {
+  s::vector<const ASTNode*> todo{&expr};
+  while (not todo.empty()) {
+    const ASTNode* node = todo.back();
+    todo.pop_back();
+    if (is_section(node)) return true;
+    if (auto* c = dynamic_cast<const Call*>(node);
+        c != nullptr and is_shape_inquiry(c->name) and
+        dynamic_cast<const Var*>(c->arguments[0]) != nullptr and
+        any_intrinsic_of(c->name, resolve(c->name))) {
+      // without DIM it is an array, but for SIZE
+      bool whole = c->arguments.size() < 2 or c->arguments[1] == nullptr;
+      if (whole and (same_name(c->name, "LBOUND") or
+                     same_name(c->name, "UBOUND")))
+        return true;
+      for (const ASTNode* arg : s::span(c->arguments).subspan(1))
+        if (arg != nullptr) todo.push_back(arg);
+      continue;
+    }
+    if (auto* v = dynamic_cast<const Var*>(node)) {
+      if (mSymbols->is_array(v->name)) return true;
+    } else if (auto* c = dynamic_cast<const Call*>(node)) {
+      if (c->known == nullptr and not array_dummies(c->name).empty() and
+          any_intrinsic_of(c->name, resolve(c->name)))
+        return true;
+    }
+    for (const ASTNode* part : operands(node))
+      if (part != nullptr) todo.push_back(part);
+  }
+  return false;
+}
+
+// Where a constant must be: finds the value of a reference that has arrays in
+// it, SUM(SHAPE(A)), and keeps it in the node. False if it has none. One that
+// depends on the variable of an implied DO is left to the compiler.
+bool Parser::find_value(const Call& call, const ConstEnv& loops) const {
+  if (mConstantAt == nullptr or mBoundCut != nullptr or
+      not mTriedTypes.empty() or not uses_arrays(call))
+    return false;
+  const Token& at = *mConstantAt;
+  bool varies = false;
+  ConstantEnv env{
+      *mSymbols,
+      [&](const ASTNode* bound) { return bound_value(bound, at); },
+      [&](s::string_view name) -> s::optional<long long> {
+        for (const auto& [loop, value] : loops)
+          if (same_name(loop, name)) {
+            varies = true;
+            return 1;
+          }
+        return s::nullopt;
+      }};
+  try {
+    s::optional<ConstantValue> value = constant_value(call, env);
+    if (not value or mBoundCut != nullptr) return false;
+    if (not varies)
+      call.known = s::make_unique<const ConstantValue>(s::move(*value));
+  } catch (const compile_error& e) {
+    if (not varies) error(at, e.what());
+  }
+  return true;
 }
 
 s::string Parser::non_constant_reason(const ASTNode* node) const {
@@ -490,6 +575,9 @@ s::optional<long long> Parser::const_int(
     return -*x;
   }
   if (auto* c = dynamic_cast<const Call*>(node)) {
+    if (c->known != nullptr)
+      return c->known->type.type == TY::INTEGER
+          ? s::optional<long long>(c->known->integer) : s::nullopt;
     if (not integer_or_unknown(c->rtype)) return s::nullopt;
     s::optional<long long> value = fold_intrinsic(*c, at, env);
     return value ? value : kind_free_int(c, at);
@@ -746,6 +834,9 @@ s::optional<double> Parser::const_real(
     return param.real_value;
   }
   if (auto* c = dynamic_cast<const Call*>(node)) {
+    if (c->known != nullptr and (c->known->type.type == TY::REAL or
+                                 c->known->type.type == TY::DOUBLE))
+      return c->known->re;
     if (c->rtype.type == TY::REAL or c->rtype.type == TY::DOUBLE)
       return fold_real_intrinsic(*c, at);
     if (c->rtype.type != TY::INTEGER) return s::nullopt;
@@ -908,6 +999,7 @@ s::optional<s::complex<double>> Parser::const_complex(
     return s::complex(*param.real_value, *param.imag_value);
   }
   if (auto* c = dynamic_cast<const Call*>(node)) {
+    if (c->known != nullptr) return s::complex(c->known->re, c->known->im);
     s::string name = SymbolTable::key(c->name);
     if ((name != "CMPLX" and name != "DCMPLX") or c->arguments.empty() or
         is_boz(c->arguments[0]) or
@@ -998,7 +1090,11 @@ void Parser::check_constants(
       } else if (auto* u = dynamic_cast<const UnaryOp*>(task.node)) {
         open(u, 1, false);
         push(u->expr);
-      } else if (auto* c = dynamic_cast<const Call*>(task.node)) {
+      } else if (auto* c = dynamic_cast<const Call*>(task.node);
+                 c != nullptr and c->known != nullptr) {
+        mFoldValues.push_back(fold_leaf(c, at));
+        mFoldValues.back().called = true;
+      } else if (c != nullptr) {
         open(c, c->arguments.size(), true);
         push_all(c->arguments);
         ++readers;
@@ -1249,6 +1345,8 @@ s::optional<long long> Parser::dimension_inquiry(
   auto* bound = static_cast<const Bound*>(dims[static_cast<s::size_t>(k - 1)]);
   s::optional<long long> lo = bound_value(bound->lower, peek());
   if (not lo) return s::nullopt;
+  // that of an empty dimension as well
+  if (*lo == 1 and name == "LBOUND") return 1;
   s::optional<long long> hi = bound_value(bound->upper, peek());
   if (not hi) return s::nullopt;
   // an empty dimension has bounds 1 and 0
@@ -1462,6 +1560,9 @@ s::optional<long long> Parser::fold_bound(
     const ASTNode* bound,
     const Token& at) const
 {
+  // the bounds that use this one are folded again: a second reference to it
+  // in each of them would double the time
+  if (mBoundCut != nullptr) return s::nullopt;
   int levels = scan_bound(bound);
   if (mBoundUser != nullptr and mBoundChain + levels > MAX_BOUND_CHAIN) {
     mBoundCut = bound;
@@ -1469,7 +1570,9 @@ s::optional<long long> Parser::fold_bound(
   }
   const ASTNode* user = s::exchange(mBoundUser, bound);
   mBoundChain += levels;
-  s::optional<long long> value = const_int(bound, at);
+  not_constant(bound, at);
+  s::optional<long long> value;
+  if (mBoundCut == nullptr) value = const_int(bound, at);
   if (not value) value = kind_free_int(bound, at);
   mBoundChain -= levels;
   mBoundUser = user;
@@ -1505,7 +1608,9 @@ void Parser::forget_hidden_bounds() {
 // Returns the levels of recursion const_int needs for bound, which loops
 // along left operands (fold_left_chain).
 int Parser::scan_bound(const ASTNode* bound) const {
+  // the compiler that finds such a value needs a part of the stack
   int deepest = 0;
+  int extra = uses_arrays(*bound) ? VALUE_LEVELS : 0;
   s::vector<s::pair<const ASTNode*, int>> todo{{bound, 1}};
   while (not todo.empty()) {
     auto [n, level] = todo.back();
@@ -1518,16 +1623,21 @@ int Parser::scan_bound(const ASTNode* bound) const {
       continue;
     }
     auto* b = dynamic_cast<const BinaryOp*>(n);
-    for (const ASTNode* part : operands(n))
+    s::vector<const ASTNode*> parts = operands(n);
+    // the value of one that is known depends on names, too
+    if (auto* c = dynamic_cast<const Call*>(n); c != nullptr)
+      parts.assign(c->arguments.begin(), c->arguments.end());
+    for (const ASTNode* part : parts)
       if (part != nullptr)
         todo.emplace_back(
             part, b != nullptr and part == b->left ? level : level + 1);
   }
-  return deepest;
+  return deepest + extra;
 }
 
 // name became an array or a PARAMETER: drops what is kept of the bounds that
-// use it, directly or through the bounds of other arrays.
+// use it, directly or through the bounds of other arrays, and the values found
+// in them.
 void Parser::forget_bounds(s::string_view name) {
   auto named = mBounds.names.extract(SymbolTable::key(name));
   if (named.empty()) return;
@@ -1536,9 +1646,21 @@ void Parser::forget_bounds(s::string_view name) {
     auto it = mBounds.bounds.find(todo.back());
     todo.pop_back();
     if (it == mBounds.bounds.end()) continue;
+    forget_values(it->first);
     const s::vector<const ASTNode*>& users = it->second.users;
     todo.insert(todo.end(), users.begin(), users.end());
     mBounds.bounds.erase(it);
+  }
+}
+
+void Parser::forget_values(const ASTNode* bound) {
+  s::vector<const ASTNode*> todo{bound};
+  while (not todo.empty()) {
+    const ASTNode* node = todo.back();
+    todo.pop_back();
+    if (auto* c = dynamic_cast<const Call*>(node)) c->known.reset();
+    for (const ASTNode* part : operands(node))
+      if (part != nullptr) todo.push_back(part);
   }
 }
 
@@ -1571,7 +1693,7 @@ void Parser::check_data_item(
 {
   if (auto* loop = dynamic_cast<const ImpliedDo*>(item)) {
     for (const ASTNode* limit : {loop->first, loop->last, loop->step})
-      if (const ASTNode* bad = non_constant(limit, active))
+      if (const ASTNode* bad = not_constant(limit, at, active))
         error(at, "implied DO limit: " + non_constant_reason(bad));
     ConstEnv inner = active;
     inner.emplace_back(dynamic_cast<const Var*>(loop->variable)->name,
@@ -1581,7 +1703,7 @@ void Parser::check_data_item(
     return;
   }
   for (const ASTNode* sub : subscripts(item))
-    if (const ASTNode* bad = non_constant(sub, active))
+    if (const ASTNode* bad = not_constant(sub, at, active))
       error(at, "DATA subscript: " + non_constant_reason(bad));
   const ASTNode* base = item;
   if (auto* sub = dynamic_cast<const Substring*>(base)) base = sub->target;

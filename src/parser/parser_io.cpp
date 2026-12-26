@@ -528,6 +528,9 @@ s::optional<s::string> Parser::const_chars(const ASTNode* node) const {
                            static_cast<s::size_t>(*to - *from + 1));
     }
     if (auto* c = dynamic_cast<const Call*>(n)) {
+      if (c->known != nullptr)
+        return c->known->type.type == TY::CHARACTER
+            ? s::optional(c->known->text) : s::nullopt;
       s::string name = SymbolTable::key(c->name);
       const s::vector<ASTNode*>& args = c->arguments;
       if (args.empty() or not any_intrinsic_of(name, resolve(c->name)))

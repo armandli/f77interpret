@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include <array>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -553,6 +554,15 @@ struct Intrinsic : ASTNode {
   ~Intrinsic() override = default;
 };
 
+// The value of a constant expression that is computed of arrays.
+struct ConstantValue {
+  FunType type;
+  s::int64_t integer = 0;     // LOGICAL: 0 or 1
+  double re = 0;              // also of a REAL
+  double im = 0;
+  s::string text{};
+};
+
 // One name = value of a PARAMETER statement; type is the constant's type
 // (declared or implicit when the statement was parsed). The parser caches
 // the folded value converted to type, when it can fold it: int_value for an
@@ -567,6 +577,8 @@ struct Param : ASTNode {
   s::optional<long long> int_value;
   s::optional<double> real_value;
   s::optional<double> imag_value;
+  // its value where one of an array expression needs it (ADR-062)
+  mutable s::unique_ptr<const ConstantValue> known;
   FunType type;
   bool any_kind;
 
@@ -576,7 +588,7 @@ struct Param : ASTNode {
       FunType type,
       int label = kInvalidLabel)
     : ASTNode(label), name(name), value(value), int_value(), real_value(),
-      imag_value(), type(type), any_kind(false) {}
+      imag_value(), known(), type(type), any_kind(false) {}
   ~Param() override { delete_children(); }
   void take_children(s::vector<ASTNode*>& out) override {
     take(out, value);
@@ -700,10 +712,14 @@ struct Call : ASTNode {
   // positional: KIND= stands at its position, and an optional argument
   // omitted before it is nullptr (the Y of CMPLX(X, KIND=8))
   s::vector<ASTNode*> arguments;
+  // of SUM(SHAPE(A)) and the like where a constant must be: the arguments do
+  // not matter any more (Parser::find_value)
+  mutable s::unique_ptr<const ConstantValue> known;
   FunType rtype;
 
   Call(s::string_view name, s::vector<ASTNode*>&& arguments, FunType rtype, int label = kInvalidLabel)
-    : ASTNode(label), name(name), arguments(s::move(arguments)), rtype(rtype) {}
+    : ASTNode(label), name(name), arguments(s::move(arguments)), known(),
+      rtype(rtype) {}
   ~Call() override { delete_children(); }
   void take_children(s::vector<ASTNode*>& out) override {
     take_all(out, arguments);

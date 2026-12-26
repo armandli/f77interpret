@@ -19,6 +19,7 @@
 #include <alias.h>
 #include <array_layout.h>
 #include <chunk.h>
+#include <exact.h>
 #include <exception.h>
 #include <format_code.h>
 #include <format_input.h>
@@ -36,6 +37,8 @@
 
 namespace f77i {
 
+struct Factor;
+
 struct VMOptions {
   // of the program; that of number 0 is its name
   s::vector<s::string> arguments;
@@ -47,6 +50,8 @@ struct VMOptions {
   // the chunk grows from block to block (ADR-057): run_block() instead of
   // run()
   bool session = false;
+  // most elements of a temporary array
+  s::uint64_t max_elements = UINT64_MAX;
 };
 
 // Runs a chunk (ADR-047, ADR-048): a loop over its instructions with one
@@ -66,6 +71,10 @@ struct VM : private NativeEnv {
   // Runs the program and returns its exit status; a run-time error throws
   // execution_error("line N: ..."). The output is written in both cases.
   int run();
+  // Runs the code of an expression and returns the slots of its value, which
+  // are there as long as the VM. INTEGER arithmetic that does not fit its kind
+  // is an error instead of wrapping around.
+  const Slot* evaluate();
 
   // An interactive session: one VM, made while the chunk is empty.
   // The bytes of static storage the program may use. All of them have an
@@ -218,8 +227,23 @@ protected:
     ErrorControl errors;
   };
 
+  // Thrown by a handler of a signal that ends the program, through the
+  // statement that waited for input or time.
+  struct ProgramEnd {
+    int status;
+  };
+
+  // Runs the active unit with a value stack from top on, up to a HALT: the
+  // exit status.
+  int execute(Slot* top) {
+    return mTrace ? execute<true>(top) : execute<false>(top);
+  }
   template <bool TRACE>
-  int execute();
+  int execute(Slot* top);
+  // The main program, or a block of a session.
+  int execute_main();
+  // Runs the handlers of the signals that have come (SignalQueue::run).
+  bool run_handlers();
   void set_up();
   // gives what the chunk has got its place in the tables, and new storage its
   // initial values
@@ -231,7 +255,25 @@ protected:
   void recover();
   void cancel_statement(IoStatement& statement);
   void initialize(const InitialData& initial);
+  // before each instruction, or, in evaluate, check_exact
   void trace(const s::uint32_t* ip, const Slot* top) const;
+  void check_exact(const s::uint32_t* ip, const Slot* top) const;
+  void check_exact(
+      const s::uint32_t* ip,
+      const Native& native,
+      const Slot* args) const
+  {
+    s::string fault = constant_fault(native, args);
+    if (not fault.empty()) fail(ip, fault);
+  }
+  // An INTEGER of size bytes gets the value.
+  void check_stored(
+      const s::uint32_t* ip,
+      s::int64_t value,
+      s::size_t size) const
+  {
+    if (mExact and not fits_integer(value, size)) fail(ip, range_error(size));
+  }
   // ip is within the failing instruction, or just past it; the message ends
   // with the calls that lead there
   [[noreturn]] void fail(const s::uint32_t* ip, s::string message) const;
@@ -263,6 +305,7 @@ protected:
       const Slot* args,
       s::size_t count,
       const s::uint32_t* ip);
+  s::int64_t handler_unit(const s::uint32_t* ip, const Slot* at);
   Unit& dummy_procedure(const s::uint32_t* ip);
   void set_length(const s::uint32_t* ip, s::uint32_t ref, s::int64_t length);
   // Slot is the address of the automatic object's storage
@@ -386,6 +429,14 @@ protected:
       s::uint32_t dim,
       s::string_view what) const;
   void multiply(const s::uint32_t* ip);
+  void check_products(
+      const s::uint32_t* ip,
+      const Factor& a,
+      const Factor& b,
+      s::size_t m,
+      s::size_t k,
+      s::size_t n,
+      s::size_t size) const;
   void reshape(const s::uint32_t* ip);
   void transpose(const s::uint32_t* ip);
   void spread(const s::uint32_t* ip, const Slot* at);
@@ -495,6 +546,8 @@ private:
   Unit* mUnit = nullptr;           // the active one that waits for no other
   Unit* mReturned = nullptr;
   const s::uint32_t* mNativeIp = nullptr;  // past the NATIVE that runs
+  const s::uint32_t* mPollIp = nullptr;    // the HALT in the last POLL
+  s::uint64_t mMaxElements;
   TempText mTemps;
   TempText::Mark mElementTemps;    // where those of an element begin
   // of the loop over elements that runs: its rows and, if it has sections,
@@ -508,6 +561,8 @@ private:
   s::fexcept_t mExceptions{};      // of the blocks of a session so far
   IoError mLastError = IoError::NONE;      // of the last I/O statement
   bool mTrace;
+  bool mExact = false;             // see evaluate
+  bool mRunning = false;           // not between the blocks of a session
   // the addresses of refs that stand for nothing (no_ref)
   unsigned char mMissing = 0;
   unsigned char mLost = 0;

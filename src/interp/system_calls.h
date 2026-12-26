@@ -51,7 +51,7 @@ void print_calls(NativeEnv& env);
 
 // processes, users and signals
 s::int32_t send_signal(NativeEnv& env, s::int64_t pid, s::int64_t number);
-// SIGNAL and ALARM take the handlers 0, the default action, and 1, none.
+// SIGNAL and ALARM take the handlers of SignalQueue.
 // They return the handler and the seconds that were set before, negative
 // after an error.
 s::int64_t set_signal(NativeEnv& env, s::int64_t number, s::int64_t handler);

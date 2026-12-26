@@ -24,11 +24,14 @@ bool Compiler::may_be_constant(const ASTNode* node) const {
     const ASTNode* next = open.back();
     open.pop_back();
     if (auto* var = dynamic_cast<const Var*>(next)) {
+      if (mEvaluation != nullptr and mEvaluation->env.loop(var->name))
+        continue;
       auto sym = mUnit.symbols->find(var->name);
       if (not sym or not sym->get().is_param() or
           is_function_dummy(var->name))
         return false;
     } else if (auto* call = dynamic_cast<const Call*>(next)) {
+      if (call->known != nullptr) continue;
       auto info = intrinsic(call->name);
       if (not info or not info->get().constant or
           mUnit.functions.contains(SymbolTable::key(call->name)))
@@ -47,7 +50,11 @@ bool Compiler::may_be_constant(const ASTNode* node) const {
 // The value of node, which is numeric, as an INTEGER*8 if it is constant.
 s::optional<s::int64_t> Compiler::constant_integer(const ASTNode* node) {
   // only what is constant is compiled here
-  if (not may_be_constant(node)) return s::nullopt;
+  if (not may_be_constant(node)) {
+    auto known = known_integers(node);
+    return known and known->size() == 1 ? s::optional(known->front())
+                                        : s::nullopt;
+  }
   bool temps = mTemps;
   Operand value = compile_expr(node);
   if (value.kind == OK::CONSTANT) {
@@ -163,6 +170,7 @@ void Compiler::finish_section(const ASTNode* node) {
       ++pops;
     }
   }
+  need_bounds(mChunk.arrays[subscripted_array(whole)]);
   emit(Op::SECTION, {product_array(node), subscripted_array(whole), along,
                      given[0], given[1], given[2]}, pops);
 }

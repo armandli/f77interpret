@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 
+#include <parser_util.h>
 #include <symbol_table.h>
 
 namespace f77i {
@@ -651,6 +652,73 @@ constexpr DummyInfo OF_TRANSFER[] = {
   value("SOURCE", ANY), value("MOLD", ANY), optional(value("SIZE", INT)),
 };
 
+// The keywords of the arguments of the other functions that take a fixed number
+// of them, probed with every name in gfortran 16's f951. ATAN and its like take
+// X alone, too (Parser::parse_arg_list).
+struct Keywords {
+  s::string_view keywords;
+  s::string_view names;
+};
+
+constexpr Keywords KEYWORDS[] = {
+  {"X",
+   "ACOS ACOSD ACOSH ACOSPI ALGAMA ALOG ALOG10 ASIN ASIND ASINH ASINPI ATANH "
+   "BESJ0 BESJ1 BESSEL_J0 BESSEL_J1 BESSEL_Y0 BESSEL_Y1 BESY0 BESY1 CCOS "
+   "CCOTAN CDCOS CDEXP CDLOG CDSIN CDSQRT CEXP CLOG COS COSD COSH COSPI "
+   "COTAN COTAND CSIN CSQRT DACOS DACOSD DACOSH DASIN DASIND DASINH DATAN "
+   "DATAND DATANH DBESJ0 DBESJ1 DBESY0 DBESY1 DCOS DCOSD DCOSH DCOTAN "
+   "DCOTAND DERF DERFC DEXP DGAMMA DIGITS DLGAMA DLOG DLOG10 DSIN DSIND "
+   "DSINH DSQRT DTAN DTAND DTANH DTIME EPSILON ERF ERFC ERFC_SCALED ETIME "
+   "EXP EXPONENT FRACTION GAMMA HUGE ISNAN KIND LGAMMA LOC LOG LOG10 "
+   "LOG_GAMMA MAXEXPONENT MINEXPONENT PRECISION RADIX RANGE RRSPACING SECNDS "
+   "SIN SIND SINH SINPI SIZEOF SPACING SQRT TAN TAND TANH TANPI TINY ZCOS "
+   "ZCOTAN ZEXP ZLOG ZSIN ZSQRT"},
+  {"A",
+   "ABS CABS CDABS DABS DBLE DFLOAT DINT DNINT DREAL FLOAT IABS IDINT IDNINT "
+   "IFIX INT2 INT8 NEW_LINE RANK REALPART SNGL ZABS"},
+  {"I",
+   "BIT_SIZE IRAND IS_IOSTAT_END IS_IOSTAT_EOR LEADZ NOT POPCNT POPPAR RAN "
+   "RAND TRAILZ"},
+  {"Z", "AIMAG CONJG DCONJG DIMAG IMAG IMAGPART"},
+  {"C", "FGET FPUT GETCWD HOSTNM"}, {"UNIT", "FNUM FTELL ISATTY TTYNAM"},
+  {"STRING", "ADJUSTL ADJUSTR TRIM"}, {"NAME", "CHDIR SELECTED_CHAR_KIND"},
+  {"R", "SELECTED_INT_KIND SELECTED_LOGICAL_KIND"}, {"TIME", "CTIME"},
+  {"SIZE", "MALLOC"}, {"COMMAND", "SYSTEM"}, {"MASK", "UMASK"},
+  {"PATH", "UNLINK"}, {"I J", "AND BGE BGT BLE BLT IAND IEOR IOR OR XOR"},
+  {"A KIND", "AINT ANINT CEILING FLOOR INT NINT REAL STORAGE_SIZE"},
+  {"Y X", "ATAN ATAN2 ATAN2D ATAN2PI ATAND ATANPI DATAN2 DATAN2D"},
+  {"X Y", "COMPLEX DCMPLX DDIM DIM DPROD HYPOT IDIM"},
+  {"N X", "BESJN BESSEL_JN BESSEL_YN BESYN DBESJN DBESYN"},
+  {"I SHIFT", "ISHFT LSHIFT RSHIFT SHIFTA SHIFTL SHIFTR"},
+  {"I KIND", "ACHAR CHAR MASKL MASKR"}, {"A P", "AMOD DMOD MOD MODULO"},
+  {"STRING_A STRING_B", "LGE LGT LLE LLT"}, {"I POS", "BTEST IBCLR IBSET"},
+  {"A B", "DSIGN ISIGN SIGN"}, {"STRING KIND", "LEN LEN_TRIM LNBLNK"},
+  {"PATH1 PATH2", "LINK RENAME SYMLNK"}, {"NAME MODE", "ACCESS CHMOD"},
+  {"UNIT C", "FGETC FPUTC"}, {"C KIND", "IACHAR ICHAR"},
+  {"NAME VALUES", "LSTAT STAT"}, {"X I", "SCALE SET_EXPONENT"},
+  {"UNIT VALUES", "FSTAT"}, {"PID SIG", "KILL"}, {"L KIND", "LOGICAL"},
+  {"X S", "NEAREST"}, {"STRING NCOPIES", "REPEAT"},
+  {"NUMBER HANDLER", "SIGNAL"}, {"I J SHIFT", "DSHIFTL DSHIFTR"},
+  {"X Y KIND", "CMPLX"}, {"I POS LEN", "IBITS"}, {"I SHIFT SIZE", "ISHFTC"},
+  {"TSOURCE FSOURCE MASK", "MERGE"}, {"I J MASK", "MERGE_BITS"},
+  {"X MOLD ROUND", "OUT_OF_RANGE"}, {"P R RADIX", "SELECTED_REAL_KIND"},
+  {"STRING SET BACK KIND", "SCAN VERIFY"},
+  {"STRING SUBSTRING BACK KIND", "INDEX"},
+};
+
+// The number of name in the blank separated list.
+constexpr s::optional<s::size_t> word_index(
+    s::string_view list,
+    s::string_view name)
+{
+  for (s::size_t i = 0; not list.empty(); ++i) {
+    s::size_t end = s::min(list.find(' '), list.size());
+    if (list.substr(0, end) == name) return i;
+    list.remove_prefix(s::min(end + 1, list.size()));
+  }
+  return s::nullopt;
+}
+
 constexpr DummyInfo STATUS = optional(result("STATUS", INT));
 constexpr DummyInfo STATUS4 = optional(result("STATUS", INT, 4));
 constexpr DummyInfo UNIT = value("UNIT", INT);
@@ -879,6 +947,11 @@ bool DummyInfo::accepts(FunType type) const {
           (type.size <= 8 and (kinds & type.size) != 0));
 }
 
+bool is_shape_inquiry(s::string_view name) {
+  return same_name(name, "SIZE") or same_name(name, "LBOUND") or
+         same_name(name, "UBOUND") or same_name(name, "SIZEOF");
+}
+
 s::span<const DummyInfo> array_dummies(s::string_view name) {
   static constexpr struct {
     s::string_view name;
@@ -901,6 +974,17 @@ s::span<const DummyInfo> array_dummies(s::string_view name) {
   for (const auto& function : FUNCTIONS)
     if (function.name == key) return function.dummies;
   return {};
+}
+
+s::optional<s::size_t> argument_place(
+    s::string_view name,
+    s::string_view keyword)
+{
+  s::string key = SymbolTable::key(name);
+  for (const Keywords& function : KEYWORDS)
+    if (word_index(function.names, key))
+      return word_index(function.keywords, SymbolTable::key(keyword));
+  return s::nullopt;
 }
 
 s::optional<s::reference_wrapper<const SubroutineInfo>>

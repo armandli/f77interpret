@@ -44,7 +44,7 @@ const ASTNode* Compiler::array_argument(const Call& node, s::string_view name) {
 
 // Whether a reference with array arguments has a value for each element.
 bool Compiler::is_elemental(const Call& node) const {
-  if (node.rtype.type == TY::VOID or
+  if (node.rtype.type == TY::VOID or node.known != nullptr or
       mUnit.functions.contains(SymbolTable::key(node.name)))
     return false;
   auto info = intrinsic(node.name);
@@ -432,6 +432,7 @@ bool Compiler::visit_element(const ASTNode* node) {
   s::uint32_t index = element_array(node);
   auto cursor = loop.cursors.find(index);
   if (index == NO_ARRAY or cursor == loop.cursors.end()) return false;
+  if (names_array(node)) need_value();
   const ArrayDesc& array = mChunk.arrays[index];
   load_element(cursor->second, array.type, array.ref);
   return true;
@@ -558,6 +559,7 @@ s::uint32_t Compiler::push_array(
     FunType own = type_of(node);
     if (own.type == type.type and
         (own.type == TY::CHARACTER or own.size == type.size)) {
+      if (names_array(node)) need_value();
       if (is_array(node)) return array_index(*node);
       if (dense and is_section(node)) return push_gathered(node);
       push_task(EK::PRODUCE, node);

@@ -595,16 +595,15 @@ void Compiler::add_item(const ASTNode* node) {
 // Adds an INTEGER expression, or the constant missing for an omitted one.
 void Compiler::add_index(const ASTNode* node, s::int64_t missing) {
   auto start = static_cast<s::ptrdiff_t>(mData.ops.size());
-  // a REAL subscript is truncated
-  if (node != nullptr and type_of(node).type != TY::INTEGER) {
-    s::optional<s::int64_t> value = constant_integer(node);
-    if (not value)
-      unsupported("a REAL subscript that is not constant in a DATA list");
-    missing = *value;
+  // a REAL subscript is computed as a whole and truncated
+  if (node == nullptr) {
+    mData.ops.push_back(IndexOp{missing, IK::CONSTANT});
+  } else if (type_of(node).type != TY::INTEGER) {
+    check_subscript(node);
+    if (uses_loop(node)) add_call(node);
+    else mData.ops.push_back(IndexOp{data_integer(node), IK::CONSTANT});
     node = nullptr;
   }
-  if (node == nullptr)
-    mData.ops.push_back(IndexOp{missing, IK::CONSTANT});
   // from the root to the last operand: postfix order backwards
   s::vector<const ASTNode*> nodes{node};
   while (node != nullptr and not nodes.empty()) {
@@ -622,13 +621,9 @@ void Compiler::add_index(const ASTNode* node, s::int64_t missing) {
         if (op->op == from) mData.ops.push_back(IndexOp{0, kind});
       nodes.push_back(op->left);
       nodes.push_back(op->right);
-    } else if (auto* call = dynamic_cast<const Call*>(next);
-               call != nullptr and uses_loop(*call)) {
-      mData.ops.push_back(IndexOp{static_cast<s::int64_t>(mData.calls.size()),
-                                  IK::CALL});
-      mData.calls.push_back(DataCall{call, {}});
-      for (const auto& [variable, item] : mData.open)
-        mData.calls.back().loops.push_back(variable);
+    } else if (dynamic_cast<const Call*>(next) != nullptr and
+               uses_loop(next)) {
+      add_call(next);
     } else {
       mData.ops.push_back(index_leaf(next));
     }
@@ -637,9 +632,9 @@ void Compiler::add_index(const ASTNode* node, s::int64_t missing) {
   mData.ends.push_back(mData.ops.size());
 }
 
-// Whether an argument has a variable of an implied DO around the item.
-bool Compiler::uses_loop(const Call& call) const {
-  s::vector<const ASTNode*> nodes{&call};
+// Whether root has a variable of an implied DO around the item.
+bool Compiler::uses_loop(const ASTNode* root) const {
+  s::vector<const ASTNode*> nodes{root};
   while (not nodes.empty()) {
     const ASTNode* node = nodes.back();
     nodes.pop_back();
@@ -653,22 +648,68 @@ bool Compiler::uses_loop(const Call& call) const {
   return false;
 }
 
-// The value of a reference in which visit() finds those of the variables of
+// Adds node, to be computed for each trip.
+void Compiler::add_call(const ASTNode* node) {
+  mData.ops.push_back(IndexOp{static_cast<s::int64_t>(mData.calls.size()),
+                              IK::CALL});
+  mData.calls.push_back(DataCall{node, {}});
+  for (const auto& [variable, item] : mData.open)
+    mData.calls.back().loops.push_back(variable);
+}
+
+// The value of an expression in which visit() finds those of the variables of
 // the implied DOs.
 s::int64_t Compiler::call_value(const DataCall& call) {
   s::size_t text = mChunk.text.size();
   mData.active = &call;
-  Operand operand = compile_expr(call.call);
+  s::int64_t value = data_integer(call.node);
   mData.active = nullptr;
-  drop(operand);
   mChunk.text.resize(text);
-  return data_integer(*call.call, operand);
+  return value;
 }
 
-s::int64_t Compiler::data_integer(const Call& call, const Operand& operand) {
-  if (operand.kind != OK::CONSTANT or operand.type.type != TY::INTEGER)
-    unsupported("a reference to the function " + quoted(call.name) +
+s::int64_t Compiler::data_integer(const ASTNode* node) {
+  Operand operand = compile_expr(node);
+  // SIZE(A(1:I))
+  if (operand.kind != OK::CONSTANT and mData.active != nullptr) {
+    ConstantEnv env{
+        *mUnit.symbols,
+        [this](const ASTNode* bound) -> s::optional<long long> {
+          if (bound == nullptr) return 1;
+          Operand value = compile_expr(bound);
+          drop(value);
+          if (value.kind != OK::CONSTANT) return s::nullopt;
+          return static_cast<long long>(value.value.integer);
+        },
+        [this](s::string_view name) -> s::optional<long long> {
+          s::optional<Constant> value = loop_value(name);
+          if (not value) return s::nullopt;
+          return static_cast<long long>(value->integer);
+        }};
+    try {
+      auto value = constant_value(*node, env);
+      drop(operand);
+      if (value)
+        operand = Operand{known_constant(*value), value->type, operand.code,
+                          operand.depth, OK::CONSTANT, false};
+    } catch (const compile_error& e) {
+      error(e.what());
+    }
+  }
+  FunType type = operand.type;
+  auto* call = dynamic_cast<const Call*>(node);
+  if (operand.kind != OK::CONSTANT or
+      (call != nullptr and not is_numeric(type.type)))
+    unsupported((call != nullptr ? "a reference to the function " +
+                                   quoted(call->name)
+                                 : s::string("this kind of expression")) +
                 " in a DATA list");
+  if (type.type != TY::INTEGER) {
+    mOperands.push_back(operand);
+    convert_top(FunType(TY::INTEGER, 8));
+    operand = pop_operand();
+  }
+  drop(operand);
   return static_cast<s::int64_t>(operand.value.integer);
 }
 
@@ -690,9 +731,7 @@ Compiler::IndexOp Compiler::index_leaf(const ASTNode* node) {
         return IndexOp{static_cast<s::int64_t>(i), IK::LOOP};
     value = param_value(var->name).value.integer;
   } else if (auto* call = dynamic_cast<const Call*>(node)) {
-    Operand operand = compile_expr(call);
-    drop(operand);
-    value = data_integer(*call, operand);
+    value = data_integer(call);
   } else {
     unsupported("this kind of expression in a DATA list");
   }

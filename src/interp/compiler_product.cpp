@@ -37,7 +37,7 @@ const ASTNode* argument_at(const Call& node, s::size_t i) {
 s::optional<IF> Compiler::array_function(const ASTNode* node) const {
   auto* call = dynamic_cast<const Call*>(node);
   if (call == nullptr or call->rtype.type == TY::VOID or
-      call->arguments.empty())
+      call->known != nullptr or call->arguments.empty())
     return s::nullopt;
   s::string name = SymbolTable::key(call->name);
   s::optional<IF> f = intrinsic_function(name);
@@ -362,7 +362,12 @@ s::vector<s::uint64_t> Compiler::value_extents(const Call& node, IF f) {
               s::to_string(rank) + " and " + s::to_string(count) +
               " elements");
     }
-    return s::vector<s::uint64_t>(static_cast<s::size_t>(rank), UNKNOWN);
+    s::vector<s::uint64_t> shape(static_cast<s::size_t>(rank), UNKNOWN);
+    // RESHAPE reports what is negative
+    if (auto known = known_integers(args[1]);
+        known and s::ranges::min(*known) >= 0)
+      s::ranges::copy(*known, shape.begin());
+    return shape;
   }
 
   case IF::SPREAD: {
@@ -415,7 +420,15 @@ s::vector<s::uint64_t> Compiler::value_extents(const Call& node, IF f) {
   }
 
   case IF::SHAPE:
-    if (rank_of(args[0]) == 0) return {0};
+    if (rank_of(args[0]) == 0) {
+      // a DIMENSION statement may follow
+      auto* var = dynamic_cast<const Var*>(without_parens(args[0]));
+      auto sym = var != nullptr ? mUnit.symbols->find(var->name) : s::nullopt;
+      if (var != nullptr and
+          not (sym and (sym->get().used or sym->get().is_param())))
+        need_value();
+      return {0};
+    }
     extents({args[0]});
     check_bounds(node, f);
     return {rank_of(args[0])};
@@ -554,6 +567,9 @@ void Compiler::visit_product(const Call& node) {
     // the lower bounds of a section are 1
     arrays[0] = shape_array(node, 0,
                             f != IF::LBOUND or not is_section(args[0]));
+    if (const ArrayDesc& array = mChunk.arrays[arrays[0]];
+        not array.temporary and not array.section)
+      need_bounds(array);
 
   break; case IF::TRANSFER:
     product.bits = given(2) != nullptr ? PRODUCE_SIZED : 0;

@@ -192,6 +192,7 @@ void Compiler::compile_unit(s::size_t index) {
   mUnit.starts.push_back(start);
   mOpenBlocks.push_back(open_block());
   compile_body(mUnit.source.body->stmts);
+  emit_poll();
   return_statement(nullptr);
   close_block(mOpenBlocks.back());
   mOpenBlocks.pop_back();
@@ -652,10 +653,13 @@ Compiler::Callee Compiler::callee(const Call& node) {
 // The operand pushed first holds where the code of the reference starts and
 // the cells for arguments that were in use before it.
 void Compiler::visit_call(const Call& node) {
+  if (node.known != nullptr)
+    return push_constant(known_constant(*node.known), node.known->type);
   if (auto function = stmt_function(node.name))
     return visit_function(node, *function);
   if (auto info = intrinsic(node.name); info and node.rtype.type != TY::VOID)
     return visit_intrinsic(node, *info);
+  need_value();
   Callee callee = this->callee(node);
   if (not callee.dummy) check_alternates(node, callee.index);
   push_operand(node.rtype, mChunk.code.size(), mDepth);
@@ -815,6 +819,7 @@ void Compiler::variable_argument(const Var& node) {
     push_task(EK::ARG_VALUE, &node);
     return push_task(EK::VISIT, &node);
   }
+  need_value();
   if (auto ref = mUnit.refs.find(name); ref != mUnit.refs.end()) {
     // a dummy's bounds do not matter, and it may be a procedure
     if (node.rtype.type == TY::CHARACTER) length_ref(name, node.rtype);

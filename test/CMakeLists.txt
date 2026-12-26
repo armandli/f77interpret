@@ -34,7 +34,7 @@ add_executable(interp_test array_expression_test.cpp array_function_test.cpp
     association_test.cpp
     call_test.cpp
     compiler_test.cpp data_test.cpp
-    direct_test.cpp file_test.cpp format_input_test.cpp
+    direct_test.cpp exact_test.cpp file_test.cpp format_input_test.cpp
     format_output_test.cpp inquire_test.cpp intrinsic_test.cpp
     list_input_test.cpp list_output_test.cpp real_text_test.cpp
     record_reader_test.cpp record_writer_test.cpp section_test.cpp
@@ -123,6 +123,11 @@ add_test(NAME cli_run_reads_file
 set_tests_properties(cli_run_reads_file PROPERTIES
     PASS_REGULAR_EXPRESSION
     "^           1           2           0           1           0\nexit=0\n$")
+# the handler runs while READ waits
+add_test(NAME cli_run_alarm_ends_read
+    COMMAND sh -c "f=$(mktemp -u) && mkfifo $f && exec 3<>$f && $<TARGET_FILE:f77interpret> ${CMAKE_CURRENT_SOURCE_DIR}/run_alarm.f < $f 2>&1; echo exit=$?; rm -f $f")
+set_tests_properties(cli_run_alarm_ends_read PROPERTIES TIMEOUT 10
+    PASS_REGULAR_EXPRESSION "^ TIMEOUT\nSTOP 4\nexit=4\n$")
 # list-directed READ waits for no line that it has no item for: the pipe
 # stays open
 add_test(NAME cli_run_reads_open_pipe

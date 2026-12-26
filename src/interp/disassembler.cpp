@@ -304,6 +304,8 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
     if (args[1] == 0) out << " CHARACTER";
     else out << " " << type_text(FunType(static_cast<TY>(args[0]), args[1]));
 
+  break; case Op::POLL:
+
   break; case Op::ANSWER:
     out << " " << args[0] << " " << args[1];
 

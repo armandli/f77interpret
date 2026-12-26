@@ -4,9 +4,12 @@
 
 #include <cerrno>
 
+#include <signal_queue.h>
+
 namespace f77i {
 
 DescriptorInput::int_type DescriptorInput::underflow() {
+  await_input(mDescriptor);
   ssize_t count;
   do {
     count = ::read(mDescriptor, mData, sizeof mData);

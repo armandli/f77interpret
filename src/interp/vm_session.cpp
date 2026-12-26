@@ -37,7 +37,7 @@ s::optional<int> VM::run_block(s::uint32_t start) {
   s::fesetexceptflag(&mExceptions, FE_ALL_EXCEPT);
   s::optional<int> status;
   try {
-    status = mTrace ? execute<true>() : execute<false>();
+    status = execute_main();
   } catch (...) {
     s::fegetexceptflag(&mExceptions, FE_ALL_EXCEPT);
     recover();

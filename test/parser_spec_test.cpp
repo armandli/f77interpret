@@ -1345,7 +1345,7 @@ TEST_F(ParserSpecTest, KeywordArgumentsOfSubroutines) {
      "'GETARG'"},
     {{"EXTERNAL GETARG", "CALL GETARG(POS=1)"},
      "line 2: keyword argument 'POS' of 'GETARG' is not supported (only "
-     "KIND= of the intrinsic functions that take it)"},
+     "those of intrinsic procedures)"},
   });
 }
 
@@ -1398,11 +1398,12 @@ TEST_F(ParserSpecTest, KindKeywordArgument) {
   expect_errors({
     // gfortran: Missing keyword name in actual argument list
     {{"K = INT(2.5, KIND=8, 3)"},
-     "line 1: argument without a keyword after KIND= in call to 'INT'"},
+     "line 1: argument without a keyword after one with a keyword in call to "
+     "'INT'"},
     {{"K = INT(2.5, KIND=8, KIND=8)"},
-     "line 1: duplicate KIND= in call to 'INT'"},
+     "line 1: the argument 'KIND' of 'INT' is given twice"},
     {{"K = INT(2.5, 8, KIND=8)"},
-     "line 1: too many arguments in call to 'INT'"},
+     "line 1: the argument 'KIND' of 'INT' is given twice"},
     {{"K = INT(KIND=8)"}, "line 1: missing actual argument in call to 'INT'"},
     {{"K = INDEX('AB', KIND=8)"},
      "line 1: missing actual argument in call to 'INDEX'"},
@@ -1426,20 +1427,248 @@ TEST_F(ParserSpecTest, KindKeywordArgument) {
      "line 2: KIND argument of CHAR must be a constant"},
     // the names that take none, other keywords and other procedures
     {{"X = ABS(1.5, KIND=4)"},
-     "line 1: keyword argument 'KIND' of 'ABS' is not supported (only KIND= "
-     "of the intrinsic functions that take it)"},
-    {{"K = INT(A=2.5)"},
-     "line 1: keyword argument 'A' of 'INT' is not supported (only KIND= of "
-     "the intrinsic functions that take it)"},
+     "line 1: 'ABS' has no argument 'KIND'"},
     {{"EXTERNAL INT", "K = INT(2, KIND=8)"},
-     "line 2: keyword argument 'KIND' of 'INT' is not supported (only KIND= "
-     "of the intrinsic functions that take it)"},
+     "line 2: keyword argument 'KIND' of 'INT' is not supported (only those "
+     "of intrinsic procedures)"},
     {{"CALL S(KIND=8)"},
-     "line 1: keyword argument 'KIND' of 'S' is not supported (only KIND= "
-     "of the intrinsic functions that take it)"},
+     "line 1: keyword argument 'KIND' of 'S' is not supported (only those of "
+     "intrinsic procedures)"},
     {{"INTEGER INT(3)", "K = INT(2, KIND=8)"},
      "line 2: expected ')', found '='"},
   });
+}
+
+// All other arguments of intrinsic functions have keywords, too (ADR-062).
+// What they give is in test/programs/intrinsic_keywords.f.
+TEST_F(ParserSpecTest, KeywordArgumentsOfFunctions) {
+  const std::pair<const char*, const char*> cases[] = {
+    {"MOD(P=5, A=17)", "MOD(17,5)"},
+    {"ISHFTC(SIZE=4, I=9, SHIFT=1)", "ISHFTC(9,1,4)"},
+    {"INDEX(BACK=.TRUE., STRING='A', SUBSTRING='B')",
+     "INDEX('A','B',.TRUE.)"},
+    {"INDEX('A', KIND=8, SUBSTRING='B')", "INDEX('A','B',_,8)"},
+    {"ATAN(X=1.0)", "ATAN(1.0)"},
+    {"ATAN(X=1.0, Y=2.0)", "ATAN(2.0,1.0)"},
+    {"SELECTED_REAL_KIND(R=9)", "SELECTED_REAL_KIND(_,9)"},
+    {"DBLE(A=Z'0')", "DBLE(Z'0')"},
+    // in the order in which they are evaluated
+    {"MAX(1, A4=4, A2=2)", "MAX(1,4,2)"},
+    {"AMIN1(A2=2.0, A1=1.0)", "AMIN1(2.0,1.0)"},
+  };
+  for (const auto& [expr, tree] : cases)
+    EXPECT_EQ(sexpr(parse_expr(expr)), tree) << expr;
+  expect_errors({
+    {{"K = MOD(P=5)"}, "line 1: missing actual argument in call to 'MOD'"},
+    {{"K = MOD(17, A=5)"},
+     "line 1: the argument 'A' of 'MOD' is given twice"},
+    {{"K = MOD(A=17, 5)"},
+     "line 1: argument without a keyword after one with a keyword in call to "
+     "'MOD'"},
+    {{"K = MOD(A=17, Q=5)"}, "line 1: 'MOD' has no argument 'Q'"},
+    {{"X = ATAN(Y=1.0)"},
+     "line 1: missing actual argument in call to 'ATAN'"},
+    {{"K = MAX(A1=1, A3=2)"},
+     "line 1: missing argument 'A2' in call to 'MAX'"},
+    {{"K = MAX(1, A1=2)"},
+     "line 1: the argument 'A1' of 'MAX' is given twice"},
+    {{"K = MAX(1, A2=2, A2=2)"},
+     "line 1: the argument 'A2' of 'MAX' is given twice"},
+    {{"K = MAX(1, A02=2)"}, "line 1: 'MAX' has no argument 'A02'"},
+    {{"K = MAX(1, B2=2)"}, "line 1: 'MAX' has no argument 'B2'"},
+    {{"F(X) = X", "Y = F(X=1.0)"},
+     "line 2: keyword argument 'X' of 'F' is not supported (only those of "
+     "intrinsic procedures)"},
+  });
+}
+
+// Constant expressions with arrays in them (ADR-062), beside
+// test/programs/constant_arrays.f.
+TEST_F(ParserSpecTest, ConstantsOfArrays) {
+  auto value = [&](const std::string& expr) {
+    mTree = parse(source({"INTEGER A(3, 4), B(0:4), V(2)",
+                          "PARAMETER (N = " + expr + ")", "END"}));
+    return symbols(*mTree).find("N")->get().param->int_value;
+  };
+  EXPECT_EQ(value("SUM(SHAPE(A))"), 7);
+  EXPECT_EQ(value("ABS(-SUM(SHAPE(A)))*2 + SIZE(A + 1)"), 26);
+  EXPECT_EQ(value("LBOUND(B(:), 1)"), 1);
+  EXPECT_EQ(value("SIZE(A(:, V(1)))"), 3);
+  EXPECT_EQ(value("SUM(RESHAPE(SHAPE(A), SHAPE(V)*0 + 2))"), 7);
+  auto nested = [](int levels) {
+    std::string bound = "2";
+    for (int i = 0; i < levels; ++i)
+      bound = "SIZE(SPREAD(1,1,\n     1" + bound + "))";
+    return "PARAMETER (N = " + bound + ")";
+  };
+  mTree = parse(source({nested(15), "END"}));
+  EXPECT_EQ(symbols(*mTree).find("N")->get().param->int_value, 2);
+  expect_errors({
+    {{nested(25)},
+     "line 1: too many array functions within each other"},
+  });
+  const std::string arrays = "INTEGER A(3, 4), V(2)";
+  expect_errors({
+    {{arrays, "PARAMETER (N = SUM(A))"},
+     "line 2: PARAMETER 'N': a reference to the intrinsic 'SUM' is not a "
+     "constant"},
+    {{arrays, "PARAMETER (N = SUM(SHAPE(A(1:J, :))))"},
+     "line 2: PARAMETER 'N': a reference to the intrinsic 'SUM' is not a "
+     "constant"},
+    {{arrays, "PARAMETER (N = SIZE(A(V(1):3, 1)))"},
+     "line 2: PARAMETER 'N': a reference to the intrinsic 'SIZE' is not a "
+     "constant"},
+    {{arrays, "INTEGER D(SUM(SHAPE(A) / 0))"},
+     "line 2: integer division by zero"},
+    {{arrays, "PARAMETER (N = SUM(SPREAD(SHAPE(A), 1, 40000)))"},
+     "line 2: an array in a constant expression has more than 65535 "
+     "elements"},
+    {{arrays, "PARAMETER (N = SUM(SHAPE(A), 3))"},
+     "line 2: the array argument of SUM has no dimension 3"},
+  });
+}
+
+// INTEGERs do not wrap around in them: the value is exact or an error.
+// Functions of bits keep theirs. gfortran computes beyond the kind in some of
+// the places.
+TEST_F(ParserSpecTest, ConstantsOfArraysInRange) {
+  const std::string arrays = "INTEGER A(3, 4), V(300)";
+  auto with = [&](const std::string& expr) {
+    return source({arrays, "INTEGER*8 K", "PARAMETER (K =\n     1" + expr +
+                   ")", "END"});
+  };
+  const std::pair<const char*, long long> values[] = {
+    {"SUM(INT(SHAPE(A), 8)*2000000000)", 14000000000},
+    {"SUM(SHAPE(A))*2000000000", 14000000000},
+    {"MAXVAL(SHAPE(A)*500000000)", 2000000000},
+    {"SUM(-SHAPE(A)*306783378)", -2147483646},
+    {"SUM(SHAPE(A)*(-306783378) - 1)", -2147483648},
+    {"SUM(NINT(SHAPE(A)*1E9, 8))", 7000000000},
+    {"PRODUCT((SHAPE(A) - 3)*2000000000)", 0},
+    {"SUM(SHAPE(A)**(-1))", 0},
+    {"SUM(ISHFT(SHAPE(A), 30))", -1073741824},
+    {"SUM(NOT(INT(SHAPE(A), 1)))", -9},
+    {"SUM(IAND(SHAPE(A), Z'FFFFFFFF'))", 7},
+    {"SUM(TRANSFER(-SHAPE(A), SHAPE(A)))", -7},
+    {"KIND(SUM(INT(SHAPE(A), 1)))", 1},
+    {"SUM(SHAPE(V, KIND=2))", 300},
+    // 0 although the difference is not in the range
+    {"SUM(DIM(SHAPE(A) - 1431655766, 1431655766 - SHAPE(A)))", 0},
+    {"MAXVAL(DIM(SHAPE(A)*0 - 2147483647, 5))", 0},
+    // the elements are not computed
+    {"SIZE(SHAPE(A)*2000000000)", 2},
+  };
+  for (const auto& [expr, wanted] : values) {
+    mTree = parse(with(expr));
+    EXPECT_EQ(symbols(*mTree).find("K")->get().param->int_value, wanted)
+        << expr;
+  }
+  const std::pair<const char*, int> errors[] = {
+    {"SUM(SHAPE(A)*2000000000)", 4},
+    {"SUM(SHAPE(A) + 2147483644)", 4},
+    {"SUM(-SHAPE(A) - 2147483645)", 4},
+    {"SUM(SHAPE(A)*0 + (2147483647 + 1))", 4},
+    {"SUM(SHAPE(A)**31)", 4},
+    {"SUM(INT(SHAPE(A), 8)**32)", 8},
+    {"SUM(INT(SHAPE(A), 8) + 9223372036854775804_8)", 8},
+    {"SUM(-(INT(SHAPE(A), 8) - 9223372036854775807_8 - 4))", 8},
+    {"SUM(ABS(SHAPE(A) - 2147483647 - 4))", 4},
+    {"SUM(ABS(INT(SHAPE(A) - 131, 1)))", 1},
+    {"SUM(SIGN(SHAPE(A) - 2147483647 - 4, SHAPE(A)))", 4},
+    {"SUM(DIM(SHAPE(A) + 2147483643, -SHAPE(A)))", 4},
+    {"SUM(INT(SHAPE(V), 1))", 1},
+    {"SUM(INT(SHAPE(V)*300, 2))", 2},
+    {"SUM(INT(SHAPE(A), 2)*9000_2)", 2},
+    {"SUM(INT(SHAPE(A)*1E9))", 4},
+    {"SUM(INT(SHAPE(A)*1D19, 8))", 8},
+    {"SUM(NINT(SHAPE(A)*1E9))", 4},
+    {"SUM(FLOOR(SHAPE(A)*(-1E9)))", 4},
+    {"SUM(CEILING(SHAPE(A)*1E9))", 4},
+    {"PRODUCT(SHAPE(A)*100000)", 4},
+    {"DOT_PRODUCT(SHAPE(A)*10000, SHAPE(A)*10000)", 4},
+    {"SUM(MATMUL(SPREAD(SHAPE(A)*10000, 1, 2), SHAPE(A)*10000))", 4},
+    {"SUM(SUM(SPREAD(SHAPE(A)*400000000, 2, 2), DIM=1))", 4},
+    {"SUM(SHAPE(PACK(SPREAD(SHAPE(A), 1, 300), .TRUE.), KIND=1))", 1},
+    {"SUM(MAXLOC(SPREAD(SHAPE(A), 2, 300), KIND=1, BACK=.TRUE.))", 1},
+    {"SUM(COUNT(SPREAD(SHAPE(A), 1, 300) .GT. 0, 1, KIND=1))", 1},
+  };
+  auto error = [](const std::string& text) { return "line 3: " + text; };
+  for (const auto& [expr, size] : errors)
+    EXPECT_EQ(error_of(with(expr)),
+              error("constant expression exceeds the range of INTEGER*" +
+                    std::to_string(size))) << expr;
+  // sums of 2**126 that pass 2**127 and that are 2**128
+  for (const char* extents : {"2, 2", "2, 2, 2, 2"})
+    for (const char* expr : {"DOT_PRODUCT(#, #)",
+                             "SUM(MATMUL(SPREAD(#, 1, 2), #))"}) {
+      std::string text = expr;
+      for (std::size_t at; (at = text.find('#')) != std::string::npos;)
+        text.replace(at, 1, "SHAPE(A, 8)*L");
+      expect_errors({{{"INTEGER A(" + std::string(extents) + ")",
+                       "INTEGER*8 K, L",
+                       "PARAMETER (L = -4611686018427387904_8)",
+                       "PARAMETER (K =\n     1" + text + ")"},
+                      "line 4: constant expression exceeds the range of "
+                      "INTEGER*8"}});
+    }
+  EXPECT_EQ(error_of(with("SUM(SHAPE(V, KIND=1))")),
+            error("the value of SHAPE exceeds the range of INTEGER*1"));
+  EXPECT_EQ(error_of(with("SUM(ICHAR(CHAR(SHAPE(V))))")),
+            error("there is no character 300"));
+  const std::pair<const char*, const char*> bits[] = {
+    {"SUM(IBSET(SHAPE(A), SHAPE(A)*8))", "IBSET"},
+    {"SUM(ISHFT(SHAPE(A), SHAPE(A)*9))", "ISHFT"},
+    {"SUM(SHIFTL(SHAPE(A), SHAPE(A) - 4))", "SHIFTL"},
+    {"SUM(IBITS(SHAPE(A), SHAPE(A), 29))", "IBITS"},
+    {"SUM(ISHFTC(SHAPE(A), SHAPE(A), 3))", "ISHFTC"},
+    {"SUM(MASKR(SHAPE(A)*9))", "MASKR"},
+    {"SUM(DSHIFTL(SHAPE(A), SHAPE(A), SHAPE(A)*9))", "DSHIFTL"},
+  };
+  for (const auto& [expr, name] : bits)
+    EXPECT_EQ(error_of(with(expr)),
+              error("bit position or count of " + std::string(name) +
+                    " is out of range")) << expr;
+  // a bound: in INTEGER*4 this is 2
+  expect_errors({
+    {{"INTEGER A(3)", "DIMENSION B(SUM(SHAPE(A)*1431655766))"},
+     "line 2: constant expression exceeds the range of INTEGER*4"},
+  });
+}
+
+// The value of such a bound is found once. Each names the array before or
+// after it twice: evaluated for each reference the time would double with
+// every array, also when a chain is longer than MAX_BOUND_CHAIN or has no
+// value.
+TEST_F(ParserSpecTest, ChainsOfConstantsOfArrays) {
+  auto dims = [](int from, int to, int by, const std::string& bound) {
+    std::string text;
+    for (int i = from; i != to; i += by) {
+      std::string line = bound;
+      for (std::size_t at; (at = line.find('#')) != std::string::npos;)
+        line.replace(at, 1, "A" + std::to_string(i - 1));
+      text += "      DIMENSION A" + std::to_string(i) + "(" + line + ")\n";
+    }
+    return text;
+  };
+  const std::string size = "SUM(SHAPE(#))+SUM(SHAPE(#))-3";
+  expect_linear_parse([&](int n) {
+    return "      DIMENSION A0(3)\n" + dims(1, n, 1, size) + "      END\n";
+  }, 200);
+  expect_linear_parse([&](int n) {
+    return "      SUBROUTINE S(N)\n" + dims(n, 0, -1, size) +
+           "      DIMENSION A0(3)\n      END\n";
+  }, 100);
+  expect_linear_parse([&](int n) {
+    return "      SUBROUTINE S(N)\n" + dims(n, 0, -1, size) +
+           "      DIMENSION A0(N)\n      END\n";
+  }, 100);
+  expect_linear_parse([](int n) {
+    std::string text = "      INTEGER A(3, 4)\n      PARAMETER (N0 = 1)\n";
+    for (int i = 1; i < n; ++i)
+      text += "      PARAMETER (N" + std::to_string(i) +
+              " = MAXVAL(SHAPE(A)*0 + N" + std::to_string(i - 1) + "))\n";
+    return text + "      END\n";
+  }, 200);
 }
 
 // gfortran -std=legacy argument counts: "Too many arguments in call to

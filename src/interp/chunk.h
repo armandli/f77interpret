@@ -27,7 +27,9 @@ using Slot = s::uint64_t;
 // pushed); VARIES where an operand gives the number. Type suffixes: I an
 // INTEGER of any kind, I4 one of 4 bytes, R4 R8 C8 C16 as in F77's *n, L
 // LOGICAL, S CHARACTER. Storage operands are byte offsets, jump targets
-// indexes into Chunk::code, refs indexes into Chunk::refs.
+// indexes into Chunk::code, refs indexes into Chunk::refs. An opcode whose
+// INTEGER result can wrap around needs a case in exceeded_size (exact.h), as
+// test/exact_test.cpp checks.
 #define F77I_OPS                                                              \
   /* constants: index into Chunk::constants; offset and length of text */     \
   F77I_OP(CONST_I, 1, 0, 1)                                                   \
@@ -88,6 +90,12 @@ using Slot = s::uint64_t;
   F77I_OP(CONCAT, 1, VARIES, 2)                                               \
   F77I_OP(COMPARE_S, 0, 4, 1)                                                 \
   F77I_OP(STORE_S, 0, 4, 0)                                                   \
+  /* before each statement of a program that has procedures as handlers of    \
+     signals: runs those of the signals that have come; the operand is a      \
+     HALT, to which they return. HANDLER pops the Ref of a procedure and      \
+     pushes its number for SIGNAL and ALARM */                                \
+  F77I_OP(POLL, 1, 0, 0)                                                      \
+  F77I_OP(HANDLER, 0, 2, 1)                                                   \
   F77I_OP(FREE_TEMPS, 0, 0, 0)                                                \
   /* a copy of the text with the length on top of the stack */                \
   F77I_OP(FIT_S, 0, 3, 2)                                                     \

@@ -232,18 +232,21 @@ int complete_command(NativeEnv& env, const s::string& command) {
   return status;
 }
 
-using Handler = void (*)(int);
-
-Handler handler_of(
+// Sets the handler of a signal and returns the one before, -1 after an error.
+s::int64_t set_handler(
     NativeEnv& env,
     s::string_view intrinsic,
+    int number,
     s::int64_t handler)
 {
-  if (handler == 0) return SIG_DFL;
-  if (handler == 1) return SIG_IGN;
-  env.native_error("the handler of " + s::string(intrinsic) +
-                   " must be 0, the default action, or 1, to ignore the "
-                   "signal, not " + s::to_string(handler));
+  if (not env.system->signals.accepts(handler))
+    env.native_error("the handler of " + s::string(intrinsic) +
+                     " must be a procedure, 0, the default action, 1, to "
+                     "ignore the signal, or what SIGNAL has returned, not " +
+                     s::to_string(handler));
+  s::optional<s::int64_t> before = env.system->signals.set(number, handler);
+  if (not before) env.system->note_error(errno);
+  return before.value_or(-1);
 }
 
 // ------------------------------------------------------------------
@@ -442,24 +445,18 @@ s::int32_t send_signal(NativeEnv& env, s::int64_t pid, s::int64_t number) {
 }
 
 s::int64_t set_signal(NativeEnv& env, s::int64_t number, s::int64_t handler) {
-  auto before = ::signal(int_of(number), handler_of(env, "SIGNAL", handler));
-  if (before == SIG_ERR) env.system->note_error(errno);
-  return static_cast<s::int64_t>(reinterpret_cast<s::intptr_t>(before));
+  return set_handler(env, "SIGNAL", int_of(number), handler);
 }
 
 s::int32_t set_alarm(NativeEnv& env, s::int64_t seconds, s::int64_t handler) {
-  Handler action = handler_of(env, "ALARM", handler);
   if (seconds < 0) return -1;
-  if (::signal(SIGALRM, action) == SIG_ERR) {
-    env.system->note_error(errno);
-    return -1;
-  }
+  if (set_handler(env, "ALARM", SIGALRM, handler) == -1) return -1;
   return static_cast<s::int32_t>(
       ::alarm(static_cast<unsigned>(int_of(seconds))));
 }
 
 void wait_seconds(s::int64_t seconds) {
-  if (seconds > 0) ::sleep(static_cast<unsigned>(int_of(seconds)));
+  if (seconds > 0) await_seconds(static_cast<unsigned>(int_of(seconds)));
 }
 
 s::int32_t host_name(NativeEnv& env, Target name) {

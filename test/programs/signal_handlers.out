@@ -1,0 +1,13 @@
+           0           0
+ ONE           1
+ BEFORE T
+ TWO          11
+ IGNORED          11           1
+ DUMMY          12
+ FUNCTION          12           3
+   3.00000000              13
+ LOOP          16
+ LEFT T T
+ NEGATIVE          -1
+ INVALID          -1
+IN THE HANDLER
