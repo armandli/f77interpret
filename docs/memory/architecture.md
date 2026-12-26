@@ -779,6 +779,7 @@ classDiagram
             +storage_alignment(type FunType) size_t
             +find_intrinsic(name string_view) optional~reference_wrapper~const IntrinsicInfo~~
             +find_gnu_intrinsic(name string_view) optional~reference_wrapper~const IntrinsicInfo~~
+            +reduction_dummies(name string_view) span~const DummyInfo~
             +find_intrinsic_subroutine(name string_view) optional~reference_wrapper~const SubroutineInfo~~
             +is_gnu_intrinsic_subroutine(name string_view) bool
             +dummy_text(dummy DummyInfo) string
@@ -1161,6 +1162,7 @@ classDiagram
             #make_substring(open Token, target Expr, first Expr, last Expr, unchecked bool) Expr
             #check_substring(sub Substring, whole FunType, at Token, equivalence bool) SubstringBounds
             #parse_arg_list(name Token, alt_returns bool, boz size_t, kind size_t, bare BareArg, dummies span~const DummyInfo~) vector~Expr~
+            #place_mask(args vector~Expr~, positional size_t, dummies span~const DummyInfo~) void
             #begin_keyword_arg(name Token, args vector~Expr~, dummies span~const DummyInfo~) size_t
             #begin_kind_arg(name Token, args vector~Expr~, kind size_t, seen bool) void
             #parse_alternate_return(allowed bool) Expr
@@ -1262,6 +1264,7 @@ classDiagram
         +op_info(op Op)$ const OpInfo&
     }
     class ArrayDim {
+        +declared() uint64_t
         +int64_t lower
         +int64_t upper
         +uint64_t extent
@@ -1328,6 +1331,12 @@ classDiagram
         +bool automatic
         +bool assumed
         +bool open
+        +bool temporary
+    }
+    class ElementCells {
+        +uint32_t STEP$
+        +uint32_t CURSOR$
+        +cursor(cells uint32_t, i size_t) uint32_t$
     }
     class Variable {
         +string name
@@ -1542,6 +1551,7 @@ classDiagram
         #output_item(item ASTNode*) void
         -vector~ExprTask~ mTasks
         -vector~Operand~ mOperands
+        -vector~Elements~ mElements
         -vector~StmtTask~ mWork
         -vector~Loop~ mLoops
         #compile_unit(index size_t) void
@@ -1569,6 +1579,22 @@ classDiagram
         #add_values(variable uint32_t, offset uint64_t, count uint64_t) void
         #store_area(area Area) void
         #place_inquired(name string) void
+        #is_elemental(node Call) bool
+        #parts(node ASTNode*) vector~Part~
+        #first_array(node ASTNode*) uint32_t
+        #conform(loop Elements, index uint32_t) void
+        #add_operands(loop Elements, node ASTNode*, shared vector~const ASTNode*~) bool
+        #open_elements(loop Elements) void
+        #finish_when() void
+        #begin_loop() void
+        #end_loop() void
+        #visit_element(node ASTNode*) bool
+        #make_array(task ExprTask) void
+        #push_array(node ASTNode*, type FunType) uint32_t
+        #add_temporary(type FunType, rank size_t) uint32_t
+        #assign_array(variable Var, value ASTNode*) void
+        #no_array(node Call, i size_t) void
+        #visit_reduction(f IF, node Call, result FunType) void
         #intrinsic(name string) optional~reference_wrapper~const IntrinsicInfo~~
         #type_of(node ASTNode*) FunType
         #declared_type(node ASTNode*) FunType
@@ -1611,6 +1637,27 @@ classDiagram
         -unique_ptr~Session~ mSession
         -uint64_t mStorageLimit
     }
+    class Elements {
+        +const ASTNode* values
+        +const ASTNode* wanted
+        +const ASTNode* mask
+        +FunType type
+        +uint32_t target
+        +uint32_t flags
+        +bool packed
+        +bool active
+        +vector~uint32_t~ arrays
+        +vector~uint32_t~ shape
+        +umap~uint32_t, uint32_t~ cursors
+        +umap~const ASTNode*, Operand~ shared
+        +uint32_t cells
+        +uint32_t start
+    }
+    class Part {
+        +const ASTNode* node
+        +uint32_t parent
+        +bool array
+    }
     class Session {
         +UnitState main
         +Undo undo
@@ -1650,6 +1697,8 @@ classDiagram
         +vector~uint32_t~ starts
         +uset~uint32_t~ given
         +vector~string~ unplaced
+        +uint32_t element_cells
+        +uint32_t cursors
         +uint32_t return_cell
         +bool laying_out
         +bool laid_out
@@ -2185,6 +2234,12 @@ classDiagram
         #statement_unit(control IoControl, input bool, status IoStatus) IoUnit*
         #answer(ip uint32_t*, ref Ref, kind AN, size uint32_t) void
         #output_array(ip uint32_t*, index uint32_t) void
+        #fill_array(ip uint32_t*) void
+        #copy_array(ip uint32_t*) void
+        #open_elements(ip uint32_t*) bool
+        #close_elements(ip uint32_t*) void
+        #check_shapes(ip uint32_t*, a uint32_t, b uint32_t) void
+        #make_temporary(ip uint32_t*, index uint32_t, like uint32_t, size uint64_t) void
         #input_item(ip uint32_t*, ref Ref, type TY, size uint32_t) void
         #input_array(ip uint32_t*, index uint32_t) void
         -const uint32_t* mNativeIp
@@ -2208,6 +2263,7 @@ classDiagram
         -vector~Buffer~ mBuffers
         -Unit* mUnit
         -TempText mTemps
+        -Mark mElementTemps
         -bool mTrace
     }
     class Unit {
@@ -2276,6 +2332,10 @@ classDiagram
     Compiler --> parser_util_h : uses
     Compiler --> SourceMap : names included files
     Compiler --> Loop : open loops
+    Compiler --> Elements : loops over array elements
+    Compiler ..> Part : nodes of an array expression
+    Elements ..> ElementCells : cursors
+    VM ..> ElementCells : steps
     Compiler --> UnitState : the unit being compiled
     UnitState --> EntryStep : steps
     UnitState --> Member : names in COMMON

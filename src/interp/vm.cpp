@@ -1092,6 +1092,38 @@ int VM::execute() {
   F77I_NEXT(); on_ABORT:
     return end("\nProgram aborted.\n", ABORT_STATUS);
 
+  F77I_NEXT(); on_FILL:
+    fill_array(ip);
+    ip += 2;
+
+  F77I_NEXT(); on_COPY:
+    copy_array(ip);
+    ip += 2;
+
+  F77I_NEXT(); on_ELEMENTS:
+    ip = open_elements(ip) ? ip + 1 + ip[0] : code + ip[3];
+
+  F77I_NEXT(); on_NEXT_ELEMENTS: {
+    unsigned char* cursor = storage + ip[1];
+    for (s::uint32_t n = ip[2]; n > 0; --n, cursor += ElementCells::CURSOR)
+      store_as(cursor, load_as<Slot>(cursor) +
+                           load_as<Slot>(cursor + ElementCells::STEP));
+    if (ip[3] != 0) mTemps.release(mElementTemps);
+    auto left = load_as<s::uint64_t>(storage + ip[0]);
+    if (left != 0) store_as(storage + ip[0], left - 1);
+    ip = left != 0 ? code + ip[4] : ip + 5;
+  }
+
+  F77I_NEXT(); on_STEP: {
+    unsigned char* cursor = storage + *ip++;
+    store_as(cursor, load_as<Slot>(cursor) +
+                         load_as<Slot>(cursor + ElementCells::STEP));
+  }
+
+  F77I_NEXT(); on_END_ELEMENTS:
+    close_elements(ip);
+    ip += 2;
+
   F77I_NEXT(); on_FLUSH:
     mFiles.flush(slot_int(*--top));
 

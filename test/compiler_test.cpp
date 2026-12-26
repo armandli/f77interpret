@@ -149,8 +149,8 @@ TEST(Compiler, LineTable) {
 
 TEST(Compiler, UnsupportedFeaturesAreErrorsBeforeAnythingRuns) {
   for (const Unsupported& c : std::initializer_list<Unsupported>{
-           {{"REAL A(2)", "PRINT *, 1", "PRINT *, NORM2(A)", "END"},
-            "line 3: the intrinsic function 'NORM2' is not supported yet"},
+           {{"REAL A(2,2)", "PRINT *, 1", "PRINT *, TRANSPOSE(A)", "END"},
+            "line 3: the intrinsic function 'TRANSPOSE' is not supported yet"},
            {{"REAL*16 X", "X = 1", "END"},
             "line 2: the type REAL*16 is not supported yet"},
            {{"COMPLEX*32 X", "PRINT *, X", "END"},

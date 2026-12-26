@@ -766,6 +766,47 @@ TEST(SessionTest, StateOfIntrinsicsStays) {
   EXPECT_NE(s.err.find("no such file"), std::string::npos) << s.err;
 }
 
+// Array expressions, with COMMON that grows between them, and an error in the
+// middle of an assignment: what it had stored stays, as after an error in a
+// DO loop, and the temporary values are gone.
+TEST(SessionTest, ArrayExpressions) {
+  Session s = run("INTEGER K(3), M(3)\nCOMMON /C/ L(2)\nK = 4\n\n"
+                  "M = K + 1\nL = 7\nPRINT *, M, SUM(M*K), L*2\n\n"
+                  "K(2) = 0\nM = 8/K\n\n"
+                  "PRINT *, M, K + M\n\n"
+                  "M = K + N(1)\n\n"
+                  "K = MATMUL(K, K)\n\n"
+                  "SUBROUTINE S(A, N)\nINTEGER A(N), B(N+1)\n"
+                  "COMMON /C/ I(5)\nDATA B /3*2/\nEND\n\n"
+                  "SUBROUTINE T(A, N)\nINTEGER A(N)\nCOMMON /C/ I(5)\n"
+                  "I = I(1) + 1\nA = A + SUM(I)\nEND\n\n"
+                  "CALL T(M, 3)\nPRINT *, M, L, MAXLOC(M*2, 1)\n\n"
+                  "K = M\nPRINT *, COUNT(K .EQ. M), K - M\n");
+  EXPECT_EQ(s.out, "5 5 5 60 14 14 2 5 5 6 5 9 42 45 45 8 8 2 3 0 0 0");
+  EXPECT_NE(s.err.find("integer division by zero"), std::string::npos)
+      << s.err;
+  EXPECT_NE(s.err.find("'MATMUL' is not supported yet"), std::string::npos)
+      << s.err;
+}
+
+// A block that fails while it is compiled leaves neither an open loop nor the
+// hidden cells of its loops: what the next block declares may be there.
+TEST(SessionTest, ArrayExpressionsAfterErrors) {
+  Session s = run("INTEGER K(3), M(3)\nK = 4\n\n"
+                  "PRINT *, REAL(K, 16) + 1\n\n"
+                  "I = K\n\n"
+                  "M = K + 1\nGOTO 77\n\n"
+                  "I1 = 1\nI2 = 2\nI3 = 3\nI4 = 4\nI5 = 5\nI6 = 6\n"
+                  "I7 = 7\nI8 = 8\nI9 = 9\nM = K + I9\n"
+                  "PRINT *, M, I1, I2, I3, I4, I5, I6, I7, I8, I9\n");
+  EXPECT_EQ(s.out, "13 13 13 1 2 3 4 5 6 7 8 9");
+  EXPECT_NE(s.err.find("the type REAL*16 is not supported yet"),
+            std::string::npos) << s.err;
+  EXPECT_NE(s.err.find("the array 'K' without subscripts where a scalar is "
+                       "needed"), std::string::npos) << s.err;
+  EXPECT_NE(s.err.find("77"), std::string::npos) << s.err;
+}
+
 TEST(SessionTest, ArgumentsAndCommands) {
   EXPECT_EQ(output("CHARACTER*12 C\nCALL GETARG(0, C)\n"
                    "PRINT *, C, IARGC()\n\n"

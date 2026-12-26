@@ -163,6 +163,7 @@ void Compiler::undo_block() {
   mTasks.clear();
   mOperands.clear();
   mDecisions.clear();
+  mElements.clear();
   mWork.clear();
   mLoops.clear();
   mBranches.clear();
@@ -497,6 +498,8 @@ s::uint32_t Compiler::compile_main(const Prog& main) {
   mUnit.label_refs.clear();
   mUnit.assigned_labels.clear();
   mUnit.return_cell = NO_CELLS;
+  mUnit.element_cells = NO_CELLS;
+  mUnit.cursors = 0;
   mOpenBlocks.push_back(session.body);
   mMaxDepth = 0;
   s::uint32_t start = here();

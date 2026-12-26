@@ -54,7 +54,9 @@ TEST_P(Programs, OutputIsGfortrans) {
 INSTANTIATE_TEST_SUITE_P(
     VM,
     Programs,
-    testing::Values("array_arguments", "arrays", "block_data", "branches",
+    testing::Values("array_arguments", "array_assignments",
+                    "array_expressions", "array_reductions", "arrays",
+                    "block_data", "branches",
                     "calls", "character_arguments", "common",
                     "common_blanks", "complex_underflow", "conversions",
                     "data", "dates", "direct_access", "do_loops", "file_units",

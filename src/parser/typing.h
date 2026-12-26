@@ -156,6 +156,9 @@ struct SubroutineInfo {
   DummyInfo dummies[MAX_DUMMIES];
 };
 
+// The dummy arguments of a function that reduces an array to one value
+// (SUM, MAXLOC, DOT_PRODUCT, IS_CONTIGUOUS, ...); empty for others.
+s::span<const DummyInfo> reduction_dummies(s::string_view name);
 // A subroutine gfortran knows that a FORTRAN 77 program can call (EXIT,
 // GETARG, ETIME, RANDOM_SEED, ...).
 s::optional<s::reference_wrapper<const SubroutineInfo>>

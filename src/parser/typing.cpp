@@ -602,6 +602,24 @@ constexpr DummyInfo optional(DummyInfo dummy, s::int8_t missing = 0) {
   return dummy;
 }
 
+// The keywords were probed; IntrinsicInfo has the types.
+constexpr DummyInfo DIM = optional(value("DIM", INT));
+constexpr DummyInfo MASK = optional(value("MASK", LOG));
+constexpr DummyInfo KIND = optional(value("KIND", INT));
+constexpr DummyInfo BACK = optional(value("BACK", LOG));
+constexpr DummyInfo OF_NUMBERS[] = {value("ARRAY", ANY), DIM, MASK};
+constexpr DummyInfo OF_MASK[] = {value("MASK", LOG), DIM, KIND};
+constexpr DummyInfo OF_EXTREME[] = {
+  value("ARRAY", ANY), DIM, MASK, KIND, BACK,
+};
+constexpr DummyInfo OF_VALUE[] = {
+  value("ARRAY", ANY), value("VALUE", ANY), DIM, MASK, KIND, BACK,
+};
+constexpr DummyInfo OF_NORM[] = {value("X", REAL_ONLY), DIM};
+constexpr DummyInfo OF_VECTORS[] = {
+  value("VECTOR_A", ANY), value("VECTOR_B", ANY),
+};
+
 constexpr DummyInfo STATUS = optional(result("STATUS", INT));
 constexpr DummyInfo STATUS4 = optional(result("STATUS", INT, 4));
 constexpr DummyInfo UNIT = value("UNIT", INT);
@@ -830,6 +848,25 @@ bool DummyInfo::accepts(FunType type) const {
           (type.size <= 8 and (kinds & type.size) != 0));
 }
 
+s::span<const DummyInfo> reduction_dummies(s::string_view name) {
+  static constexpr struct {
+    s::string_view name;
+    s::span<const DummyInfo> dummies;
+  } REDUCTIONS[] = {
+    {"ALL", s::span(OF_MASK).first(2)}, {"ANY", s::span(OF_MASK).first(2)},
+    {"COUNT", OF_MASK}, {"DOT_PRODUCT", OF_VECTORS}, {"FINDLOC", OF_VALUE},
+    {"IALL", OF_NUMBERS}, {"IANY", OF_NUMBERS}, {"IPARITY", OF_NUMBERS},
+    {"IS_CONTIGUOUS", s::span(OF_NUMBERS).first(1)}, {"MAXLOC", OF_EXTREME},
+    {"MAXVAL", OF_NUMBERS}, {"MINLOC", OF_EXTREME}, {"MINVAL", OF_NUMBERS},
+    {"NORM2", OF_NORM}, {"PARITY", s::span(OF_MASK).first(2)},
+    {"PRODUCT", OF_NUMBERS}, {"SUM", OF_NUMBERS},
+  };
+  s::string key = SymbolTable::key(name);
+  for (const auto& reduction : REDUCTIONS)
+    if (reduction.name == key) return reduction.dummies;
+  return {};
+}
+
 s::optional<s::reference_wrapper<const SubroutineInfo>>
 find_intrinsic_subroutine(s::string_view name)
 {
@@ -957,6 +994,10 @@ FunType intrinsic_result(
     return FunType(TY::REAL);
   }
   if (info.rule == IR::PROMOTE) {
+    // DOT_PRODUCT of LOGICAL arrays
+    if (args.size() == 2 and args[0].type == TY::LOGICAL and
+        args[1].type == TY::LOGICAL)
+      return logical_type(args[0], args[1]);
     FunType least = info.fixed;
     for (FunType arg : args)
       least = arith_type(least, arg);

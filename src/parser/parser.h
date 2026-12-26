@@ -977,6 +977,10 @@ protected:
       s::size_t kind = 0,
       BareArg bare = BareArg::PROCEDURE,
       s::span<const DummyInfo> dummies = {});
+  void place_mask(
+      s::vector<Expr>& args,
+      s::size_t positional,
+      s::span<const DummyInfo> dummies);
   s::size_t begin_keyword_arg(
       const Token& name,
       s::vector<Expr>& args,

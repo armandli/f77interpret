@@ -293,7 +293,9 @@ void Compiler::output_item(const ASTNode* item) {
     emit(Op::OUT_ARRAY, {cell(var.name, var.rtype).array});
     return;
   }
-  Operand value = compile_expr(item);
+  bool elements = first_array(item) != NO_ARRAY;
+  if (elements) open_elements(Elements{.values = item});
+  Operand value = elements ? finish_operand() : compile_expr(item);
   check_type(value.type);
   auto size = static_cast<s::uint32_t>(value.type.size);
   switch (value.type.type) {
@@ -316,6 +318,7 @@ void Compiler::output_item(const ASTNode* item) {
     if (value.hollerith) pad_hollerith(value);
     emit(Op::OUT_S);
   }
+  if (elements) end_loop();
   free_temps();
 }
 

@@ -317,6 +317,22 @@ protected:
       const s::uint32_t* ip,
       s::uint32_t array) const;
 
+  // array expressions (vm_array.cpp); ip is at the operands of FILL, COPY,
+  // ELEMENTS and END_ELEMENTS
+  void fill_array(const s::uint32_t* ip) const;
+  void copy_array(const s::uint32_t* ip) const;
+  // false if the arrays have no elements
+  bool open_elements(const s::uint32_t* ip);
+  void close_elements(const s::uint32_t* ip);
+  void check_shapes(const s::uint32_t* ip, s::uint32_t a, s::uint32_t b) const;
+  // gives the temporary array its shape, that of like, and memory
+  void make_temporary(
+      const s::uint32_t* ip,
+      s::uint32_t index,
+      s::uint32_t like,
+      s::uint64_t size);
+  char* temp_array(const s::uint32_t* ip, s::uint64_t bytes);
+
   // the code offset of label for the assigned GO TO at ip
   s::uint32_t label_target(const s::uint32_t* ip, s::int64_t label) const;
 
@@ -402,6 +418,7 @@ private:
   Unit* mReturned = nullptr;
   const s::uint32_t* mNativeIp = nullptr;  // past the NATIVE that runs
   TempText mTemps;
+  TempText::Mark mElementTemps;    // where those of an element begin
   Loaded mLoaded;
   s::fexcept_t mExceptions{};      // of the blocks of a session so far
   IoError mLastError = IoError::NONE;      // of the last I/O statement

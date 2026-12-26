@@ -13,13 +13,17 @@ call by reference, function results, arrays as arguments, intrinsic function lib
 
 ## interp-gnu-intrinsics
 
-names the parser knows and the compiler reports as not supported yet (ADR-050); a scalar function needs an entry in `IF` and in `NATIVES`, a subroutine one in `SUBROUTINES` (typing.cpp), too. In two slices
+names the parser knows and the compiler reports as not supported yet (ADR-050); a scalar function needs an entry in `IF` and in `NATIVES`, a subroutine one in `SUBROUTINES` (typing.cpp), too. In three slices
 
 Slice A, done (ADR-058): everything scalar and of the system. Files and processes: ACCESS CHDIR CHMOD FSTAT GETCWD GETGID GETPID GETUID HOSTNM IERRNO ISATTY KILL LINK LSTAT MALLOC FREE RENAME STAT SYMLNK SYSTEM EXECUTE_COMMAND_LINE TTYNAM UMASK UNLINK FNUM GERROR PERROR GETLOG BACKTRACE ALARM SLEEP SIGNAL, as functions and subroutines where gfortran has both; FGET FGETC FPUT FPUTC FSEEK FTELL and FLUSH of every kind of unit; CTIME FDATE DATE_AND_TIME GMTIME LTIME IDATE ITIME SECNDS; GETARG GET_COMMAND GET_COMMAND_ARGUMENT GETENV GET_ENVIRONMENT_VARIABLE, IARGC and COMMAND_ARGUMENT_COUNT, the arguments after `--` on the command line; RANDOM_NUMBER RANDOM_SEED RANDOM_INIT with libgfortran's values; the ...PI functions, ERFC_SCALED, OUT_OF_RANGE, SELECTED_CHAR_KIND, SELECTED_LOGICAL_KIND, SPLIT; keywords for the arguments of all intrinsic subroutines; SIZEOF of a CHARACTER variable with a length from the call, MAX and MIN of CHARACTER values, TRANSFER of CHARACTER scalars and to longer types, DATA subscripts such as IV(MAX(J, 4)). MOVE_ALLOC, CO_..., ATOMIC_... and EVENT_QUERY cannot be called in FORTRAN 77 (gfortran rejects every CALL): a final error
 
-Slice B, open: array results and reductions, which need array expressions: CSHIFT EOSHIFT FINDLOC IALL IANY IPARITY IS_CONTIGUOUS MATMUL MAXLOC MINLOC NORM2 PACK PARITY RESHAPE SHAPE SPREAD TRANSPOSE UNPACK; DIM and MASK of the reductions, LBOUND and UBOUND without a dimension, reductions of array expressions and sections, TRANSFER of and to arrays
+Slice B, done (ADR-059): expressions of whole arrays with all operators and elemental functions, of all types and ranks, adjustable and dummy arrays included, and what gives a scalar or stores them. Assignments to whole arrays (`IA=IB`, `A=A/A(1)`, `C='x'`), items of output lists, actual arguments (`CALL S(IA+IB)`: a temporary array); SUM PRODUCT MAXVAL MINVAL (CHARACTER too) ALL ANY COUNT DOT_PRODUCT (LOGICAL too) IALL IANY IPARITY PARITY NORM2 of array expressions with DIM= of rank 1 and MASK=; MAXLOC MINLOC FINDLOC with DIM= of rank 1, MASK=, KIND=, BACK=; IS_CONTIGUOUS; SIZE, SIZEOF, LBOUND and UBOUND (with a dimension) of array expressions; keywords for the arguments of these functions
 
-Also open, from slice A: a procedure as the handler of SIGNAL and ALARM (the VM has no point between statements at which one could run without a cost for every program; the error says so); keywords for the arguments of intrinsic functions other than KIND=
+Slice C, open: functions with an array result (MATMUL, RESHAPE, TRANSPOSE, SPREAD, PACK, UNPACK, CSHIFT, EOSHIFT, SHAPE, LBOUND and UBOUND without a dimension, MAXLOC and the like without DIM, reductions with DIM of rank 2 and more, TRANSFER of and to arrays) and array sections `A(1:3)`. ADR-059 says how they join the expressions. Until then each is an error with its line
+
+Not planned in this item: WHERE, array constructors, vector subscripts, ALLOCATABLE, arrays as arguments of statement functions
+
+Also open, from slice A: a procedure as the handler of SIGNAL and ALARM (the VM has no point between statements at which one could run without a cost for every program; the error says so); keywords for the arguments of intrinsic functions other than KIND= and those of the reductions
 
 ## interp-const-followups
 

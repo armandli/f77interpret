@@ -54,18 +54,20 @@ What follows `--` belongs to the program, which gets it with `GETARG` or
 Programs run with all F77 types, arrays, control flow, `STOP`, `PAUSE`,
 subroutines, functions and statement functions of the same file (arguments by
 reference, adjustable and assumed-size arrays, procedures as arguments), the
-intrinsic functions of F77 and GNU Fortran's for scalars, its subroutines
-(files, processes, time, environment, random numbers, `FSEEK`), `COMMON`,
-`EQUIVALENCE` (with the storage layout of gfortran), `SAVE`, `DATA`,
-`BLOCK DATA`, `ENTRY`, alternate returns, formatted `READ`, `WRITE` and
-`PRINT` (`FORMAT` labels, constant and run-time formats, or list-directed), on
-standard input and output, internal files, and sequential and direct access
-files, formatted and unformatted (`OPEN`, `CLOSE`, `INQUIRE`, `REWIND`,
-`BACKSPACE`, `ENDFILE`, `REC=`, `RECL=`, `IOSTAT=`, `ERR=`, `END=`), with the
-values and bytes of gfortran; unformatted files can be exchanged with its
-programs.
+intrinsic functions of F77 and GNU Fortran's for scalars, expressions and
+assignments of whole arrays (`A = B*2 + SQRT(C)`, `SUM(A, MASK=A .GT. 0)`),
+GNU Fortran's intrinsic subroutines (files, processes, time, environment,
+random numbers, `FSEEK`), `COMMON`, `EQUIVALENCE` (with the storage layout of
+gfortran), `SAVE`, `DATA`, `BLOCK DATA`, `ENTRY`, alternate returns, formatted
+`READ`, `WRITE` and `PRINT` (`FORMAT` labels, constant and run-time formats,
+or list-directed), on standard input and output, internal files, and
+sequential and direct access files, formatted and unformatted (`OPEN`,
+`CLOSE`, `INQUIRE`, `REWIND`, `BACKSPACE`, `ENDFILE`, `REC=`, `RECL=`,
+`IOSTAT=`, `ERR=`, `END=`), with the values and bytes of gfortran; unformatted
+files can be exchanged with its programs.
 Not implemented yet, and reported with their line before anything runs:
-GNU intrinsics with array results, and procedures as signal handlers.
+GNU intrinsics with array results, array sections (`A(1:3)`), and procedures
+as signal handlers.
 
 The exit status is the `STOP` code (0 without one), 1 for syntax errors and
 unsupported features, and 70 for run-time errors, which name the line and,

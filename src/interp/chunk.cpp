@@ -27,11 +27,27 @@ bool names_storage(Op op) {
   case Op::STORE_4: case Op::STORE_8: case Op::STORE_16: case Op::REF_S:
   case Op::ARG_CELL: case Op::DO_I: case Op::DO_R4: case Op::DO_R8:
   case Op::NEXT_I: case Op::NEXT_I4: case Op::NEXT_R4: case Op::NEXT_R8:
+  case Op::NEXT_ELEMENTS: case Op::STEP:
     return true;
 
   default:
     return false;
   }
+}
+
+s::string different_shapes(
+    const ArrayDesc& a,
+    const ArrayDesc& b,
+    s::size_t dim,
+    s::uint64_t m,
+    s::uint64_t n)
+{
+  auto name = [](const ArrayDesc& array) {
+    return array.temporary ? array.name : "'" + array.name + "'";
+  };
+  return "the shapes of " + name(a) + " and " + name(b) + " differ: " +
+         s::to_string(m) + " and " + s::to_string(n) +
+         " elements in dimension " + s::to_string(dim + 1);
 }
 
 Chunk::Extent Chunk::extent() const {
