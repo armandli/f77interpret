@@ -418,6 +418,7 @@ s::int64_t VM::array_bound(
   if (dim < 1 or dim > array.rank)
     fail(ip, "the array " + quoted(desc.name) + " has no dimension " +
          s::to_string(dim));
+  if (*ip == BOUND_ONE) return 1;
   const ArrayDim& d = array.dims[dim - 1];
   if (desc.open and dim == array.rank and *ip != BOUND_LOWER)
     fail(ip, "the last dimension of the assumed-size array " +

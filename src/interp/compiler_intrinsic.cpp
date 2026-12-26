@@ -192,7 +192,9 @@ FunType Compiler::own_type(const ASTNode* node) {
     types.push_back(type_of(args[i]));
   if (types.size() > 1 and is_boz(args[0])) types[0] = types[1];
   FunType result = intrinsic_result(*info, types);
-  if (kind == 0 or kind >= args.size()) return result;
+  if (info->get().rule == IR::OTHER)
+    unsupported("the intrinsic function " + quoted(call_name));
+  if (kind == 0 or kind >= args.size() or args[kind] == nullptr) return result;
   require(args[kind], {TY::INTEGER}, "KIND argument of " + call_name);
   Operand value = compile_expr(args[kind]);
   drop(value);
@@ -237,6 +239,7 @@ void Compiler::visit_intrinsic(const Call& node, const IntrinsicInfo& info) {
   // what the parser did not check: the value for a KIND it did not fold
   // (ICHAR(CHAR(200), 1) is -56) and the conversion of one it did not fold
   bool late_kind = info.kind_index != 0 and info.kind_index < args.size() and
+                   args[info.kind_index] != nullptr and
                    node_type(&node).type == TY::UNKNOWN and f != IF::ICHAR;
   if (late_kind or (result.type == TY::INTEGER and
                     (f == IF::CONVERT or f == IF::NINT or f == IF::FLOOR or
@@ -257,7 +260,13 @@ void Compiler::visit_intrinsic(const Call& node, const IntrinsicInfo& info) {
 
   case IF::SUM: case IF::PRODUCT: case IF::MAXVAL: case IF::MINVAL:
   case IF::ALL: case IF::ANY: case IF::COUNT: case IF::DOT_PRODUCT:
-    return visit_reduction(f, node, count, result);
+  case IF::PARITY: case IF::IALL: case IF::IANY: case IF::IPARITY:
+  case IF::NORM2: case IF::MAXLOC: case IF::MINLOC: case IF::FINDLOC:
+    return visit_reduction(f, node, result);
+
+  case IF::IS_CONTIGUOUS:
+    if (rank_of(args[0]) == 0) no_array(node, 0);
+    return push_constant(Constant{.integer = 1}, result);
 
   case IF::CONVERT:
     return push_argument(args[0], result);
@@ -629,6 +638,8 @@ void Compiler::visit_inquiry(
     value = type.type == TY::CHARACTER ? 1
           : type.type == TY::COMPLEX ? type.size / 2 : type.size;
   } else if (name == "RANK") {
+    if (var == nullptr and first_array(node) != NO_ARRAY)
+      error("the argument of RANK must be a variable");
     value = is_array(node)
         ? mUnit.symbols->find(var->name)->get().dims->size() : 0;
   } else if (name == "STORAGE_SIZE" and not type.varlen) {
@@ -668,7 +679,7 @@ void Compiler::visit_sizeof(const Call& node, FunType result) {
     unsupported("this argument of the intrinsic function 'SIZEOF'");
   Constant size;
   size.integer = type.size;
-  if (not is_array(node.arguments[0]))
+  if (first_array(node.arguments[0]) == NO_ARRAY)
     return type.varlen ? visit_len(node.arguments[0], result)
                        : push_constant(size, result);
   const ArrayDesc& array = mChunk.arrays[whole_array(node, 0)];
@@ -705,19 +716,26 @@ void Compiler::visit_bound(
       error("SIZE of the assumed-size array " + quoted(array.name) +
             " needs a dimension");
   }
+  // the values of an expression have subscripts from 1 on
+  if (not is_array(node.arguments[0]))
+    what = f == IF::LBOUND ? BOUND_ONE : BOUND_SIZE;
   push_task(EK::CONVERT, nullptr, result);
   push_task(EK::BOUND, &node, WIDE, what);
   push_argument(count < 2 ? nullptr : node.arguments[1], WIDE);
 }
 
-// The index of the array argument i of node names.
+// The index of the array argument i of node names, or of one that has the
+// shape of the expression it is.
 s::uint32_t Compiler::whole_array(const Call& node, s::size_t i) {
   const ASTNode* argument = node.arguments[i];
-  if (not is_array(argument))
-    unsupported("an array expression as an argument of " +
-                quoted(node.name));
-  auto& var = static_cast<const Var&>(*argument);
-  return cell(var.name, var.rtype).array;
+  s::uint32_t array = first_array(argument);
+  if (array == NO_ARRAY) no_array(node, i);
+  if (not is_array(argument)) {
+    Elements shapes{.values = argument};
+    s::vector<const ASTNode*> shared;
+    add_operands(shapes, argument, shared);
+  }
+  return array;
 }
 
 void Compiler::finish_bound(const Call& node, s::uint32_t what) {
@@ -730,7 +748,7 @@ void Compiler::finish_bound(const Call& node, s::uint32_t what) {
     error("the array " + quoted(array.name) + " has no dimension " +
           s::to_string(static_cast<long long>(k)));
   if (dim.kind == OK::CONSTANT and k == rank and array.open and
-      what != BOUND_LOWER)
+      what != BOUND_LOWER and what != BOUND_ONE)
     error("the last dimension of the assumed-size array " +
           quoted(array.name) + " has no upper bound");
   if (dim.kind == OK::CONSTANT and array.adjustable == 0) {
@@ -746,7 +764,8 @@ void Compiler::finish_bound(const Call& node, s::uint32_t what) {
     } else {
       const ArrayDim& d = array.dims[static_cast<s::size_t>(k - 1)];
       bool empty = d.upper < d.lower;
-      value.integer = what == BOUND_LOWER ? (empty ? 1 : d.lower)
+      value.integer = what == BOUND_ONE ? 1
+                    : what == BOUND_LOWER ? (empty ? 1 : d.lower)
                     : what == BOUND_UPPER ? (empty ? 0 : d.upper) : extent(d);
     }
     return replace_constant(dim, value, WIDE);
@@ -756,43 +775,8 @@ void Compiler::finish_bound(const Call& node, s::uint32_t what) {
 }
 
 // ------------------------------------------------------------------
-// whole arrays, TRANSFER
+// TRANSFER
 // ------------------------------------------------------------------
-
-// SUM, DOT_PRODUCT, ...: the natives take addresses and counts.
-void Compiler::visit_reduction(
-    IF f,
-    const Call& node,
-    s::size_t count,
-    FunType result)
-{
-  s::size_t arrays = f == IF::DOT_PRODUCT ? 2 : 1;
-  if (count > arrays)
-    unsupported("a dimension or mask in " + quoted(node.name));
-  FunType type = type_of(node.arguments[0]);
-  s::optional<s::uint32_t> native = find_native(f, type, result);
-  s::size_t code = mChunk.code.size();
-  s::size_t depth = mDepth;
-  for (s::size_t i = 0; i < arrays; ++i) {
-    s::uint32_t index = whole_array(node, i);
-    const ArrayDesc& array = mChunk.arrays[index];
-    if (array.open)
-      error("the assumed-size array " + quoted(array.name) +
-            " as an argument of " + quoted(node.name));
-    if (not native or not same_type(array.type, type) or
-        (type.type == TY::LOGICAL) != (natives()[*native].type.type ==
-                                       TY::LOGICAL))
-      unsupported(quoted(node.name) + " of arrays of these types");
-    emit(Op::ARRAY_DATA, {index});
-  }
-  const Native& reduction = natives()[*native];
-  emit(Op::NATIVE, {*native}, reduction.pops);
-  push_slots(reduction.pushes);
-  FunType given = reduction.result.type == TY::UNKNOWN ? type
-                                                       : reduction.result;
-  push_operand(given, code, depth);
-  convert_top(result);
-}
 
 // MOLD is not evaluated: the native takes the size of its type, negative for
 // a REAL one.

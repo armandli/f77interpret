@@ -676,6 +676,36 @@ void Compiler::run_tasks(s::size_t base) {
     break; case EK::RANGE:
       check_range(task.type);
 
+    break; case EK::MAKE_ARRAY:
+      make_array(task);
+
+    break; case EK::SHARED:
+      share_operand(task.node);
+
+    break; case EK::WHEN:
+      finish_when();
+
+    break; case EK::LOOP:
+      begin_loop();
+
+    break; case EK::SELECT:
+      finish_select();
+
+    break; case EK::EQUAL:
+      finish_equal();
+
+    break; case EK::STORE:
+      store_element();
+
+    break; case EK::ARRAY_DATA:
+      array_data(static_cast<s::uint32_t>(task.count));
+
+    break; case EK::ARRAY_REF:
+      emit(Op::ARG_REF, {mChunk.arrays[task.count].ref});
+
+    break; case EK::REDUCE:
+      finish_reduction(task);
+
     break; default:
       assert(false); // should never get here
     }
@@ -700,6 +730,7 @@ void Compiler::push_loaded(
 }
 
 void Compiler::visit(const ASTNode* node) {
+  if (not mElements.empty() and visit_element(node)) return;
   if (auto* n = dynamic_cast<const BinaryOp*>(node)) return visit_binary(*n);
   if (auto* n = dynamic_cast<const Var*>(node)) return visit_variable(*n);
   if (auto* n = dynamic_cast<const Lit*>(node)) return visit_literal(*n);
@@ -757,7 +788,7 @@ void Compiler::visit_concat(const BinaryOp& node) {
   push_task(EK::CONCAT, &node);
   const ASTNode* left = &node;
   while (auto* cat = dynamic_cast<const BinaryOp*>(left)) {
-    if (cat->op != BOP::CAT) break;
+    if (cat->op != BOP::CAT or is_shared(cat)) break;
     check_operands(BOP::CAT, type_of(cat->left), type_of(cat->right));
     push_task(EK::VISIT, cat->right);
     left = cat->left;
@@ -848,8 +879,8 @@ void Compiler::visit_variable(const Var& node) {
     return push_constant(param.value, param.type);
   }
   if (sym and sym->get().is_array())
-    unsupported("the array " + quoted(node.name) +
-                " without subscripts in an expression");
+    error("the array " + quoted(node.name) +
+          " without subscripts where a scalar is needed");
   push_loaded(place(cell(node.name, node.rtype)), mChunk.code.size(), mDepth);
 }
 
@@ -996,7 +1027,7 @@ void Compiler::finish_arithmetic(const BinaryOp& node, bool int_power) {
   push_operand(type, left.code, left.depth);
 }
 
-void Compiler::finish_comparison(const BinaryOp& node) {
+void Compiler::finish_comparison(BOP op, FunType result) {
   Operand right = pop_operand();
   Operand left = pop_operand();
   FunType type = left.type;
@@ -1011,19 +1042,19 @@ void Compiler::finish_comparison(const BinaryOp& node) {
       b.integer = 0;
     }
     if (not is_numeric(type.type)) type = FunType(TY::INTEGER);
-    BOP op = node.op == BOP::EQV ? BOP::EQ
-           : node.op == BOP::NEQV ? BOP::NE : node.op;
+    if (op == BOP::EQV) op = BOP::EQ;
+    if (op == BOP::NEQV) op = BOP::NE;
     Constant value;
     value.integer = fold_comparison(op, type, a, b) ? 1 : 0;
-    replace_constant(left, value, type_of(&node));
+    replace_constant(left, value, result);
     return;
   }
   if (text) {
     emit(Op::COMPARE_S);
     emit_value(0, Op::CONST_I);
   }
-  emit(comparison_op(node.op, type));
-  push_operand(type_of(&node), left.code, left.depth);
+  emit(comparison_op(op, type));
+  push_operand(result, left.code, left.depth);
 }
 
 void Compiler::finish_unary(const UnaryOp& node) {
@@ -1272,6 +1303,7 @@ void Compiler::define_param(const Param& node) {
     mTasks.resize(tasks, ExprTask{nullptr, type, 0, EK::VISIT, IF::CONVERT});
     mOperands.clear();
     mDecisions.clear();
+    mElements.clear();
   }
   truncate(code, 0);
   if (not param and (node.int_value or node.real_value)) {
@@ -1417,8 +1449,7 @@ void Compiler::statement(const ASTNode* node) {
 
 void Compiler::assign(const Assign& node) {
   if (is_array(node.variable))
-    unsupported("an assignment to the whole array " +
-                quoted(static_cast<const Var*>(node.variable)->name));
+    return assign_array(static_cast<const Var&>(*node.variable), node.expr);
   FunType type = node_type(node.variable);
   if (type.type == TY::CHARACTER) {
     compile_as(node.expr, type);

@@ -779,6 +779,11 @@ void Compiler::argument(const ASTNode* node) {
     mTemps = true;
     return emit(Op::ARG_COPY);
   }
+  if (first_array(node) != NO_ARRAY) {
+    s::uint32_t index = add_temporary(type_of(node), rank_of(node));
+    push_task(EK::ARRAY_REF, node, type_of(node), index);
+    return push_task(EK::MAKE_ARRAY, node, type_of(node), index);
+  }
   push_task(EK::ARG_VALUE, node);
   push_task(EK::VISIT, node);
 }
@@ -856,10 +861,7 @@ void Compiler::value_argument() {
     mTemps = true;
     return emit(Op::ARG_TEXT);
   }
-  if (mUnit.args == mUnit.arg_cells.size())
-    mUnit.arg_cells.push_back(
-        allocate("argument", FunType(TY::COMPLEX, 16), 16));
-  s::uint32_t offset = mUnit.arg_cells[mUnit.args++];
+  s::uint32_t offset = shared_cell();
   auto size = static_cast<s::uint32_t>(value.type.size);
   emit_store(Place{value.type, PK::FIXED, offset, NO_REF});
   emit(Op::ARG_CELL, {offset, size, size});

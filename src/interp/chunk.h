@@ -330,6 +330,22 @@ using Slot = s::uint64_t;
   F77I_OP(CLEAR, 1, 0, 0)                                                     \
   F77I_OP(COPY_REF, 3, 0, 0)                                                  \
   F77I_OP(LOSE_REF, 1, 0, 0)                                                  \
+  /* Array expressions, evaluated an element at a time (ADR-059). FILL stores \
+     the value in a hidden cell, or the text it refers to, in all elements of \
+     an array; COPY one array in another. ELEMENTS begins a loop: the number  \
+     of its other operands; the hidden cells (ElementCells); the array that   \
+     gets the values, or NO_ARRAY; the target past the loop; the arrays the   \
+     elements are of, which must have one shape. The length of a temporary    \
+     array of texts has been set. NEXT_ELEMENTS: the cell of the count, the   \
+     first cursor to step, the number of those, whether the element made      \
+     temporary texts, the start of the body. STEP a cursor. END_ELEMENTS: the \
+     array that got the values, its cursor. */                                \
+  F77I_OP(FILL, 2, 0, 0)                                                      \
+  F77I_OP(COPY, 2, 0, 0)                                                      \
+  F77I_OP(ELEMENTS, VARIES, 0, 0)                                             \
+  F77I_OP(NEXT_ELEMENTS, 5, 0, 0)                                             \
+  F77I_OP(STEP, 1, 0, 0)                                                      \
+  F77I_OP(END_ELEMENTS, 2, 0, 0)                                              \
   /* CALL FLUSH (pops the unit, negative: all), EXIT (the status), ABORT;     \
      END and STOP; SUSPEND ends an input block of a session */                \
   F77I_OP(FLUSH, 0, 1, 0)                                                     \
@@ -366,10 +382,12 @@ bool names_storage(Op op);
 constexpr s::uint32_t SUBSTR_FIRST = 1;
 constexpr s::uint32_t SUBSTR_LAST = 2;
 
-// BOUND's second operand: SIZE, LBOUND or UBOUND
+// BOUND's second operand: SIZE, LBOUND or UBOUND, or LBOUND of an expression
+// with the shape of the array
 constexpr s::uint32_t BOUND_SIZE = 0;
 constexpr s::uint32_t BOUND_LOWER = 1;
 constexpr s::uint32_t BOUND_UPPER = 2;
+constexpr s::uint32_t BOUND_ONE = 3;
 
 // The errors an I/O statement handles: IOSTAT= takes every one, ERR= not the
 // end of a file or record, END= only that of a file.
@@ -394,6 +412,12 @@ constexpr s::uint32_t NO_REF = UINT32_MAX;
 constexpr s::uint32_t NO_LENGTH = UINT32_MAX;
 
 struct ArrayDim {
+  // the number of subscripts that the bounds declare
+  s::uint64_t declared() const {
+    return upper < lower ? 0
+        : static_cast<s::uint64_t>(upper) - static_cast<s::uint64_t>(lower) + 1;
+  }
+
   s::int64_t lower;
   s::int64_t upper;
   s::uint64_t extent;   // subscripts from lower on that are valid
@@ -417,6 +441,33 @@ struct ArrayDesc {
   bool assumed;         // A(*), or the A(1) of a dummy: as large as the
                         // actual argument (ADR-048)
   bool open;            // A(*) only: it has no last upper bound
+  // the values of an array expression: ELEMENTS gives it the shape of its
+  // operands and memory until the statement ends
+  bool temporary = false;
+};
+
+constexpr s::uint32_t NO_ARRAY = UINT32_MAX;
+
+// The message for two arrays in one expression with m and n elements in
+// dimension dim, from 0.
+s::string different_shapes(
+    const ArrayDesc& a,
+    const ArrayDesc& b,
+    s::size_t dim,
+    s::uint64_t m,
+    s::uint64_t n);
+
+// The hidden cells of a loop over the elements of arrays: how many are left
+// after this one, then for each array a cursor, its element's address and
+// the bytes to the next one. The first cursor is of the array that gets the
+// values, if there is one.
+struct ElementCells {
+  static constexpr s::uint32_t STEP = 8;
+  static constexpr s::uint32_t CURSOR = 16;
+
+  static s::uint32_t cursor(s::uint32_t cells, s::size_t i) {
+    return cells + 8 + CURSOR * static_cast<s::uint32_t>(i);
+  }
 };
 
 // A program unit, or an ENTRY of one: these follow it, and what is said of the

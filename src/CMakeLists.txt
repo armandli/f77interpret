@@ -8,6 +8,7 @@ add_library(f77interpret_lib STATIC
     interp/calendar.cpp
     interp/chunk.cpp
     interp/compiler.cpp
+    interp/compiler_array.cpp
     interp/compiler_call.cpp
     interp/compiler_check.cpp
     interp/compiler_data.cpp
@@ -37,6 +38,7 @@ add_library(f77interpret_lib STATIC
     interp/text_unit.cpp
     interp/unit_table.cpp
     interp/vm.cpp
+    interp/vm_array.cpp
     interp/vm_call.cpp
     interp/vm_io.cpp
     interp/vm_session.cpp

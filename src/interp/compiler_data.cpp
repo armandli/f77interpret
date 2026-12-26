@@ -90,6 +90,7 @@ void Compiler::measure_areas(s::size_t first) {
         mTasks.clear();
         mOperands.clear();
         mDecisions.clear();
+        mElements.clear();
       }
     });
     // a bound may have asked for the size of a variable in one

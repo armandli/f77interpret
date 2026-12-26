@@ -75,6 +75,13 @@ protected:
     ARGUMENT, ARG_ELEMENT, ARG_SUBSTR, REF_TEXT, ARG_VALUE, CALL,
     CALL_FUNCTION, FUNCTION, EXTREME, REF_FUNCTION, TARGET, DEFAULT, BOZ,
     COMPLEX, BOUND, TRANSFER, RANGE,
+    // array expressions (compiler_array.cpp): the statement's code makes the
+    // values of a temporary array; the operand is a value the elements share,
+    // or a mask that is a scalar; the loop over the elements begins; the
+    // operand is an element of a mask, FINDLOC's comparison, a value to store
+    MAKE_ARRAY, SHARED, WHEN, LOOP, SELECT, EQUAL, STORE,
+    // an array as an operand of a native, or as an actual argument
+    ARRAY_DATA, ARRAY_REF, REDUCE,
   };
   // what is known of an operand: nothing, its value, or, of a CHARACTER
   // variable or part of one, its place in storage
@@ -105,9 +112,13 @@ protected:
     FunType type;
     s::size_t count;          // CONCAT, FUNCTION, REF_FUNCTION: the number of
                               // operands; DEFAULT: the value; BOUND: BOUND_*;
-                              // TARGET: see Target
+                              // TARGET: see Target; REDUCE: the index of the
+                              // native; MAKE_ARRAY, ARRAY_DATA, ARRAY_REF:
+                              // that of the array
     EK kind;
-    IF function;              // FUNCTION, EXTREME, REF_FUNCTION
+    IF function;              // FUNCTION, EXTREME, REF_FUNCTION, REDUCE;
+                              // MAKE_ARRAY: the one that node refers to and
+                              // whose argument is wanted, or CONVERT
   };
 
   // An operand the code emitted since code leaves on the value stack.
@@ -118,6 +129,43 @@ protected:
     s::size_t depth;
     OK kind;
     bool hollerith;
+  };
+
+  // An expression with a value for each element of its arrays (ADR-059):
+  // first what is the same for all elements is computed, then a loop computes
+  // the values one after the other.
+  struct Elements {
+    const ASTNode* values;
+    const ASTNode* wanted = nullptr;  // of FINDLOC: compared with values
+    const ASTNode* mask = nullptr;    // an array; of the elements it is
+                                      // .FALSE. for values are not computed
+    FunType type{TY::UNKNOWN};        // of what is stored
+    s::uint32_t target = NO_ARRAY;    // none: the loop's body uses the values
+    s::uint32_t flags = NO_ARRAY;     // a temporary array with the mask's
+                                      // values, made before the loop
+    bool packed = false;      // the target gets the selected values only
+    bool active = false;      // the code is in the loop
+    bool temps = false;       // mTemps outside it
+    s::vector<s::uint32_t> arrays{};  // that have a cursor
+    // for each dimension one of them with constant bounds, if there is one
+    s::vector<s::uint32_t> shape{};
+    umap<s::uint32_t, s::uint32_t> cursors{};         // cells by array
+    // CONSTANT, or STORED in the cell at value.text
+    umap<const ASTNode*, Operand> shared{};
+    s::size_t args = 0;       // UnitState::args outside it
+    s::size_t unless = 0;     // words of jumps to patch: past everything,
+    s::size_t exit = 0;       // past the loop, past one element
+    s::size_t skip = 0;
+    s::uint32_t cells = NO_CELLS;
+    s::uint32_t start = 0;    // of the body
+  };
+
+  // A node of an expression, up to operands that have one value for all
+  // elements, before its operands.
+  struct Part {
+    const ASTNode* node;
+    s::uint32_t parent;       // index of another one
+    bool array;               // it has a value for each element of an array
   };
 
   struct StmtTask {
@@ -493,6 +541,10 @@ protected:
     umap<int, s::uint32_t> formats;   // index into Chunk::formats by label
     // members that a bound inquires about while they are laid out
     s::vector<s::string> unplaced;
+    // the cells of the loops over elements, which never nest, and for how
+    // many arrays they are enough
+    s::uint32_t element_cells = NO_CELLS;
+    s::uint32_t cursors = 0;
     // which loop's branch a terminal copy serves; one cell for all of them
     s::uint32_t return_cell = NO_CELLS;
     bool laying_out = false;
@@ -721,6 +773,60 @@ protected:
     return v != nullptr and mUnit.symbols->is_array(v->name);
   }
 
+  // array expressions (compiler_array.cpp)
+  bool is_elemental(const Call& node) const;
+  s::vector<Part> parts(const ASTNode* node) const;
+  // one of the arrays whose elements the expression node has a value for each
+  // of, or NO_ARRAY
+  s::uint32_t first_array(const ASTNode* node);
+  s::size_t rank_of(const ASTNode* node) {
+    s::uint32_t array = first_array(node);
+    return array == NO_ARRAY ? 0 : mChunk.arrays[array].dims.size();
+  }
+  void conform(Elements& loop, s::uint32_t index) const;
+  bool add_operands(
+      Elements& loop,
+      const ASTNode* node,
+      s::vector<const ASTNode*>& shared);
+  void open_elements(Elements loop);
+  void make_array(const ExprTask& task);
+  void share_operand(const ASTNode* node);
+  void finish_when();
+  void begin_loop();
+  void finish_select();
+  void finish_equal();
+  void store_element();
+  void end_loop();
+  bool visit_element(const ASTNode* node);
+  // whether node has its value from before the loop that is being compiled
+  bool is_shared(const ASTNode* node) const {
+    return not mElements.empty() and mElements.back().active and
+           mElements.back().shared.contains(node);
+  }
+  void load_element(s::uint32_t cursor, FunType type, s::uint32_t ref);
+  s::uint32_t element_cells(s::size_t cursors);
+  void set_text_length(const Elements& loop);
+  void emit_text_length(const Elements& loop);
+  // a cell for a value of any type, while UnitState::args stays above it
+  s::uint32_t shared_cell() {
+    if (mUnit.args == mUnit.arg_cells.size())
+      mUnit.arg_cells.push_back(
+          allocate("argument", FunType(TY::COMPLEX, 16), 16));
+    return mUnit.arg_cells[mUnit.args++];
+  }
+  s::uint32_t add_temporary(FunType type, s::size_t rank);
+  s::uint32_t push_array(const ASTNode* node, FunType type);
+  void array_data(s::uint32_t index);
+  void assign_array(const Var& variable, const ASTNode* value);
+  [[noreturn]] void no_array(const Call& node, s::size_t i);
+  void visit_reduction(IF f, const Call& node, FunType result);
+  void finish_dimension();
+  bool check_dimension(
+      const Call& node,
+      const ASTNode* dim,
+      s::size_t rank);
+  void finish_reduction(const ExprTask& task);
+
   // intrinsic functions and subroutines (compiler_intrinsic.cpp)
   s::optional<s::reference_wrapper<const IntrinsicInfo>> intrinsic(
       s::string_view name) const;
@@ -780,11 +886,6 @@ protected:
   void visit_bound(IF f, const Call& node, s::size_t count, FunType result);
   s::uint32_t whole_array(const Call& node, s::size_t i);
   void finish_bound(const Call& node, s::uint32_t what);
-  void visit_reduction(
-      IF f,
-      const Call& node,
-      s::size_t count,
-      FunType result);
   void visit_out_of_range(
       const Call& node,
       s::size_t count,
@@ -921,6 +1022,11 @@ protected:
     compile_expr(node);
   }
   void run_tasks(s::size_t base);
+  // the operand that all waiting tasks leave
+  Operand finish_operand() {
+    run_tasks(0);
+    return pop_operand();
+  }
   void push_task(
       EK kind,
       const ASTNode* node,
@@ -979,14 +1085,14 @@ protected:
   }
   void finish_binary(const BinaryOp& node) {
     if (is_relational(node.op) or node.op == BOP::EQV or node.op == BOP::NEQV)
-      finish_comparison(node);
+      finish_comparison(node.op, type_of(&node));
     else
       finish_arithmetic(node, node.op == BOP::POW and
                                   type_of(node.right).type == TY::INTEGER and
                                   type_of(&node).type != TY::INTEGER);
   }
   void finish_arithmetic(const BinaryOp& node, bool int_power);
-  void finish_comparison(const BinaryOp& node);
+  void finish_comparison(BOP op, FunType result);
   void finish_unary(const UnaryOp& node);
   void finish_logical(const BinaryOp& node);
   void finish_concat(s::size_t count);
@@ -1010,6 +1116,8 @@ protected:
     const s::vector<ASTNode*>& indexes = node.indexes->indexes;
     for (s::size_t i = indexes.size(); i-- > 0;) {
       require(indexes[i], {TY::INTEGER, TY::REAL, TY::DOUBLE}, "a subscript");
+      if (is_array(indexes[i]))
+        unsupported("an array as a subscript");
       push_visit_as(indexes[i], FunType(TY::INTEGER, 8));
     }
   }
@@ -1134,6 +1242,7 @@ private:
   umap<Slot, s::uint32_t> mConstants;       // index into Chunk::constants
   s::vector<ExprTask> mTasks;
   s::vector<Operand> mOperands;
+  s::vector<Elements> mElements;    // open ones
   s::vector<s::size_t> mDecisions;  // AND and OR targets to patch
   s::vector<StmtTask> mWork;
   s::vector<Loop> mLoops;

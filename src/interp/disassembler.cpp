@@ -160,6 +160,7 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
   break; case Op::LOAD_I1: case Op::LOAD_I2: case Op::LOAD_I4:
   case Op::LOAD_R4: case Op::LOAD_8: case Op::LOAD_16: case Op::STORE_1:
   case Op::STORE_2: case Op::STORE_4: case Op::STORE_8: case Op::STORE_16:
+  case Op::STEP:
     out << " " << args[0] << " ; " << storage_name(args[0]);
 
   break; case Op::REF_S:
@@ -184,7 +185,8 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
   break; case Op::BOUND:
     out << " " << args[0] << " "
         << (args[1] == BOUND_SIZE ? "size"
-            : args[1] == BOUND_LOWER ? "lower" : "upper")
+            : args[1] == BOUND_LOWER ? "lower"
+            : args[1] == BOUND_UPPER ? "upper" : "one")
         << " ; " << mChunk.arrays[args[0]].name;
 
   break; case Op::ARG_CELL:
@@ -250,6 +252,27 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
     out << " " << args[0] << " " << args[1];
     target(args[2]);
     out << " ; " << storage_name(args[0]);
+
+  break; case Op::FILL: case Op::END_ELEMENTS:
+    out << " " << args[0] << " " << args[1] << " ; "
+        << mChunk.arrays[args[0]].name;
+
+  break; case Op::COPY:
+    out << " " << args[0] << " " << args[1] << " ; "
+        << mChunk.arrays[args[0]].name << " = " << mChunk.arrays[args[1]].name;
+
+  break; case Op::ELEMENTS:
+    out << " " << args[1];
+    target(args[3]);
+    out << " ;";
+    if (args[2] != NO_ARRAY) out << " " << mChunk.arrays[args[2]].name << " =";
+    for (s::uint32_t i = 4; i <= args[0]; ++i)
+      out << " " << mChunk.arrays[args[i]].name;
+
+  break; case Op::NEXT_ELEMENTS:
+    out << " " << args[0] << " " << args[1] << " " << args[2]
+        << (args[3] != 0 ? " temps" : "");
+    target(args[4]);
 
   break; case Op::IN_ITEM:
     if (args[1] == 0) out << " CHARACTER";

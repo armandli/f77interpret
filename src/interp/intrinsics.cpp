@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <cfenv>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -13,6 +14,7 @@
 #include <array>
 #include <bit>
 #include <chrono>
+#include <functional>
 #include <limits>
 #include <type_traits>
 
@@ -552,6 +554,140 @@ T array_extreme(s::int64_t address, s::int64_t count) {
   return best;
 }
 
+// Which elements a reduction looks at: those whose LOGICAL*1 value in the
+// mask is .TRUE., or all if there is none.
+struct Selection {
+  Selection(NativeEnv& env, s::int64_t of, s::int64_t mask, s::int64_t size)
+      : address(mask), count(of)
+  {
+    if (mask != 0 and size != of)
+      env.native_error("the array and its mask have " + s::to_string(of) +
+                       " and " + s::to_string(size) + " elements");
+  }
+  // the first selected element from i on, or count
+  s::int64_t next(s::int64_t i) const {
+    if (address == 0) return i;
+    while (i < count and element<s::int8_t>(address, i) == 0) ++i;
+    return i;
+  }
+
+  s::int64_t address;
+  s::int64_t count;
+};
+
+// The number of the first element, or of the last one, that no other is
+// larger or smaller than; that of the first one if all are NaN, 0 if there
+// are none.
+template <typename T, bool MAXIMUM>
+s::int64_t extreme_position(
+    NativeEnv& env,
+    s::int64_t address,
+    s::int64_t count,
+    s::int64_t mask,
+    s::int64_t size,
+    bool back)
+{
+  Selection selected(env, count, mask, size);
+  s::int64_t i = selected.next(0);
+  if (i >= count) return 0;
+  s::int64_t found = i;
+  T best = element<T>(address, i);
+  while ((i = selected.next(i + 1)) < count) {
+    T v = element<T>(address, i);
+    if ((MAXIMUM ? v > best : v < best) or (back and v == best) or
+        (best != best and v == v)) {
+      best = v;
+      found = i;
+    }
+  }
+  return found + 1;
+}
+
+// the same for texts of length characters
+s::string_view text_element(
+    s::int64_t address,
+    s::int64_t i,
+    s::int64_t length)
+{
+  return {reinterpret_cast<const char*>(address + i * length),
+          static_cast<s::size_t>(length)};
+}
+
+template <bool MAXIMUM>
+s::int64_t extreme_text_position(
+    NativeEnv& env,
+    s::int64_t address,
+    s::int64_t count,
+    s::int64_t length,
+    s::int64_t mask,
+    s::int64_t size,
+    bool back)
+{
+  Selection selected(env, count, mask, size);
+  s::int64_t found = selected.next(0);
+  if (found >= count) return 0;
+  s::int64_t i = found;
+  while ((i = selected.next(i + 1)) < count) {
+    int order = compare_text(text_element(address, i, length),
+                             text_element(address, found, length));
+    if ((MAXIMUM ? order > 0 : order < 0) or (back and order == 0)) found = i;
+  }
+  return found + 1;
+}
+
+// MAXVAL and MINVAL; without elements the smallest or largest characters
+template <bool MAXIMUM>
+s::string_view array_extreme_text(
+    NativeEnv& env,
+    s::int64_t address,
+    s::int64_t count,
+    s::int64_t length)
+{
+  s::int64_t at = extreme_text_position<MAXIMUM>(env, address, count, length,
+                                                 0, 0, false);
+  if (at != 0) return text_element(address, at - 1, length);
+  auto size = static_cast<s::size_t>(length);
+  char* to = env.native_text(size);
+  s::memset(to, MAXIMUM ? 0 : UCHAR_MAX, size);
+  return {to, size};
+}
+
+// The number of the first or last value that is not 0.
+s::int64_t true_position(s::int64_t address, s::int64_t count, bool back) {
+  for (s::int64_t i = 0; i < count; ++i) {
+    s::int64_t at = back ? count - 1 - i : i;
+    if (element<s::int8_t>(address, at) != 0) return at + 1;
+  }
+  return 0;
+}
+
+// Without overflow of the squares, in the steps of gfortran's code.
+template <typename Real>
+Real euclidean_norm(s::int64_t address, s::int64_t count) {
+  Real scale = 1;
+  Real sum = 0;
+  for (s::int64_t i = 0; i < count; ++i) {
+    Real size = s::fabs(element<Real>(address, i));
+    if (size == 0) continue;
+    bool larger = size > scale;
+    Real ratio = larger ? scale / size : size / scale;
+    Real square = ratio * ratio;
+    if (larger) {
+      square = sum * square;
+      sum = 1;
+      scale = size;
+    }
+    sum += square;
+  }
+  return scale * s::sqrt(sum);
+}
+
+// DIM of an array with one dimension
+void check_dimension(NativeEnv& env, s::int64_t dim) {
+  if (dim != 1)
+    env.native_error("the array has no dimension " + s::to_string(dim));
+}
+
 template <typename T>
 s::int64_t array_count(s::int64_t address, s::int64_t count) {
   s::int64_t found = 0;
@@ -576,6 +712,21 @@ T dot_product(
   for (s::int64_t i = 0; i < count; ++i)
     sum = add(sum, multiply(element<T>(a, i), element<T>(b, i)));
   return sum;
+}
+
+s::int32_t dot_product_logical(
+    NativeEnv& env,
+    s::int64_t a,
+    s::int64_t count,
+    s::int64_t b,
+    s::int64_t other)
+{
+  if (count != other)
+    return dot_product<s::int32_t>(env, a, count, b, other);
+  for (s::int64_t i = 0; i < count; ++i)
+    if (element<s::int32_t>(a, i) != 0 and element<s::int32_t>(b, i) != 0)
+      return 1;
+  return 0;
 }
 
 template <typename Real>
@@ -895,6 +1046,15 @@ __extension__ typedef double _Complex ComplexDouble;
   F77I_INTS(name, function)                                                   \
   native<+function<float>>(IF::name, R4),                                     \
   native<+function<double>>(IF::name, R8),
+
+#define F77I_LOCATIONS(name, maximum)                                         \
+  env_native<+extreme_position<s::int8_t, maximum>>(IF::name, I1, I8),        \
+  env_native<+extreme_position<s::int16_t, maximum>>(IF::name, I2, I8),       \
+  env_native<+extreme_position<s::int32_t, maximum>>(IF::name, I4, I8),       \
+  env_native<+extreme_position<s::int64_t, maximum>>(IF::name, I8, I8),       \
+  env_native<+extreme_position<float, maximum>>(IF::name, R4, I8),            \
+  env_native<+extreme_position<double, maximum>>(IF::name, R8, I8),           \
+  env_native<+extreme_text_position<maximum>>(IF::name, TEXT, I8),
 #define F77I_LOGICALS(name, expression)                                       \
   F77I_LOGICAL(name, s::int32_t, 4, expression)                               \
   F77I_LOGICAL(name, s::int8_t, 1, expression)                                \
@@ -909,6 +1069,7 @@ __extension__ typedef double _Complex ComplexDouble;
 constexpr FunType ALL_RESULT = L4;
 constexpr FunType ANY_RESULT = L4;
 constexpr FunType COUNT_RESULT = I4;
+constexpr FunType PARITY_RESULT = L4;
 
 template <typename Int>
 Int absolute(Int a) {
@@ -962,6 +1123,25 @@ T array_maximum(s::int64_t address, s::int64_t count) {
 template <typename T>
 T array_minimum(s::int64_t address, s::int64_t count) {
   return array_extreme<T, false>(address, count);
+}
+
+template <typename Int, auto combine>
+Int array_bits(s::int64_t address, s::int64_t count, Int start) {
+  for (s::int64_t i = 0; i < count; ++i)
+    start = static_cast<Int>(combine(start, element<Int>(address, i)));
+  return start;
+}
+template <typename Int>
+Int array_and(s::int64_t address, s::int64_t count) {
+  return array_bits<Int, s::bit_and<>{}>(address, count, Int{-1});
+}
+template <typename Int>
+Int array_or(s::int64_t address, s::int64_t count) {
+  return array_bits<Int, s::bit_or<>{}>(address, count, Int{0});
+}
+template <typename Int>
+Int array_xor(s::int64_t address, s::int64_t count) {
+  return array_bits<Int, s::bit_xor<>{}>(address, count, Int{0});
 }
 
 s::int64_t remainder(NativeEnv& env, s::int64_t a, s::int64_t b) {
@@ -1276,7 +1456,19 @@ constexpr Native NATIVES[] = {
   F77I_ARRAYS(MINVAL, array_minimum)
   F77I_LOGICALS(ALL, found == count)
   F77I_LOGICALS(ANY, found != 0)
+  env_native<+array_extreme_text<true>>(IF::MAXVAL, TEXT, TEXT),
+  env_native<+array_extreme_text<false>>(IF::MINVAL, TEXT, TEXT),
   F77I_LOGICALS(COUNT, found)
+  F77I_LOGICALS(PARITY, found % 2 != 0)
+  F77I_INTS(IALL, array_and)
+  F77I_INTS(IANY, array_or)
+  F77I_INTS(IPARITY, array_xor)
+  native<+euclidean_norm<float>>(IF::NORM2, R4),
+  native<+euclidean_norm<double>>(IF::NORM2, R8),
+  F77I_LOCATIONS(MAXLOC, true)
+  F77I_LOCATIONS(MINLOC, false)
+  native<+true_position>(IF::FINDLOC, FunType(TY::LOGICAL, 1), I8),
+  env_native<+check_dimension>(IF::DIMENSION, I8),
   env_native<+dot_product<s::int8_t>>(IF::DOT_PRODUCT, I1),
   env_native<+dot_product<s::int16_t>>(IF::DOT_PRODUCT, I2),
   env_native<+dot_product<s::int32_t>>(IF::DOT_PRODUCT, I4),
@@ -1285,6 +1477,7 @@ constexpr Native NATIVES[] = {
   env_native<+dot_product<double>>(IF::DOT_PRODUCT, R8),
   env_native<+dot_product_complex<float>>(IF::DOT_PRODUCT, C8),
   env_native<+dot_product_complex<double>>(IF::DOT_PRODUCT, C16),
+  env_native<+dot_product_logical>(IF::DOT_PRODUCT, L4, L4),
 
   // the slots of a Ref
   native<+[](s::int64_t address, s::int64_t) { return address; }>(
@@ -1460,7 +1653,7 @@ s::optional<IF> intrinsic_function(s::string_view name) {
       all.emplace(FUNCTION_NAMES[i], static_cast<IF>(i));
     // names of the implementation, not of functions
     for (s::string_view own : {"ARGUMENT_COUNT", "CONVERT", "INQUIRY",
-                               "ELAPSED", "ROTATE"})
+                               "ELAPSED", "DIMENSION", "ROTATE"})
       all.erase(own);
     for (const Names& entry : NAMES)
       for (s::string_view rest = entry.names; not rest.empty();) {

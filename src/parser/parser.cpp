@@ -2252,7 +2252,9 @@ Expr Parser::parse_function_ref(const Token& name, const NameInfo& info) {
   s::vector<Expr> args = parse_arg_list(
       name, false, intrinsic ? boz_arguments(name.value) : 0,
       intrinsic ? intrinsic->get().kind_index : 0,
-      intrinsic ? intrinsic->get().bare_arg : BareArg::PROCEDURE);
+      intrinsic ? intrinsic->get().bare_arg : BareArg::PROCEDURE,
+      intrinsic ? reduction_dummies(name.value)
+                : s::span<const DummyInfo>());
   return function_ref(name, info, intrinsic, s::move(args));
 }
 
@@ -2370,7 +2372,8 @@ FunType Parser::call_type(
     error(name, "too many arguments in call to " + quoted(name.value));
   // an argument omitted before KIND= has no node (INDEX('AB', KIND=8))
   if (args.size() < in.min_args or
-      (in.min_args != 0 and args[in.min_args - 1].node == nullptr))
+      s::any_of(args.begin(), args.begin() + in.min_args,
+                [](const Expr& arg) { return arg.node == nullptr; }))
     error(name, in.max_args == MANY_ARGS
         ? "intrinsic " + quoted(name.value) + " must have at least two "
           "arguments"
@@ -2390,7 +2393,8 @@ FunType Parser::call_type(
     error(name, "arguments of " + s::string(name.value) +
           " must have the same type");
   FunType result = intrinsic_result(in, types);
-  if (kind != 0 and kind < args.size())
+  // COUNT(L, DIM=1) and MAXLOC(A, 1, BACK=B) have none
+  if (kind != 0 and kind < args.size() and args[kind].node != nullptr)
     result = kind_result(name, args[kind],
                          in.rule == IR::FIXED ? in.fixed.type : TY::REAL,
                          result);
@@ -2663,7 +2667,8 @@ Parser::SubstringBounds Parser::check_substring(
 // omitted before it (CMPLX(X, KIND=8)) stay without a node. bare says what an
 // argument that is a bare name may be: most intrinsics take no procedure
 // (gfortran: "'x' argument of 'sin' intrinsic at (1) must be REAL"). dummies
-// are those of an intrinsic subroutine: each has a keyword (ADR-058).
+// are those of an intrinsic subroutine or a reduction: each has a keyword
+// (ADR-058, ADR-059).
 s::vector<Expr> Parser::parse_arg_list(
     const Token& name,
     bool alt_returns,
@@ -2673,8 +2678,11 @@ s::vector<Expr> Parser::parse_arg_list(
     s::span<const DummyInfo> dummies)
 {
   s::vector<Expr> args;
+  s::size_t positional = 0;     // arguments before the first keyword
   bool kind_seen = false;
   bool stmt_func = resolve(name.value).stmt_func;
+  bool bounds = same_name(name.value, "LBOUND") or
+                same_name(name.value, "UBOUND");
   expect(TT::LPAREN, "'('");
   if (accept(TT::RPAREN)) return args;
   do {
@@ -2686,7 +2694,8 @@ s::vector<Expr> Parser::parse_arg_list(
     if (keyword and not dummies.empty())
       place = begin_keyword_arg(name, args, dummies);
     else if (keyword or kind_seen)
-      begin_kind_arg(name, args, kind, kind_seen);
+      begin_kind_arg(name, args, dummies.empty() ? kind : 0, kind_seen);
+    if (not keyword) ++positional;
     kind_seen = keyword;
     if (alone and is_name(type)) mBareArg = bare;
     Expr arg;
@@ -2696,15 +2705,34 @@ s::vector<Expr> Parser::parse_arg_list(
       arg = parse_literal();
     else
       arg = parse_expr();
-    // only parentheses around all of it leave a variable's node
-    if (type == TT::LPAREN and bare == BareArg::PROCEDURE and not stmt_func and
+    // only parentheses around all of it leave a variable's node; LBOUND((A), 1)
+    // is 1, whatever the bounds of A
+    if (type == TT::LPAREN and not stmt_func and
+        (bare == BareArg::PROCEDURE or (args.empty() and bounds)) and
         is_variable_node(arg.node.get()))
       arg = make_unary(UOP::PAREN, s::move(arg), arg.type);
     if (place) args[*place] = s::move(arg);
     else args.push_back(s::move(arg));
   } while (accept(TT::COMMA));
   close_paren();
+  place_mask(args, positional, dummies);
   return args;
+}
+
+// SUM(A, L) is SUM(A, MASK=L), if no other mask is given.
+void Parser::place_mask(
+    s::vector<Expr>& args,
+    s::size_t positional,
+    s::span<const DummyInfo> dummies)
+{
+  for (s::size_t i = 1; i < positional and i + 1 < dummies.size(); ++i) {
+    if (dummies[i].name != "DIM" or dummies[i + 1].name != "MASK" or
+        args[i].type.type != TY::LOGICAL)
+      continue;
+    if (args.size() == i + 1) args.emplace_back();
+    if (args[i + 1].node == nullptr)
+      args[i + 1] = s::exchange(args[i], Expr{});
+  }
 }
 
 // At keyword= in the arguments args of name, whose dummies have keywords: skips

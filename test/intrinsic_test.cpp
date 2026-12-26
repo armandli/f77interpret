@@ -88,10 +88,8 @@ TEST(Intrinsic, ConstantsOutsideTheDomain) {
 
 TEST(Intrinsic, CompileErrors) {
   expect_errors({
-      {{"DIMENSION A(3)", "X = NORM2(A)", "END"},
-       "line 2: the intrinsic function 'NORM2' is not supported yet"},
-      {{"DIMENSION A(2, 3)", "PRINT *, SUM(A, 1)", "END"},
-       "line 2: a dimension or mask in 'SUM' is not supported yet"},
+      {{"DIMENSION A(3)", "X = SHAPE(A)", "END"},
+       "line 2: the intrinsic function 'SHAPE' is not supported yet"},
       {{"DIMENSION A(2, 3)", "PRINT *, UBOUND(A)", "END"},
        "line 2: 'UBOUND' without a dimension is not supported yet"},
       {{"DIMENSION A(2, 3)", "PRINT *, SIZE(A, 3)", "END"},
