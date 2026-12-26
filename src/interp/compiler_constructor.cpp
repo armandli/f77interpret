@@ -67,19 +67,23 @@ s::uint32_t Compiler::describe_constructor(const ArrayConstructor& node) {
 }
 
 // The number of elements of node, whose type is type, UNKNOWN if it is not
-// constant; checks the items.
+// constant; checks the items and notes what each trip of the loops adds.
 s::uint64_t Compiler::item_count(const ArrayConstructor& node, FunType type) {
   struct Level {
     const s::vector<ASTNode*>* items;
+    const ImpliedDo* loop;    // nullptr for that of node
     s::uint64_t trips;
     s::uint64_t count;
     s::size_t next;
   };
-  s::vector<Level> levels{Level{&node.items, 1, 0, 0}};
+  s::vector<Level> levels{Level{&node.items, nullptr, 1, 0, 0}};
   while (true) {
     Level& level = levels.back();
     if (level.next == level.items->size()) {
       s::uint64_t count = multiply(level.trips, level.count);
+      if (level.loop != nullptr)
+        mTripItems[level.loop] = level.count <= UINT32_MAX
+            ? static_cast<s::uint32_t>(level.count) : 0;
       levels.pop_back();
       if (levels.empty()) return count;
       levels.back().count = add(levels.back().count, count);
@@ -87,7 +91,7 @@ s::uint64_t Compiler::item_count(const ArrayConstructor& node, FunType type) {
     }
     const ASTNode* item = (*level.items)[level.next++];
     if (auto* loop = dynamic_cast<const ImpliedDo*>(item)) {
-      levels.push_back(Level{&loop->items, trip_count(*loop), 0, 0});
+      levels.push_back(Level{&loop->items, loop, trip_count(*loop), 0, 0});
       continue;
     }
     check_item(node, type, item);
@@ -244,7 +248,8 @@ void Compiler::open_trips(const ImpliedDo& loop) {
   Trips trips{.name = s::move(name), .cells = cells, .temps = mTemps};
   if (not inserted) trips.hidden = s::exchange(it->second, cell);
   mTemps = false;
-  emit(Op::MARK, {cells + TripCells::MARK, mBuilds.back().array});
+  emit(Op::MARK, {cells + TripCells::MARK, mBuilds.back().array,
+                  mTripItems.at(&loop)});
   trips.exit = emit_jump(Op::DO_I,
                          {cells, cells + TripCells::COUNT,
                           static_cast<s::uint32_t>(var.rtype.size)});

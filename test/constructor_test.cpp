@@ -272,6 +272,16 @@ TEST(ArrayConstructor, HiddenNames) {
                        "PRINT '(5I3)', [(N, N=1,2)], N, [(N, N=N,N+1)]",
                        "END"}).out,
             "   7.   3.   8.  10.   9.  21.\n  1  2  5  5  6\n");
+  // the variable of the loop exists in the constructor only: the body of a
+  // statement function has the I of the program, as an external function has
+  // that of COMMON (gfortran: 11 22 33 and 11 12 13 for the first two)
+  EXPECT_EQ(run_lines({"COMMON /C/ I", "SF(J) = J*10 + I", "I = 77",
+                       "PRINT '(3F5.0)', [(SF(I), I=1,3)], [(SF(1), I=1,3)]",
+                       "PRINT '(3F5.0)', [(F(I), I=1,3)]", "PRINT *, I", "END",
+                       "FUNCTION F(J)", "COMMON /C/ I", "F = J*10 + I",
+                       "END"}).out,
+            "  87.  97. 107.\n  87.  87.  87.\n  87.  97. 107.\n"
+            "          77\n");
 }
 
 // ------------------------------------------------------------------
@@ -287,17 +297,17 @@ TEST(ArrayConstructor, Code) {
             "000003     |  CONST_I      1\n"
             "000005     |  CONST_I      2\n"
             "000007     |  CONST_I      1\n"
-            "000009     |  MARK         32 1 ; implied DO+24\n"
-            "000012     |  DO_I         8 16 4 -> 28 ; implied DO\n"
-            "000017     |  LOAD_I4      8 ; implied DO\n"
-            "000019     |  LOAD_I4      56 ; /C/\n"
-            "000021     |  MUL_I4\n"
-            "000022     |  APPEND       1 ; an array constructor\n"
-            "000024     |  NEXT_I4      8 16 -> 17 ; implied DO\n"
-            "000028     |  BUILT        1 ; an array constructor\n"
-            "000030     |  COPY         0 1 ; A = an array constructor\n"
-            "000033     |  FREE_TEMPS\n"
-            "000034     |  HALT\n");
+            "000009     |  MARK         32 1 1 ; implied DO+24\n"
+            "000013     |  DO_I         8 16 4 -> 29 ; implied DO\n"
+            "000018     |  LOAD_I4      8 ; implied DO\n"
+            "000020     |  LOAD_I4      56 ; /C/\n"
+            "000022     |  MUL_I4\n"
+            "000023     |  APPEND       1 ; an array constructor\n"
+            "000025     |  NEXT_I4      8 16 -> 18 ; implied DO\n"
+            "000029     |  BUILT        1 ; an array constructor\n"
+            "000031     |  COPY         0 1 ; A = an array constructor\n"
+            "000034     |  FREE_TEMPS\n"
+            "000035     |  HALT\n");
   std::string text = disassembly({"PRINT *, [(SUM([I,1]), I=1,2)]", "END"});
   EXPECT_NE(text.find("FREE_TRIP "), std::string::npos);
   // the shape is known: nothing is computed
@@ -354,24 +364,80 @@ TEST(ArrayConstructor, LinearTime) {
                                   "array constructors");
 }
 
+namespace {
+
+// the most memory the process has had, in KB
+long peak() {
+  rusage usage{};
+  ::getrusage(RUSAGE_SELF, &usage);
+  // bytes on macOS
+#ifdef __APPLE__
+  return usage.ru_maxrss / 1024;
+#else
+  return usage.ru_maxrss;
+#endif
+}
+
+} // namespace
+
 // What a trip needs is freed after it: all of them would need 300 MB.
 TEST(ArrayConstructor, MemoryOfTrips) {
-  // bytes on macOS, KB on Linux
-  auto peak = [] {
-    rusage usage{};
-    ::getrusage(RUSAGE_SELF, &usage);
-#ifdef __APPLE__
-    return usage.ru_maxrss / 1024;
-#else
-    return usage.ru_maxrss;
-#endif
-  };
   long before = peak();
   EXPECT_EQ(run_lines({"CHARACTER*1000 W", "W = 'ab'",
                        "N=SUM([(LEN(W//W(1:MOD(I,9)+1))+SUM([(J,J=1,9)]),"
                        "I=1,300000)])", "PRINT *, N", "END"}).out,
             "   314999994\n");
   EXPECT_LT(peak() - before, 100 * 1024);
+}
+
+// The memory that a growing array had before is freed: 490 MB of texts whose
+// number the loop does not tell need about 630 MB, else it would be 970. They
+// must be as large for the last moves to be of blocks from mmap
+// (TempText::LARGE), since malloc may keep smaller ones.
+TEST(ArrayConstructor, MemoryOfMoves) {
+  long before = peak();
+  EXPECT_EQ(run_lines({"CHARACTER*8000 W(2)", "W = 'ab'", "N = 41000",
+                       "PRINT *, SIZE([(W(1:1+MOD(I,2)), I=1,N)])",
+                       "END"}).out,
+            "       61500\n");
+  EXPECT_LT(peak() - before, 800 * 1024);
+}
+
+// If each trip adds as many elements the memory is there before the first one,
+// or an error, and then no item is computed.
+TEST(ArrayConstructor, MemoryOfCountedTrips) {
+  long before = peak();
+  for (const char* items : {"(NF(I), I=1,N)", "(1, [NF(I),J], I=N,-N,-1)",
+                            "((NF(I), J=1,4), I=1,N,2)"}) {
+    Result r = run_lines({"N = 2000000000",
+                          "M = SUM([" + std::string(items) + "])", "END",
+                          "FUNCTION NF(I)", "PRINT *, I", "NF = I", "END"});
+    EXPECT_EQ(r.out, "") << items;
+    EXPECT_EQ(r.error, "line 2: an array constructor has more than "
+                       "4294967295 bytes") << items;
+  }
+  EXPECT_LT(peak() - before, 50 * 1024);
+  // the items are few after all, or none
+  EXPECT_EQ(run_lines({"INTEGER A(2)", "N = 200000", "K = 0",
+                       "PRINT *, SIZE([1,(A(2:MOD(I,2)), I=1,N)])",
+                       "PRINT *, SIZE([INTEGER :: ((J, J=1,K), I=1,N)])",
+                       "END"}).out,
+            "           1\n           0\n");
+  EXPECT_EQ(run_lines({"K = 0", "PRINT *, [(1, I=1,3,K)]", "END"}).error,
+            "line 2: the step of a DO loop is zero");
+}
+
+// The array moves while the items need memory of their own, nested arrays
+// among them, which move too.
+TEST(ArrayConstructor, ItemsWhileItMoves) {
+  EXPECT_EQ(run_source(
+                "      CHARACTER*9 W\n      INTEGER A(3)\n"
+                "      A = [1,2,3]\n      W = 'abc'\n      N = 3000\n" +
+                wrapped("PRINT *, SUM([(SUM([(A(1:MOD(J,4)), J=1,MOD(I,50))])"
+                        ", LEN_TRIM(W//W(1:3)), A(1:MOD(I,3)), [INTEGER :: "
+                        "(A(1:MOD(J,3))*1.5, J=1,MOD(I,40))], I=1,N)])") +
+                "      END\n").out,
+            "      322135\n");
 }
 
 } // namespace f77i

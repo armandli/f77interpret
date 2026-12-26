@@ -28,13 +28,59 @@ constexpr int MAX_CALLS = 8;
 
 } // namespace
 
+void VM::TempText::FreeBlock::operator()(char* p) const {
+  if (size == 0) delete[] p;
+  else ::munmap(p, size);
+}
+
 void VM::TempText::next_block(s::size_t bytes) {
-  s::size_t size = s::max(bytes, 2 * blocks[top.block].size);
+  // the size of a growing array says nothing about the texts after it
+  const Block& last = blocks[top.block];
+  s::size_t size = s::max({bytes, last.own ? 0 : 2 * last.size, FIRST});
   if (top.block + 1 == blocks.size() or blocks[top.block + 1].size < bytes) {
     blocks.resize(top.block + 1);
     add_block(size);
   }
   top = Mark{top.block + 1, 0};
+}
+
+char* VM::TempText::allocate_own(s::size_t bytes) {
+  if (top.used + bytes <= blocks[top.block].size) return allocate(bytes);
+  if (top.block + 1 == blocks.size() or blocks[top.block + 1].size < bytes) {
+    blocks.resize(top.block + 1);
+    if (bytes <= LARGE) {
+      add_block(bytes);
+    } else {
+      void* p = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANON, -1, 0);
+      if (p == MAP_FAILED) throw s::bad_alloc();
+      blocks.push_back(Block{{static_cast<char*>(p), FreeBlock{bytes}},
+                             bytes});
+    }
+  }
+  trimmed = SIZE_MAX;
+  Block& block = blocks[top.block + 1];
+  block.own = true;
+  // full, so that nothing else gets in it
+  top = Mark{top.block + 1, block.size};
+  return block.data.get();
+}
+
+void VM::TempText::free_own(const char* p) {
+  for (s::size_t i = top.block + 1; i-- > 0;)
+    if (blocks[i].own and blocks[i].data.get() == p) {
+      blocks[i] = Block{{}, 0};
+      return;
+    }
+}
+
+void VM::TempText::trim() {
+  if (blocks.size() > top.block + 2) blocks.resize(top.block + 2);
+  if (blocks.size() == top.block + 2) {
+    blocks.back().own = false;
+    if (blocks.back().data.get_deleter().size != 0) blocks.pop_back();
+  }
+  trimmed = top.block;
 }
 
 void VM::FreeStorage::operator()(void* p) const {

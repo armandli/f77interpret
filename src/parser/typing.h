@@ -125,6 +125,7 @@ s::optional<s::reference_wrapper<const IntrinsicInfo>> find_gnu_intrinsic(
 enum class DU : s::uint8_t {
   VALUE,    // any expression
   VARIABLE, // a variable that the subroutine reads or writes in place
+  INPUT,    // an array that it only reads: any expression
   RESULT,   // a variable that gets the value the function of this name has, or
             // would have (STATUS of CHDIR)
 };

@@ -622,6 +622,14 @@ void Compiler::push_target(const ASTNode* node, const DummyInfo& dummy) {
   s::int64_t form = type.type == TY::CHARACTER
       ? 0 : static_cast<s::int64_t>(type.size);
   form += Target::LEAST * dummy.elements;
+  if (dummy.use == DU::INPUT and not names_array(node)) {
+    form += Target::COUNTED;
+    push_task(EK::TARGET, nullptr, type, static_cast<s::size_t>(form));
+    push_task(EK::ARRAY_DATA, nullptr);
+    s::size_t task = mTasks.size() - 1;
+    mTasks[task].count = push_array(node, type);
+    return;
+  }
   // the elements that the procedure declares; an array without an upper
   // bound, or of one element (ADR-048), has those of the actual argument
   if (is_array(node)) {
@@ -636,11 +644,13 @@ void Compiler::push_target(const ASTNode* node, const DummyInfo& dummy) {
   else if ((form & Target::COUNTED) == 0) push_task(EK::ARGUMENT, node);
 }
 
+// Without a node the argument is omitted or, with a form other than 0, a
+// temporary array whose first two slots are there.
 void Compiler::finish_target(const ASTNode* node, s::size_t form) {
-  if (node == nullptr) {
+  if (node == nullptr and form == 0) {
     for (int i = 0; i < 2; ++i)
       emit_value(0, Op::CONST_I);
-  } else if ((form & Target::COUNTED) != 0) {
+  } else if (node != nullptr and (form & Target::COUNTED) != 0) {
     emit(Op::ARRAY_DATA, {element_array(node)});
   }
   emit_value(form, Op::CONST_I);
@@ -1093,7 +1103,7 @@ void Compiler::check_dummy_argument(
     error(what + " must be " + dummy_text(dummy) +
           (is_boz(arg) or is_hollerith(arg)
                ? "" : ", not " + type_text(type_of(arg))));
-  if (dummy.use != DU::VALUE and
+  if (dummy.use != DU::VALUE and dummy.use != DU::INPUT and
       (not is_variable_node(arg) or (sym and sym->get().is_param())))
     error(what + " must be a variable");
   if (dummy.any_shape) {
@@ -1106,7 +1116,8 @@ void Compiler::check_dummy_argument(
     if (names_array(arg)) error(what + " must not be an array");
     return;
   }
-  if (not names_array(arg)) error(what + " must be an array");
+  if (dummy.use == DU::INPUT ? rank_of(arg) == 0 : not names_array(arg))
+    error(what + " must be an array");
   const ArrayDesc& array = mChunk.arrays[shape_array(node, i)];
   if (array.dims.size() != 1) error(what + " must have one dimension");
   // others: when the program runs (target_at)
@@ -1138,7 +1149,8 @@ void Compiler::system_call(
   }
   s::size_t base = mTasks.size();
   for (s::size_t i = 0; i < dummies.size(); ++i)
-    if (dummies[i].use == DU::VARIABLE) push_scatter(args[i]);
+    if (dummies[i].use == DU::VARIABLE or dummies[i].use == DU::INPUT)
+      push_scatter(args[i]);
   auto values = s::ranges::count(dummies, DU::VALUE, &DummyInfo::use);
   push_ref_function(f, FunType(TY::VOID), static_cast<s::size_t>(values));
   s::optional<s::size_t> result;
@@ -1147,7 +1159,8 @@ void Compiler::system_call(
     FunType type = dummy.accepts(TEXT) ? TEXT
                  : dummy.accepts(FunType(TY::LOGICAL)) ? FunType(TY::LOGICAL)
                                                        : WIDE;
-    if (dummy.use == DU::VARIABLE) push_target(args[i], dummy);
+    if (dummy.use == DU::VARIABLE or dummy.use == DU::INPUT)
+      push_target(args[i], dummy);
     else if (dummy.use == DU::RESULT) result = i;
     else if (args[i] != nullptr) push_argument(args[i], type);
     else push_task(EK::DEFAULT, nullptr, type,

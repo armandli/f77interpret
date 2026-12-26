@@ -824,7 +824,7 @@ classDiagram
         }
         class DU {
             <<enumeration>>
-            VALUE VARIABLE RESULT
+            VALUE VARIABLE INPUT RESULT
         }
         class DummyInfo {
             +string_view name
@@ -937,6 +937,7 @@ classDiagram
             -vector~GlobalRef~ mGlobalRefs
             -vector~GlobalName~ mGlobalNames
             -vector~size_t~ mMatch
+            -vector~string_view~ mLoopVars
             -vector~Pending~ mPending
             -umap~const Param*, optional~string~~ mParamChars
             -BoundCache mBounds
@@ -959,6 +960,10 @@ classDiagram
             -int mLabel
             -int mBoundChain
             -int mNesting
+            -int mOpenConstructors
+            -int mSlashLists
+            -int mItemDepth
+            -size_t mConstructors
             -bool mInterface
             -bool mBoundsKept
             -bool mExecStmt
@@ -1412,6 +1417,11 @@ classDiagram
         +uint32_t CURSOR$
         +cursor(cells uint32_t, i size_t) uint32_t$
     }
+    class TripCells {
+        +uint32_t COUNT$
+        +uint32_t MARK$
+        +uint32_t SIZE$
+    }
     class Variable {
         +string name
         +uint64_t size
@@ -1801,6 +1811,7 @@ classDiagram
         -KeyMap~uint32_t~ mIntrinsicUnits
         -umap~const ASTNode*, FunType~ mTypes
         -umap~const ASTNode*, Product~ mProducts
+        -umap~const ASTNode*, uint32_t~ mTripItems
         -vector~Build~ mBuilds
         -vector~Trips~ mTrips
         -UnitState mUnit
@@ -1888,6 +1899,7 @@ classDiagram
         +KeyMap~StmtFunction~ functions
         +vector~EntryStep~ steps
         +vector~uint32_t~ arg_cells
+        +vector~uint32_t~ trip_cells
         +umap~int, Terminal~ terminals
         +umap~int, LabelDef~ labels
         +umap~int, const Format*~ format_nodes
@@ -2462,6 +2474,7 @@ classDiagram
         #append_array(ip uint32_t*) void
         #finish_build(ip uint32_t*) void
         #too_large(ip uint32_t*, count uint64_t) void
+        #reserve_trips(ip uint32_t*, limits Slot*) void
         #mark_trip(ip uint32_t*) void
         #free_trip(ip uint32_t*) void
         #fill_section(array Array, value unsigned char*) void
@@ -2625,6 +2638,7 @@ classDiagram
     Compiler --> Product : functions whose value is an array
     Compiler --> Build : open array constructors
     Compiler --> Trips : open implied DOs in them
+    Trips ..> TripCells : hidden cells
     VM ..> Fused : MATMUL, NORM2 and COMPLEX PRODUCT
     VM ..> View : arguments of PRODUCE
     VM --> Rows : loops over sections

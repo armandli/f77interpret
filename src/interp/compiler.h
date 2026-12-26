@@ -213,7 +213,7 @@ protected:
   // the hidden cells of an implied DO in one, by their offsets
   struct TripCells {
     static constexpr s::uint32_t COUNT = 8;   // after the variable; and step
-    static constexpr s::uint32_t MARK = 24;   // block, bytes used, address
+    static constexpr s::uint32_t MARK = 24;   // block, bytes used, extent
     static constexpr s::uint32_t SIZE = 48;
   };
 
@@ -1485,6 +1485,9 @@ private:
   KeyMap<s::uint32_t> mIntrinsicUnits;      // index into Chunk::units
   umap<const ASTNode*, FunType> mTypes;     // of those the parser left UNKNOWN
   umap<const ASTNode*, Product> mProducts;
+  // the elements that each trip of an implied DO in an array constructor adds;
+  // 0 if that is not constant
+  umap<const ASTNode*, s::uint32_t> mTripItems;
   // the dummies of the statement function being compiled
   KeyMap<Cell> mFunctionCells;
   const StmtFunction* mFunction = nullptr;

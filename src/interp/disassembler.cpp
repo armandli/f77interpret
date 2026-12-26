@@ -301,7 +301,11 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
         << mChunk.arrays[args[0]].name << " += "
         << mChunk.arrays[args[1]].name;
 
-  break; case Op::MARK: case Op::FREE_TRIP:
+  break; case Op::MARK:
+    out << " " << args[0] << " " << args[1] << " " << args[2] << " ; "
+        << storage_name(args[0]);
+
+  break; case Op::FREE_TRIP:
     out << " " << args[0] << " " << args[1] << " ; " << storage_name(args[0]);
 
   break; case Op::NEXT_ELEMENTS:

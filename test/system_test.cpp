@@ -103,6 +103,16 @@ TEST_F(System, ArgumentsOfSubroutines) {
        "line 2: argument 3 of 'RANDOM_SEED' must have one dimension"},
       {{"CALL RANDOM_SEED(PUT=I)", "END"},
        "line 1: argument 2 of 'RANDOM_SEED' must be an array"},
+      {{"CALL RANDOM_SEED(PUT=3)", "END"},
+       "line 1: argument 2 of 'RANDOM_SEED' must be an array"},
+      {{"DIMENSION IA(7)", "CALL RANDOM_SEED(PUT=IA+1)", "END"},
+       "line 2: argument 2 of 'RANDOM_SEED' must have at least 8 elements"},
+      {{"DIMENSION IA(2, 8)", "CALL RANDOM_SEED(PUT=IA+1)", "END"},
+       "line 2: argument 2 of 'RANDOM_SEED' must have one dimension"},
+      {{"CALL RANDOM_SEED(PUT=[(I*1_8, I=1,8)])", "END"},
+       "line 1: argument 2 of 'RANDOM_SEED' must be INTEGER*4, not INTEGER*8"},
+      {{"DIMENSION IA(8)", "CALL RANDOM_SEED(GET=IA+1)", "END"},
+       "line 2: argument 3 of 'RANDOM_SEED' must be a variable"},
       {{"DIMENSION IA(3)", "CALL SLEEP(IA)", "END"},
        "line 2: argument 1 of 'SLEEP' must not be an array"},
       {{"CALL RANDOM_NUMBER(I)", "END"},
@@ -409,6 +419,27 @@ TEST_F(System, PollsForSignals) {
   // three statements, and each END
   EXPECT_EQ(polls, 5u) << code;
   EXPECT_NE(code.find("HANDLER"), std::string::npos) << code;
+}
+
+// PUT= is only read: any array expression will do.
+TEST_F(System, SeedsThatAreExpressions) {
+  EXPECT_EQ(run_with({"INTEGER S(8), M(2,8)", "DATA S /1,2,3,4,5,6,7,8/",
+                      "M = 9", "M(1,:) = S", "K = 8",
+                      "CALL RANDOM_SEED(PUT=S+1)",
+                      "CALL RANDOM_NUMBER(X)", "PRINT '(F11.9)', X",
+                      "CALL RANDOM_SEED(PUT=[(I, I=1,K)])",
+                      "CALL RANDOM_NUMBER(X)", "PRINT '(F11.9)', X",
+                      "CALL RANDOM_SEED(PUT=M(1,8:1:-1)*1)",
+                      "CALL RANDOM_NUMBER(X)", "PRINT '(F11.9)', X",
+                      "CALL RANDOM_SEED(PUT=(CSHIFT(S,3)))",
+                      "CALL RANDOM_NUMBER(X)", "PRINT '(F11.9)', X",
+                      "PRINT '(8I2)', S", "END"}, "").out,
+            "0.471074879\n0.471070886\n0.471072197\n0.471066833\n"
+            " 1 2 3 4 5 6 7 8\n");
+  Result r = run_with({"K = 7", "CALL RANDOM_SEED(PUT=[(I, I=1,K)])", "END"},
+                      "");
+  EXPECT_EQ(r.error, "line 2: an array argument of the intrinsic "
+                     "has 7 elements, but 8 are needed");
 }
 
 // A Target is three slots: an address, a count or a length, and the form.
