@@ -233,6 +233,7 @@ FunType Parser::parse_length(TY type, bool auto_length) {
       return FunType(TY::CHARACTER, VT::VARLEN);
     }
     s::optional<long long> n = const_int(len.node.get(), t);
+    if (not n) n = kind_free_int(len.node.get(), t);
     if (not n)
       error(t, "CHARACTER length must be a constant INTEGER expression");
     return FunType(TY::CHARACTER, static_cast<s::size_t>(s::max(*n, 0LL)));
@@ -654,6 +655,7 @@ void Parser::parse_parameter(CmpStmt& body) {
     // fold the value once, converted to the constant's type; references
     // use the cached value
     s::optional<long long> int_value;
+    bool any_kind = false;
     s::optional<double> real_value;
     s::optional<double> imag_value;
     if (hollerith and type.type != TY::CHARACTER) {
@@ -670,7 +672,10 @@ void Parser::parse_parameter(CmpStmt& body) {
     } else if (type.type == TY::INTEGER) {
       s::string range = " exceeds the range of INTEGER*" +
                         s::to_string(type.size);
+      mAnyKind = false;
       int_value = const_int(value.node.get(), name_tok);
+      if (not int_value) int_value = kind_free_int(value.node.get(), name_tok);
+      any_kind = int_value and mAnyKind;
       if (int_value and value.type.size != type.size and
           not fits_integer_kind(*int_value, type.size))
         error(name_tok, "PARAMETER " + quoted(name) + " value " +
@@ -702,6 +707,7 @@ void Parser::parse_parameter(CmpStmt& body) {
     auto node = s::make_unique<Param>(name, value.node.get(), type, label);
     value.node.release();
     node->int_value = int_value;
+    node->any_kind = any_kind;
     node->real_value = real_value;
     node->imag_value = imag_value;
     sym.param = node.get();

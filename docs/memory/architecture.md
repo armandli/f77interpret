@@ -450,6 +450,7 @@ classDiagram
             +optional~double~ real_value
             +optional~double~ imag_value
             +FunType type
+            +bool any_kind
             +Param(name string_view, value ASTNode*, type FunType, label int)
             +~Param() override
         }
@@ -869,6 +870,7 @@ classDiagram
         class BoundCache {
             +umap~const ASTNode*, BoundInfo~ bounds
             +umap~string, vector~const ASTNode*~~ names
+            +vector~const ASTNode*~ hidden
         }
         class BoundInfo {
             +vector~const ASTNode*~ users
@@ -906,6 +908,8 @@ classDiagram
             -vector~Pending~ mPending
             -umap~const Param*, optional~string~~ mParamChars
             -BoundCache mBounds
+            -umap~const ASTNode*, FunType~ mTriedTypes
+            -bool mAnyKind
             -umap~const ASTNode*, Folded~ mFolded
             -vector~Folded~ mFoldValues
             -vector~FoldTask~ mFoldTasks
@@ -1070,6 +1074,7 @@ classDiagram
             #keep_bound(bound ASTNode*, value optional~long long~) void
             #scan_bound(bound ASTNode*) int
             #forget_bounds(name string_view) void
+            #forget_hidden_bounds() void
             #array_size(sym Symbol, at Token) optional~long long~
             #check_data_item(item ASTNode*, active ConstEnv, at Token) void
             #check_data_element(element Indexing, env ConstEnv, at Token) void
@@ -1164,6 +1169,13 @@ classDiagram
             #declared_differs(name Token, info NameInfo, in IntrinsicInfo, own FunType, args vector~Expr~) bool
             #check_intrinsic_args(name Token, in IntrinsicInfo, args vector~Expr~, typed size_t) void
             #kind_result(name Token, kind Expr, type TY, result FunType) FunType
+            #kind_type(node ASTNode*) FunType
+            #open_nodes(node ASTNode*) vector~const ASTNode*~
+            #kind_argument(call Call) const ASTNode*
+            #tried_type(node ASTNode*, size size_t) FunType
+            #same_kinds(node ASTNode*) bool
+            #fold_bounds(var Var, at Token) void
+            #kind_free_int(node ASTNode*, at Token) optional~long long~
         }
         class ASTPrinter {
             +print(out ostream, root ASTNode*) ostream
@@ -1221,6 +1233,9 @@ classDiagram
     }
     class compile_error {
         +string msg
+    }
+    class constant_error {
+        a constant expression without a valid value
     }
     class execution_error {
         +string msg
@@ -1394,9 +1409,13 @@ classDiagram
         +double hi
         +double lo
     }
-    class WideComplex {
-        +Wide re
-        +Wide im
+    class Scaled {
+        +Wide value
+        +Int128 exponent
+    }
+    class ComplexOf~T~ {
+        +T re
+        +T im
     }
     class IF {
         <<enumeration>>
@@ -1560,6 +1579,10 @@ classDiagram
         #check_arguments(node Call, info IntrinsicInfo) void
         #check_dummy(node Call, i size_t, dummy FunType) void
         #visit_intrinsic(node Call, info IntrinsicInfo) void
+        #check_range(type FunType) void
+        #same_value(value Constant, node Param) bool
+        #is_exact(node ASTNode*) bool
+        #define_param(node Param) void
         #visit_system(f IF, node Call, dummies span~const DummyInfo~, result FunType) void
         #push_target(node ASTNode*, dummy DummyInfo) void
         #check_subroutine_arguments(node Call, info SubroutineInfo) void
@@ -2229,7 +2252,9 @@ classDiagram
     Compiler --> typing_h : result types of intrinsics
     const_math_h --> Wide : computes in
     const_fold_h --> Wide : computes in
-    WideComplex --> Wide : parts
+    Scaled --> Wide : value
+    ComplexOf --> Wide : parts of WideComplex
+    ComplexOf --> Scaled : parts of ScaledComplex
     intrinsics_h --> Native : table
     intrinsics_h --> IF : names
     Native --> IF : function
@@ -2267,6 +2292,8 @@ classDiagram
     Compiler --> DataList : the DATA list being assigned
     Compiler --> Chunk : produces
     Compiler ..> compile_error : throws
+    Compiler ..> constant_error : throws
+    constant_error --|> compile_error
     Chunk --> Op : code
     Chunk --> ArrayDesc : arrays
     ArrayDesc --> ArrayDim : dims

@@ -1561,6 +1561,76 @@ TEST_F(ParserTest, ChainsOfUnknownArrayBounds) {
   }, 100);
 }
 
+// A bound with a KIND argument that the parser does not fold is folded once
+// for each kind (kind_free_int), but not the bounds that it uses: each level
+// multiplied the time by 2 in a statement function whose dummy argument hides
+// an intrinsic, and by 4 or, with three KIND arguments, 64 before an error.
+// The chains are short, to fail in a second or so.
+TEST_F(ParserTest, KindsAreTriedForOneBoundOnly) {
+  const std::string one = "IBSET(INT(0,EXPONENT(8.)),2)";
+  const std::string three = one + "*IBSET(INT(0,EXPONENT(2.)),2)*"
+                            "IBSET(INT(0,EXPONENT(1.)),2)";
+  // A0 to An before end, the bound of each made from text with # for the size
+  // of the next
+  auto chain = [](int n, const std::string& text, const std::string& end) {
+    std::string out = "      SUBROUTINE S(N)\n";
+    for (int i = 0; i < n; ++i) {
+      std::string bound = text;
+      for (std::size_t at; (at = bound.find('#')) != std::string::npos;)
+        bound.replace(at, 1, "SIZE(A" + std::to_string(i + 1) + ")");
+      out += continued("DIMENSION A" + std::to_string(i) + "(" + bound + ")");
+    }
+    return out + "      DIMENSION A" + std::to_string(n) + end +
+           "      END\n";
+  };
+  const std::string hidden = "(N)\n      F(ABS) = ABS + SIZE(A0)\n";
+  const std::string bad = "(5/(SIZE(Z)-99))\n      DIMENSION Z(99)\n"
+                          "      I = SIZE(A0)\n";
+  const struct {
+    int n;
+    std::string bound;
+    const std::string& end;
+  } CASES[] = {{16, "#+" + one, hidden},
+               {6, one + "+#", bad},
+               {3, three + "+#", bad}};
+  for (const auto& c : CASES) {
+    auto seconds = [&](const std::string& text) {
+      double best = 1e9;
+      for (int i = 0; i < 5; ++i)
+        best = std::min(best,
+                        parser_test::cpu_seconds([&] { error_of(text); }, 1));
+      return best;
+    };
+    std::string text = chain(c.n, c.bound, c.end);
+    // ends the test: the longer chains below would not end
+    ASSERT_LT(seconds(text), 0.001 + 20 * seconds(chain(c.n, "4+#", c.end)))
+        << text;
+    EXPECT_EQ(error_of(text).find("division by zero") != std::string::npos,
+              &c.end == &bad);
+  }
+  // chains of any length
+  for (const std::string& last : {std::string("(3)\n"), std::string("(N)\n"),
+                                  hidden, std::string("(SIZE(A0))\n")})
+    expect_linear_parse([&](int n) {
+      return chain(n, "#+" + one + "-7+#", last);
+    }, 100);
+  mTree = parse(chain(3000, one + "-7+#+#",
+                      "(3)\n      PARAMETER (K = SIZE(A0))\n"));
+  EXPECT_EQ(dynamic_cast<const Param*>(body(*mTree).stmts.back())->int_value,
+            3);
+  // the same as the DIM argument, in a main program
+  mTree = parse("      INTEGER A(2, 9), B(SIZE(A, " + one + "/2))\n"
+                "      PARAMETER (K = SIZE(B))\n      END\n");
+  EXPECT_EQ(dynamic_cast<const Param*>(body(*mTree).stmts.back())->int_value,
+            9);
+  // unknown only in the statement function: IABS is the intrinsic again
+  mTree = parse("      SUBROUTINE S\n      DIMENSION A(IABS(-3)+" + one +
+                ")\n      F(IABS) = SIZE(A)\n"
+                "      PARAMETER (K = SIZE(A))\n      END\n");
+  EXPECT_EQ(dynamic_cast<const Param*>(body(*mTree).stmts.back())->int_value,
+            7);
+}
+
 // check_constants keeps its table of folded values from one statement to the
 // next; clearing one that a huge expression grew took time in all of them.
 TEST_F(ParserTest, HugeExpressionDoesNotSlowLaterOnes) {

@@ -504,6 +504,8 @@ void Parser::begin_statement() {
   mFolded.clear();
   mBoundChain = 0;
   mBoundUser = nullptr;
+  mBoundCut = nullptr;
+  mTriedTypes.clear();
   mExecStmt = false;
   mParamValue = false;
   mLengthAt = 0;
@@ -1784,6 +1786,7 @@ s::unique_ptr<ASTNode> Parser::parse_stmt_func(
   mExecStmt = false;
   params = s::move(mStmtArgs);
   mStmtArgs.clear();
+  forget_hidden_bounds();
   mStmtName = {};
   // gfortran: "Cannot convert LOGICAL(4) to REAL(4)", as in an assignment
   if (not assignable(type, value))

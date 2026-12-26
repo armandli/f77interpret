@@ -74,7 +74,7 @@ protected:
     VISIT, CONVERT, BINARY, UNARY, DECIDE, LOGICAL, CONCAT, ELEMENT, SUBSTR,
     ARGUMENT, ARG_ELEMENT, ARG_SUBSTR, REF_TEXT, ARG_VALUE, CALL,
     CALL_FUNCTION, FUNCTION, EXTREME, REF_FUNCTION, TARGET, DEFAULT, BOZ,
-    COMPLEX, BOUND, TRANSFER,
+    COMPLEX, BOUND, TRANSFER, RANGE,
   };
   // what is known of an operand: nothing, its value, or, of a CHARACTER
   // variable or part of one, its place in storage
@@ -579,6 +579,9 @@ protected:
   [[noreturn]] void error(s::string_view message) const {
     throw compile_error(line_text(mMap, mLine) + ": " + s::string(message));
   }
+  [[noreturn]] void bad_constant(s::string_view message) const {
+    throw constant_error(line_text(mMap, mLine) + ": " + s::string(message));
+  }
   [[noreturn]] void unsupported(s::string_view what) const {
     error(s::string(what) + " is not supported yet");
   }
@@ -786,6 +789,7 @@ protected:
       const Call& node,
       s::size_t count,
       FunType result);
+  void check_range(FunType type) const;
   void visit_transfer(const Call& node, s::size_t count, FunType result);
   // The top operand is the value whose bytes are those of the result.
   void finish_transfer(FunType type);
@@ -1016,6 +1020,8 @@ protected:
   s::string constant_text(const Constant& value) const {
     return mChunk.text.substr(value.text, value.length);
   }
+  static bool same_value(const Constant& value, const Param& node);
+  bool is_exact(const ASTNode* node);
   void define_param(const Param& node);
 
   // statements

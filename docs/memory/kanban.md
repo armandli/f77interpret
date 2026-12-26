@@ -3,10 +3,10 @@
 ```mermaid
 kanban
     open[Open]
-        interp-const-followups["interp-const-followups: Fix constant COMPLEX quotients and unfoldable KIND arguments"]
     inprogress[In Progress]
         interp-gnu-intrinsics["interp-gnu-intrinsics: Remaining GNU intrinsic functions and subroutines"]
     complete[Complete]
+        interp-const-followups["interp-const-followups: Fix constant COMPLEX quotients and unfoldable KIND arguments"]
         parser-size-chains["parser-size-chains: Fold chains of SIZE in array bounds in linear time"]
         interp-repl["interp-repl: Execute REPL blocks"]
         interp-list-read["interp-list-read: List-directed READ"]

@@ -9,10 +9,9 @@
 #include <alias.h>
 #include <ast.h>
 #include <fun_type.h>
+#include <wide.h>
 
 namespace f77i {
-
-__extension__ typedef __int128 Int128;
 
 // The value of a constant expression while it is compiled (ADR-047).
 // gfortran evaluates these exactly: INTEGER values do not wrap around

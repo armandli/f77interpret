@@ -117,8 +117,8 @@ TEST(Intrinsic, TypesTheParserDoesNotKnow) {
     {"X = TRANSFER(L, L)", "cannot convert LOGICAL to REAL"},
     {"I = INT(1, TRANSFER(1.0, 1.0))",
      "KIND argument of INT must be INTEGER, not REAL"},
-    {"I = INT(1, TRANSFER(3, 1))", "invalid kind 3 for INTEGER in INT"},
-    {"C = CHAR(65, TRANSFER(2, 1))",
+    {"I = INT(1, EXPONENT(4.0))", "invalid kind 3 for INTEGER in INT"},
+    {"C = CHAR(65, EXPONENT(2.0))",
      "invalid kind 2 for CHARACTER in CHAR"},
     {"CALL FLUSH('A')",
      "argument 1 of 'FLUSH' must be INTEGER, not CHARACTER*1"},
@@ -196,15 +196,150 @@ TEST(Intrinsic, DeclaredTypeOfAName) {
 
 // the parser cannot fold these KIND arguments
 TEST(Intrinsic, KindFoundByTheCompiler) {
-  Result r = run({"INTEGER*8 K",
-                  "PRINT *, REAL(0.1D0, TRANSFER(8, 1)), "
-                  "KIND(INT(1, TRANSFER(8, 1)))",
-                  "K = INT(5000000000_8, INT(8, TRANSFER(8, 1)))",
-                  "PRINT *, K, CHAR(65, TRANSFER(1, 1))",
+  Result r = run({"INTEGER*8 K, L",
+                  "PARAMETER (L = INT(3000000000_8, EXPONENT(128.0)))",
+                  "PRINT *, REAL(0.1D0, EXPONENT(128.0))",
+                  "PRINT *, KIND(INT(1, EXPONENT(128.0)))",
+                  "K = INT(5000000000_8, INT(8, EXPONENT(128.0)))",
+                  "PRINT *, K, CHAR(65, EXPONENT(1.0)), L",
+                  "PRINT *, INT(-128, EXPONENT(1.0))",
+                  "PRINT *, ICHAR(CHAR(200), EXPONENT(1.0))",
+                  "I = 300", "PRINT *, INT(I, EXPONENT(1.0))",
                   "CALL FLUSH", "CALL FLUSH(6)", "END"});
   EXPECT_EQ(r.error, "");
-  EXPECT_EQ(r.out, "  0.10000000000000001                8\n"
-                   "           5000000000 A\n");
+  EXPECT_EQ(r.out, "  0.10000000000000001     \n           8\n"
+                   "           5000000000 A           3000000000\n"
+                   " -128\n  -56\n   44\n");
+}
+
+// A CHARACTER length, a repeat count and a chain of PARAMETERs need the value
+// in the parser: it folds what is the same for every kind (values from
+// gfortran).
+TEST(Intrinsic, ValueOfAnyKind) {
+  static const struct {
+    const char* value;
+    const char* out;
+  } LENGTHS[] = {
+    {"IBSET(INT(0, EXPONENT(128.0)), 2)", "           4\n"},
+    {"INT(2, EXPONENT(8.0))**9", "         512\n"},
+    {"INT(Z'5', EXPONENT(128.0))", "           5\n"},
+    {"MOD(ISHFT(INT(100,EXPONENT(8.)),3),64)", "          32\n"},
+    {"IAND(INT(Z'FFFF',EXPONENT(2.)),Z'1F')", "          31\n"},
+    {"POPCNT(INT(Z'FF', EXPONENT(8.0)))", "           8\n"},
+    {"IBCLR(INT(Z'FF', EXPONENT(2.0)), 9)", "         255\n"},
+    // no error for INTEGER*4 only
+    {"MOD(IOR(INT(1,EXPONENT(8.)),200),64)", "           9\n"},
+  };
+  for (const auto& c : LENGTHS) {
+    std::string length = "CHARACTER*(" + std::string(c.value) + ") ";
+    EXPECT_EQ(run({length + "C", "PRINT *, LEN(C)", "END"}).out, c.out)
+        << c.value;
+    EXPECT_EQ(run({"IMPLICIT " + length + "(C)", "PRINT *, LEN(C)",
+                   "END"}).out, c.out) << c.value;
+    EXPECT_EQ(run({length + "F", "PRINT *, LEN(F(1))", "END",
+                   length + "FUNCTION F(I)", "F = 'A'", "END"}).out, c.out)
+        << c.value;
+  }
+  // within a REAL expression
+  EXPECT_EQ(run({"PARAMETER (K = 2.5*POPCNT(INT(7, EXPONENT(8.0))))",
+                 "PARAMETER (L = INT(IBSET(INT(2, EXPONENT(8.0)), 3))*2.0)",
+                 "CHARACTER*(K) C, D*(L)", "PRINT *, LEN(C), LEN(D)",
+                 "END"}).out, "           7          20\n");
+  EXPECT_EQ(run({"PARAMETER (K = IBSET(INT(0, EXPONENT(8.0)), 2))",
+                 "PARAMETER (L = K + 1)", "INTEGER A(K)", "CHARACTER*(L) C",
+                 "DATA A /K*3/", "PRINT *, A, LEN(C)", "END"}).out,
+            "           3           3           3           3           5\n");
+  // gfortran 5: two KIND arguments, tried with each other's kinds
+  EXPECT_EQ(run({"CHARACTER*(INT(2,EXPONENT(8.))+"
+                 "POPCNT(INT(Z'7',EXPONENT(2.)))) C",
+                 "PRINT *, LEN(C)", "END"}).out, "           5\n");
+}
+
+// An INTEGER PARAMETER keeps the exact value of an expression that overflows
+// its kind until it is stored or printed; one of a REAL expression is rounded
+// by the compiler (all values from gfortran).
+TEST(Intrinsic, UsesOfParameters) {
+  EXPECT_EQ(run({"INTEGER*8 L", "PARAMETER (K = 2147483647 + 1)", "L = K",
+                 "PRINT *, K, K/2, K .GT. 0, REAL(K), L",
+                 "N = 0", "DO I = 1, K/1073741824", "N = N + 1", "END DO",
+                 "PRINT *, N", "END"}).out,
+            " -2147483648  1073741824 T   2.14748365E+09           2147483648\n"
+            "           2\n");
+  EXPECT_EQ(run({"PARAMETER (NSEC = 60*60*24*365*100)", "X = NSEC",
+                 "PRINT *, X, NSEC/2, NSEC .GT. 0", "END"}).out,
+            "   3.15360000E+09  1576800000 T\n");
+  EXPECT_EQ(run({"INTEGER*2 K", "INTEGER*1 M", "PARAMETER (K = 200_2*200_2)",
+                 "PARAMETER (M = 100_1 + 100_1)", "PRINT *, K + 1, M/2",
+                 "END"}).out,
+            "       40001         100\n");
+  EXPECT_EQ(run({"PARAMETER (K = ACOS(0.5D0)*180/ACOS(-1D0))",
+                 "PARAMETER (L = ASIN(0.5D0)*180/ACOS(-1D0))",
+                 "PARAMETER (M = TAN(ATAN(10D0)), N = TAN(ATAN(2D0)))",
+                 "PRINT *, K, L, M, N", "END"}).out,
+            "          60          30          10           1\n");
+}
+
+// The parser uses the value of a PARAMETER that is the same for every kind
+// without an error, in lengths and bounds: the compiler, which finds the
+// kind, must not have another one (gfortran rejects the power).
+TEST(Intrinsic, ParameterOfAnyKindHasOneValue) {
+  expect_errors({
+      {{"PARAMETER (K = MIN(INT(300, EXPONENT(2.0))**7, 40))",
+        "CHARACTER*(K) C", "PRINT *, K, LEN(C)", "END"},
+       "line 1: the value of the PARAMETER 'K' exceeds the range of its "
+       "kind"},
+  }, 1);
+  // but may where a REAL expression is rounded in another way
+  EXPECT_EQ(run({"PARAMETER (L = ACOS(0.5D0)*180/ACOS(-1D0))",
+                 "PARAMETER (M = IBSET(INT(0, EXPONENT(8.)), 2) + L)",
+                 "PRINT *, M", "END"}).out,
+            "          64\n");
+}
+
+// The conversion of a constant argument that the parser does not fold.
+TEST(Intrinsic, RangeOfConstantConversions) {
+  expect_errors({
+      {{"X = 1", "PRINT *, INT(300 * GAMMA(1.0), 1)", "END"},
+       "line 2: constant expression exceeds the range of INTEGER*1"},
+      {{"INTEGER*8 K", "PARAMETER (K = FLOOR(3D9 * GAMMA(1D0)))", "END"},
+       "line 2: constant expression exceeds the range of INTEGER*4"},
+      {{"PRINT *, NINT(3D9 * GAMMA(1D0))", "END"},
+       "line 1: constant expression exceeds the range of INTEGER*4"},
+      {{"PRINT *, INT2(70000 * GAMMA(1.0))", "END"},
+       "line 1: constant expression exceeds the range of INTEGER*2"},
+  }, 1);
+  // not those of values known only at run time
+  EXPECT_EQ(run({"F(I) = INT(I, 1)", "X = 300", "PRINT *, INT(X, 1), F(300)",
+                 "PRINT *, INT(127 * GAMMA(1.0), 1), "
+                 "NINT(-2.5D0 * GAMMA(1D0))", "END"}).out,
+            "   44   44.0000000    \n  127          -3\n");
+}
+
+// The compiler checks the values for such a KIND, those of PARAMETERs also
+// when they are not used (gfortran rejects all of these).
+TEST(Intrinsic, RangeOfKindFoundByTheCompiler) {
+  expect_errors({
+      {{"PARAMETER (K = INT(300, EXPONENT(1.0)))", "END"},
+       "line 1: constant expression exceeds the range of INTEGER*1"},
+      {{"PARAMETER (K = INT(3, EXPONENT(4.0)))", "END"},
+       "line 1: invalid kind 3 for INTEGER in INT"},
+      {{"X = 1", "PRINT *, INT(-300, EXPONENT(1.0))", "END"},
+       "line 2: constant expression exceeds the range of INTEGER*1"},
+      {{"PRINT *, NINT(127.5, EXPONENT(1.0))", "END"},
+       "line 1: constant expression exceeds the range of INTEGER*1"},
+      {{"PRINT *, CEILING(70000.0, EXPONENT(2.0))", "END"},
+       "line 1: constant expression exceeds the range of INTEGER*2"},
+      {{"CHARACTER*300 C", "PRINT *, LEN(C, EXPONENT(1.0))", "END"},
+       "line 2: constant expression exceeds the range of INTEGER*1"},
+      {{"DIMENSION A(300)", "PRINT *, SIZE(A, 1, EXPONENT(1.0))", "END"},
+       "line 2: constant expression exceeds the range of INTEGER*1"},
+      {{"PRINT *, REAL(1D300, EXPONENT(8.0))", "END"},
+       "line 1: constant expression exceeds the range of REAL"},
+      {{"PRINT *, CMPLX(0, 1D300, EXPONENT(8.0))", "END"},
+       "line 1: constant expression exceeds the range of REAL"},
+      {{"INTEGER A(INT(300, EXPONENT(1.0)))", "PRINT *, SIZE(A)", "END"},
+       "line 2: constant expression exceeds the range of INTEGER*1"},
+  }, 1);
 }
 
 TEST(Intrinsic, RuntimeErrors) {

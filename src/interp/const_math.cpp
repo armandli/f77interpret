@@ -401,6 +401,15 @@ s::optional<Constant> fold_intrinsic(
     if (not s::isfinite(v.re) or not s::isfinite(v.im)) return s::nullopt;
   if (f == IF::EXP) return fold_exponential(type, x[0].re, x[0].im);
   Constant out;
+  // not wrapped around to the kind of the result
+  if (f == IF::FLOOR or f == IF::CEILING or f == IF::NINT) {
+    if (s::fabs(x[0].re) >= 0x1P62) return s::nullopt;
+    out.integer = static_cast<Int128>(
+        f == IF::FLOOR ? s::floor(x[0].re)
+                       : f == IF::NINT ? s::round(x[0].re)
+                                       : s::ceil(x[0].re));
+    return out;
+  }
   if (type.type != TY::COMPLEX) {
     if (x[0].re == 0 and is_odd(f)) return x[0];
     if (f == IF::COTAND) {

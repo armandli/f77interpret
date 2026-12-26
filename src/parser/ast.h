@@ -555,7 +555,9 @@ struct Intrinsic : ASTNode {
 // the folded value converted to type, when it can fold it: int_value for an
 // INTEGER constant, real_value for a REAL or DOUBLE one or, with imag_value,
 // a COMPLEX one. int_value is exact: that of PARAMETER (I = 2147483647 + 1)
-// is outside INTEGER*4, as in gfortran, and wraps around at run time.
+// is outside INTEGER*4, as in gfortran, and wraps around at run time. With
+// any_kind it is the value for every kind that a KIND argument not folded by
+// the parser may have (Parser::kind_free_int).
 struct Param : ASTNode {
   s::string_view name;
   ASTNode* value;
@@ -563,6 +565,7 @@ struct Param : ASTNode {
   s::optional<double> real_value;
   s::optional<double> imag_value;
   FunType type;
+  bool any_kind;
 
   Param(
       s::string_view name,
@@ -570,7 +573,7 @@ struct Param : ASTNode {
       FunType type,
       int label = kInvalidLabel)
     : ASTNode(label), name(name), value(value), int_value(), real_value(),
-      imag_value(), type(type) {}
+      imag_value(), type(type), any_kind(false) {}
   ~Param() override { delete_children(); }
   void take_children(s::vector<ASTNode*>& out) override {
     take(out, value);

@@ -673,6 +673,9 @@ void Compiler::run_tasks(s::size_t base) {
     break; case EK::TRANSFER:
       finish_transfer(task.type);
 
+    break; case EK::RANGE:
+      check_range(task.type);
+
     break; default:
       assert(false); // should never get here
     }
@@ -1190,10 +1193,51 @@ Compiler::Place Compiler::element_place(const Indexing& node) {
   return Place{array.type, PK::COMPUTED, 0, array.ref};
 }
 
+// Whether value is the one the parser found for the INTEGER PARAMETER node,
+// but for the bits past its kind.
+bool Compiler::same_value(const Constant& value, const Param& node) {
+  return wrap_int(static_cast<s::int64_t>(value.integer), node.type.size) ==
+         wrap_int(*node.int_value, node.type.size);
+}
+
+// Whether the parser and the compiler compute the same value for an INTEGER
+// constant expression that is no error: one of INTEGER constants, operations
+// and PARAMETERs that have one value. The parser computes REAL ones with the
+// functions of the platform, which may differ in the last digit.
+bool Compiler::is_exact(const ASTNode* node) {
+  s::vector<const ASTNode*> todo{node};
+  while (not todo.empty()) {
+    const ASTNode* n = todo.back();
+    todo.pop_back();
+    if (n == nullptr) continue;
+    if (type_of(n).type != TY::INTEGER) return false;
+    if (auto* var = dynamic_cast<const Var*>(n)) {
+      auto sym = mUnit.symbols->find(var->name);
+      if (not sym or not sym->get().is_param()) return false;
+      const Param& param = *sym->get().param;
+      auto it = mUnit.params.find(SymbolTable::key(var->name));
+      if (not param.int_value or it == mUnit.params.end() or
+          not it->second or not same_value(it->second->value, param))
+        return false;
+    }
+    // a KIND argument has its value from the compiler only
+    auto* call = dynamic_cast<const Call*>(n);
+    auto info = call != nullptr ? intrinsic(call->name) : s::nullopt;
+    s::size_t kind = info ? info->get().kind_index : 0;
+    s::vector<const ASTNode*> parts = operands(n);
+    for (s::size_t i = 0; i < parts.size(); ++i)
+      if (kind == 0 or i != kind) todo.push_back(parts[i]);
+  }
+  return true;
+}
+
 // Folds the value of a PARAMETER when it is defined, so a chain of them
 // does not recurse. What is not supported is an error only when used: the
-// parser may have folded the value (a reference to an intrinsic).
+// parser may have folded the value (a reference to an intrinsic). A
+// constant_error is one here.
 void Compiler::define_param(const Param& node) {
+  // 0: not the first one of its statement
+  if (node.line != 0) mLine = node.line;
   s::size_t tasks = mTasks.size();
   s::size_t code = mChunk.code.size();
   s::optional<ParamValue> param;
@@ -1214,8 +1258,16 @@ void Compiler::define_param(const Param& node) {
         if (type.varlen) type = FunType(TY::CHARACTER, value.value.length);
         value.value.length = static_cast<s::uint32_t>(type.size);
       }
+      // The parser found its value without the kinds for which the expression
+      // is an error, and has used it already, in lengths and bounds.
+      if (node.any_kind and not same_value(value.value, node) and
+          is_exact(node.value))
+        bad_constant("the value of the PARAMETER " + quoted(node.name) +
+                     " exceeds the range of its kind");
       param = ParamValue{value.value, type};
     }
+  } catch (const constant_error&) {
+    throw;
   } catch (const compile_error&) {
     mTasks.resize(tasks, ExprTask{nullptr, type, 0, EK::VISIT, IF::CONVERT});
     mOperands.clear();
