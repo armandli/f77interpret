@@ -283,6 +283,9 @@ protected:
     umap<const ASTNode*, BoundInfo> bounds;
     // the bounds that use a name which was neither an array nor a PARAMETER
     umap<s::string, s::vector<const ASTNode*>> names;
+    // those found unknown while a dummy argument of the statement function
+    // being parsed hides an intrinsic
+    s::vector<const ASTNode*> hidden;
   };
 
   // An operator of parse_expr whose right operand is not complete.
@@ -640,6 +643,15 @@ protected:
       const ASTNode* node,
       const Token& at,
       const ConstEnv& env = {}) const;
+  FunType kind_type(const ASTNode* node) const;
+  s::vector<const ASTNode*> open_nodes(const ASTNode* node) const;
+  const ASTNode* kind_argument(const Call& call) const;
+  FunType tried_type(const ASTNode* node, s::size_t size) const;
+  bool same_kinds(const ASTNode* node) const;
+  void fold_bounds(const Var& var, const Token& at) const;
+  s::optional<long long> kind_free_int(
+      const ASTNode* node,
+      const Token& at) const;
   // a folded INTEGER value outside INTEGER*kind
   [[noreturn]] void int_overflow(const Token& at, s::size_t kind) const {
     error(at, "constant expression exceeds the range of INTEGER*" +
@@ -704,6 +716,7 @@ protected:
   void keep_bound(const ASTNode* bound, s::optional<long long> value) const;
   int scan_bound(const ASTNode* bound) const;
   void forget_bounds(s::string_view name);
+  void forget_hidden_bounds();
   s::optional<long long> array_size(const Symbol& sym, const Token& at) const;
   void check_data_item(
       const ASTNode* item,
@@ -1033,6 +1046,9 @@ private:
   // the stacks of check_constants, kept to be reused
   mutable s::vector<Folded> mFoldValues;
   mutable s::vector<FoldTask> mFoldTasks;
+  // the types kind_free_int tries for the UNKNOWN nodes of an expression,
+  // empty outside it
+  mutable umap<const ASTNode*, FunType> mTriedTypes;
   // the bound past MAX_BOUND_CHAIN levels that bound_value did not fold
   mutable const ASTNode* mBoundCut = nullptr;
   mutable const ASTNode* mBoundUser = nullptr;  // the bound being folded
@@ -1053,6 +1069,7 @@ private:
   Token mEof;
   int mLabel;             // label of the current statement
   mutable int mBoundChain = 0;  // levels of the bounds being folded
+  mutable bool mAnyKind = false;  // kind_free_int found a value
   int mNesting = 0;       // NestingGuard levels and exponents open
   bool mInterface;        // parsing the bodies of an INTERFACE block
   // interactive session: mBounds is good for the next block; a failed block

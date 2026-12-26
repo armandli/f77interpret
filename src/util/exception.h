@@ -33,6 +33,12 @@ struct compile_error : s::exception {
   s::string msg;
 };
 
+// A constant expression without a valid value: an error also where the value
+// is not used.
+struct constant_error : compile_error {
+  using compile_error::compile_error;
+};
+
 // An error of the running program.
 struct execution_error : s::exception {
   explicit execution_error(s::string m) : msg(s::move(m)) {}

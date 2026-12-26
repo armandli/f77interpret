@@ -204,9 +204,9 @@ FunType Compiler::own_type(const ASTNode* node) {
   s::optional<FunType> sized =
       sized_type(type, type == TY::COMPLEX ? 2 * size : size);
   if (not sized)
-    error("invalid kind " +
-          s::to_string(static_cast<s::int64_t>(value.value.integer)) +
-          " for " + type_keyword(type) + " in " + call_name);
+    bad_constant("invalid kind " +
+                 s::to_string(static_cast<s::int64_t>(value.value.integer)) +
+                 " for " + type_keyword(type) + " in " + call_name);
   return *sized;
 }
 
@@ -234,6 +234,14 @@ void Compiler::visit_intrinsic(const Call& node, const IntrinsicInfo& info) {
                    : s::span<const DummyInfo>(),
         result);
   }
+  // what the parser did not check: the value for a KIND it did not fold
+  // (ICHAR(CHAR(200), 1) is -56) and the conversion of one it did not fold
+  bool late_kind = info.kind_index != 0 and info.kind_index < args.size() and
+                   node_type(&node).type == TY::UNKNOWN and f != IF::ICHAR;
+  if (late_kind or (result.type == TY::INTEGER and
+                    (f == IF::CONVERT or f == IF::NINT or f == IF::FLOOR or
+                     f == IF::CEILING)))
+    push_task(EK::RANGE, nullptr, result);
   switch (f) {
   case IF::INQUIRY:
     return visit_inquiry(name, args[0], result);
@@ -811,6 +819,22 @@ void Compiler::visit_out_of_range(
             static_cast<s::size_t>(to_integer ? size : -size));
   push_argument(args[0], value.type == TY::INTEGER ? WIDE
                                                    : FunType(TY::DOUBLE));
+}
+
+// The top operand, if it is a constant, fits type as the parser checks it.
+void Compiler::check_range(FunType type) const {
+  const Operand& top = mOperands.back();
+  if (top.kind != OK::CONSTANT) return;
+  FunType part = type.type == TY::COMPLEX ? real_of_size(type.size / 2) : type;
+  bool fits = type.type == TY::INTEGER
+      ? top.value.integer ==
+            wrap_int(static_cast<s::int64_t>(top.value.integer), type.size)
+      : not s::isinf(top.value.re) and not s::isinf(top.value.im);
+  if (not fits)
+    bad_constant("constant expression exceeds the range of " +
+                 (type.type == TY::INTEGER
+                      ? "INTEGER*" + s::to_string(type.size)
+                      : type_text(part)));
 }
 
 void Compiler::visit_transfer(

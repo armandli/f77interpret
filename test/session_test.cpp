@@ -221,6 +221,22 @@ TEST(SessionTest, LongerResultOfLaterEntry) {
             "abcdef abcdef");
 }
 
+// A PARAMETER without a valid value fails its block and stays undefined.
+TEST(SessionTest, KindFoundInTheSession) {
+  Session s = run("PARAMETER (K = INT(300, EXPONENT(1.0)))\n\n"
+                  "PARAMETER (K = INT(3, TRANSFER(3, 1)))\n\n"
+                  "PARAMETER (K = INT(5, EXPONENT(128.0)))\n\n"
+                  "PRINT *, K, INT(300, EXPONENT(1.0))\n\n"
+                  "PRINT *, K, INT(3000000000_8, TRANSFER(8, 1))\n");
+  EXPECT_EQ(s.out, "5 3000000000");
+  EXPECT_EQ(s.err,
+            "error: line 1: constant expression exceeds the range of "
+            "INTEGER*1\n"
+            "error: line 3: invalid kind 3 for INTEGER in INT\n"
+            "error: line 7: constant expression exceeds the range of "
+            "INTEGER*1\n");
+}
+
 // A redefinition that does not compile fails the blocks that reach it only.
 TEST(SessionTest, BrokenRedefinition) {
   Session s = run("SUBROUTINE S\nPRINT *, 'old'\nEND\n\nCALL S\n\n"

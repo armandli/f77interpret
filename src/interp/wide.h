@@ -5,11 +5,14 @@
 #include <cstddef>
 #include <cstdint>
 
+#include <algorithm>
 #include <bit>
 
 #include <alias.h>
 
 namespace f77i {
+
+__extension__ typedef __int128 Int128;
 
 // Arithmetic of twice the precision of REAL*8 for the values of constant
 // expressions, which gfortran rounds correctly (ADR-047, ADR-050).
@@ -73,20 +76,80 @@ inline double rounded(Wide w, s::size_t size, int n = 0) {
   return to_single(s::scalbn(mantissa, exponent + n));
 }
 
-struct WideComplex {
-  Wide re;
-  Wide im;
+// value * 2**exponent for intermediate results of any size: value.hi is 0 or
+// of a magnitude in [1, 2). The exponent has room for a power of a REAL*8
+// number to any INTEGER*8: about 2**74.
+struct Scaled {
+  Wide value;
+  Int128 exponent;
 };
 
-inline WideComplex operator*(WideComplex a, WideComplex b) {
-  return {a.re * b.re + -(a.im * b.im), a.re * b.im + a.im * b.re};
+inline Wide scaled_by(Wide w, int n) {
+  return {s::scalbn(w.hi, n), s::scalbn(w.lo, n)};
 }
 
-inline WideComplex operator/(WideComplex a, WideComplex b) {
-  Wide norm = b.re * b.re + b.im * b.im;
-  WideComplex n = a * WideComplex{b.re, -b.im};
-  return {n.re / norm, n.im / norm};
+// w * 2**n, w finite
+inline Scaled make_scaled(Wide w, Int128 n = 0) {
+  if (w.hi == 0) return {w, 0};
+  int k = s::ilogb(w.hi);
+  return {scaled_by(w, -k), n + k};
 }
+
+// Gives a and b one exponent and returns it. A value too small to add to the
+// other's bits only keeps its sign.
+inline Int128 align(Scaled& a, Scaled& b) {
+  if (a.value.hi == 0) return b.exponent;
+  if (b.value.hi == 0) return a.exponent;
+  Int128 n = s::max(a.exponent, b.exponent);
+  for (Scaled* x : {&a, &b})
+    x->value = scaled_by(
+        x->value, static_cast<int>(s::max<Int128>(x->exponent - n, -300)));
+  return n;
+}
+
+inline Scaled operator+(Scaled a, Scaled b) {
+  Int128 n = align(a, b);
+  return make_scaled(a.value + b.value, n);
+}
+
+inline Scaled operator-(Scaled a) { return {-a.value, a.exponent}; }
+
+inline Scaled operator*(Scaled a, Scaled b) {
+  return make_scaled(a.value * b.value, a.exponent + b.exponent);
+}
+
+// b is not 0
+inline Scaled operator/(Scaled a, Scaled b) {
+  return make_scaled(a.value / b.value, a.exponent - b.exponent);
+}
+
+inline double rounded(Scaled v, s::size_t size) {
+  // far outside the range of REAL*8
+  constexpr Int128 LIMIT = 10000;
+  return rounded(v.value, size,
+                 static_cast<int>(s::clamp(v.exponent, -LIMIT, LIMIT)));
+}
+
+template <typename T>
+struct ComplexOf {
+  T re;
+  T im;
+
+  friend ComplexOf operator+(ComplexOf a, ComplexOf b) {
+    return {a.re + b.re, a.im + b.im};
+  }
+  friend ComplexOf operator*(ComplexOf a, ComplexOf b) {
+    return {a.re * b.re + -(a.im * b.im), a.re * b.im + a.im * b.re};
+  }
+  friend ComplexOf operator/(ComplexOf a, ComplexOf b) {
+    T norm = b.re * b.re + b.im * b.im;
+    ComplexOf n = a * ComplexOf{b.re, -b.im};
+    return {n.re / norm, n.im / norm};
+  }
+};
+
+using WideComplex = ComplexOf<Wide>;
+using ScaledComplex = ComplexOf<Scaled>;
 
 } // namespace f77i
 

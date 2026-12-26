@@ -34,10 +34,16 @@ constexpr long long MIN_DATA_BUDGET = 64;
 constexpr long long CORNER_BUDGET = 1LL << 16;
 // type runs kept per DATA list; a longer alternation is not type checked
 constexpr s::size_t MAX_DATA_RUNS = 65536;
+// kind_free_int tries at most this many KIND arguments not folded, each with
+// every kind, in an expression of at most this many nodes
+constexpr s::size_t MAX_OPEN_KINDS = 3;
+constexpr s::size_t MAX_OPEN_NODES = 64;
 
 // Kind whose range an INTEGER result must fit: its own, default for
-// anything else.
+// anything else. One of UNKNOWN type (INT(N, KIND) with a KIND not folded
+// here) must fit the largest; the interpreter checks it against its own.
 s::size_t integer_kind(FunType type) {
+  if (type.type == TY::UNKNOWN) return 8;
   return type.type == TY::INTEGER ? type.size : default_size(TY::INTEGER);
 }
 
@@ -45,6 +51,30 @@ s::size_t integer_kind(FunType type) {
 // INTEGER
 bool integer_or_unknown(FunType type) {
   return type.type == TY::INTEGER or type.type == TY::UNKNOWN;
+}
+
+// Whether two constant expressions are written alike: KIND arguments with one
+// value.
+bool same_expr(const ASTNode* a, const ASTNode* b) {
+  if (a == nullptr or b == nullptr) return a == b;
+  if (auto* x = dynamic_cast<const Lit*>(a)) {
+    auto* y = dynamic_cast<const Lit*>(b);
+    return y != nullptr and x->value == y->value;
+  }
+  if (auto* x = dynamic_cast<const Var*>(a)) {
+    auto* y = dynamic_cast<const Var*>(b);
+    return y != nullptr and same_name(x->name, y->name);
+  }
+  if (auto* x = dynamic_cast<const UnaryOp*>(a)) {
+    auto* y = dynamic_cast<const UnaryOp*>(b);
+    return y != nullptr and x->op == y->op and same_expr(x->expr, y->expr);
+  }
+  if (auto* x = dynamic_cast<const Call*>(a)) {
+    auto* y = dynamic_cast<const Call*>(b);
+    return y != nullptr and same_name(x->name, y->name) and
+           s::ranges::equal(x->arguments, y->arguments, same_expr);
+  }
+  return false;
 }
 
 // The kind a DATA run keeps: INTEGER, REAL and COMPLEX values are range
@@ -461,7 +491,8 @@ s::optional<long long> Parser::const_int(
   }
   if (auto* c = dynamic_cast<const Call*>(node)) {
     if (not integer_or_unknown(c->rtype)) return s::nullopt;
-    return fold_intrinsic(*c, at, env);
+    s::optional<long long> value = fold_intrinsic(*c, at, env);
+    return value ? value : kind_free_int(c, at);
   }
   auto* b = dynamic_cast<const BinaryOp*>(node);
   if (b == nullptr or not integer_or_unknown(b->rtype)) return s::nullopt;
@@ -509,7 +540,9 @@ s::optional<long long> Parser::int_operation(
     // gfortran: "Result of exponentiation exceeds the range of INTEGER(4)"
     // for 2**31 and 3**20, but 2**32 and any other power whose exponent is
     // the kind's bit count or more is 2**31, without an error
-    s::size_t kind = integer_kind(op.rtype);
+    FunType type = kind_type(&op);
+    if (type.type == TY::UNKNOWN) return kind_free_int(&op, at);
+    s::size_t kind = integer_kind(type);
     long long bits = static_cast<long long>(8 * kind);
     if (*r >= bits)
       return bits == 64 ? s::nullopt : s::optional(1LL << (bits - 1));
@@ -524,6 +557,162 @@ s::optional<long long> Parser::int_operation(
   }
   if (overflowed) return s::nullopt;
   return out;
+}
+
+// The type of node, that of the kind being tried by kind_free_int for one
+// whose KIND argument is not folded.
+FunType Parser::kind_type(const ASTNode* node) const {
+  FunType type = node_type(node);
+  if (type.type != TY::UNKNOWN or mTriedTypes.empty()) return type;
+  auto it = mTriedTypes.find(node);
+  return it == mTriedTypes.end() ? type : it->second;
+}
+
+// The nodes of node, operands before what uses them, without KIND arguments;
+// none if there are more than MAX_OPEN_NODES or one whose type is UNKNOWN is
+// not a reference or operation.
+s::vector<const ASTNode*> Parser::open_nodes(const ASTNode* node) const {
+  s::vector<const ASTNode*> out;
+  s::vector<const ASTNode*> todo{node};
+  while (not todo.empty()) {
+    const ASTNode* n = todo.back();
+    todo.pop_back();
+    if (n == nullptr) continue;
+    if (out.size() == MAX_OPEN_NODES) return {};
+    out.push_back(n);
+    auto* call = dynamic_cast<const Call*>(n);
+    if (call != nullptr ? not any_intrinsic_of(call->name, resolve(call->name))
+                        : node_type(n).type == TY::UNKNOWN and
+                          dynamic_cast<const UnaryOp*>(n) == nullptr and
+                          dynamic_cast<const BinaryOp*>(n) == nullptr)
+      return {};
+    const ASTNode* kind = call != nullptr ? kind_argument(*call) : nullptr;
+    for (const ASTNode* part : operands(n))
+      if (part != kind) todo.push_back(part);
+  }
+  s::ranges::reverse(out);
+  return out;
+}
+
+// The KIND argument of a reference to an intrinsic, nullptr without one.
+const ASTNode* Parser::kind_argument(const Call& call) const {
+  s::size_t i =
+      any_intrinsic_of(call.name, resolve(call.name))->get().kind_index;
+  return i != 0 and i < call.arguments.size() ? call.arguments[i] : nullptr;
+}
+
+// The type of an UNKNOWN node of open_nodes when size is that of its KIND
+// argument, 0 without one; those of its operands are in mTriedTypes.
+FunType Parser::tried_type(const ASTNode* node, s::size_t size) const {
+  if (auto* u = dynamic_cast<const UnaryOp*>(node)) return kind_type(u->expr);
+  if (auto* b = dynamic_cast<const BinaryOp*>(node))
+    return arith_type(kind_type(b->left), kind_type(b->right));
+  auto* call = static_cast<const Call*>(node);
+  const IntrinsicInfo& in =
+      any_intrinsic_of(call->name, resolve(call->name))->get();
+  if (size != 0)
+    return in.fixed.type == TY::INTEGER ? FunType(TY::INTEGER, size)
+                                        : FunType(TY::UNKNOWN);
+  s::vector<FunType> types;
+  for (const ASTNode* arg : call->arguments) types.push_back(kind_type(arg));
+  // IAND(Z'F', J) has the type of J, as in call_type
+  if (types.size() > 1 and is_boz(call->arguments[0])) types[0] = types[1];
+  return intrinsic_result(in, types);
+}
+
+// Whether the arguments that must have one kind (IOR) have it when the types
+// in mTriedTypes are those of the UNKNOWN nodes; node may be no reference.
+bool Parser::same_kinds(const ASTNode* node) const {
+  auto* call = dynamic_cast<const Call*>(node);
+  if (call == nullptr) return true;
+  const IntrinsicInfo& in =
+      any_intrinsic_of(call->name, resolve(call->name))->get();
+  s::size_t size = 0;
+  for (s::size_t i = 0;
+       i < s::min<s::size_t>(in.same_kind, call->arguments.size()); ++i) {
+    const ASTNode* arg = call->arguments[i];
+    if (arg == nullptr or is_boz(arg)) continue;
+    s::size_t own = kind_type(arg).size;
+    if (size != 0 and own != size) return false;
+    size = own;
+  }
+  return true;
+}
+
+// Value of an INTEGER constant expression that const_int does not fold
+// because of KIND arguments not folded here (EXPONENT(8.0)), if it is the
+// same for every kind they may have: IBSET(INT(0, K), 2) is 4 for all,
+// NOT(INT(0, K)) -1, ISHFT(INT(-1, K), -1) unknown. A kind for which the
+// expression is an error does not count; an error for all is reported.
+// const_int asks for each reference and power by itself, so its callers need
+// this only for a whole expression (INT(Z'FF', K)*0).
+s::optional<long long> Parser::kind_free_int(
+    const ASTNode* node,
+    const Token& at) const
+{
+  constexpr s::size_t SIZES[] = {1, 2, 4, 8};
+  if (not mTriedTypes.empty() or mBoundCut != nullptr or
+      not integer_or_unknown(node_type(node)))
+    return s::nullopt;
+  s::vector<const ASTNode*> args;
+  // the UNKNOWN nodes, each with the number of its KIND argument in args
+  s::vector<s::pair<const ASTNode*, s::optional<s::size_t>>> open;
+  s::vector<const ASTNode*> nodes = open_nodes(node);
+  for (const ASTNode* n : nodes) {
+    if (node_type(n).type != TY::UNKNOWN) continue;
+    open.emplace_back(n, s::nullopt);
+    auto* call = dynamic_cast<const Call*>(n);
+    const ASTNode* arg = call != nullptr ? kind_argument(*call) : nullptr;
+    if (arg == nullptr) continue;
+    s::size_t i = 0;
+    while (i < args.size() and not same_expr(args[i], arg)) ++i;
+    if (i == args.size()) args.push_back(arg);
+    if (args.size() > MAX_OPEN_KINDS) return s::nullopt;
+    open.back().second = i;
+  }
+  if (args.empty()) return s::nullopt;
+  // The bounds of other arrays do not depend on the kinds tried: they are
+  // folded first, errors in them reported once, and only looked up below.
+  for (const ASTNode* n : nodes) {
+    if (auto* v = dynamic_cast<const Var*>(n)) fold_bounds(*v, at);
+    if (mBoundCut != nullptr) return s::nullopt;
+  }
+  s::optional<long long> value;
+  s::optional<syntax_error> failed;
+  bool same = true;
+  for (s::size_t trial = 0; same and trial < 1UZ << (2 * args.size());
+       ++trial) {
+    mTriedTypes.clear();
+    for (auto [n, i] : open)
+      mTriedTypes.emplace(
+          n, tried_type(n, i ? SIZES[trial >> (2 * *i) & 3] : 0));
+    if (not s::ranges::all_of(nodes, [&](const ASTNode* n) {
+          return same_kinds(n);
+        }))
+      continue;
+    try {
+      s::optional<long long> n = const_int(node, at);
+      same = n and (not value or *n == *value);
+      value = n;
+    } catch (const syntax_error& e) {
+      failed = e;
+    }
+  }
+  mTriedTypes.clear();
+  if (not same) return s::nullopt;
+  if (not value and failed) throw *failed;
+  if (value) mAnyKind = true;
+  return value;
+}
+
+// Folds the bounds of the array var, if it is one, into mBounds.
+void Parser::fold_bounds(const Var& var, const Token& at) const {
+  auto sym = mSymbols->find(var.name);
+  if (not sym or not sym->get().is_array()) return;
+  for (const ASTNode* dim : *sym->get().dims)
+    if (auto* bound = dynamic_cast<const Bound*>(dim))
+      for (const ASTNode* part : {bound->lower, bound->upper})
+        if (mBoundCut == nullptr) bound_value(part, at);
 }
 
 // Value of a constant REAL or INTEGER expression of literals, PARAMETERs,
@@ -1072,7 +1261,8 @@ s::optional<long long> Parser::fold_intrinsic(
     const Token& at,
     const ConstEnv& env) const
 {
-  s::size_t kind = integer_kind(call.rtype);
+  FunType type = kind_type(&call);
+  s::size_t kind = integer_kind(type);
   auto intrinsic = any_intrinsic_of(call.name, resolve(call.name));
   if (not intrinsic) return s::nullopt;
   if (s::optional<long long> value = inquiry(call, *intrinsic)) {
@@ -1087,9 +1277,11 @@ s::optional<long long> Parser::fold_intrinsic(
   if (is_int_conversion(call.name)) {
     // the result kind, from a KIND argument (call_type): INT(Z'FFFF', 2)
     // takes the low 16 bits, -1; INT(Z'100000001', 8) all 64 (ADR-041)
-    if (is_boz(args[0]))
+    if (is_boz(args[0])) {
+      if (type.type == TY::UNKNOWN) return s::nullopt;
       return sign_extended(
           boz_bits(static_cast<const Lit*>(args[0])->value), kind);
+    }
     // one of the two folds, by the argument's type: trying both would
     // double the work at every nesting level
     if (integer_or_unknown(first)) {
@@ -1146,7 +1338,7 @@ s::optional<long long> Parser::int_intrinsic_value(
     const Token& at) const
 {
   s::string name = SymbolTable::key(call.name);
-  s::size_t kind = integer_kind(call.rtype);
+  s::size_t kind = integer_kind(kind_type(&call));
   long long a = values[0];
   long long b = values.size() > 1 ? values[1] : 0;
   if (name == "MAX" or name == "MAX0")
@@ -1154,6 +1346,16 @@ s::optional<long long> Parser::int_intrinsic_value(
   if (name == "MIN" or name == "MIN0")
     return *s::min_element(values.begin(), values.end());
   if (name.starts_with("SELECTED")) return selected_kind(name, values);
+  // the low bytes; not those of a longer type, which gfortran leaves
+  // undefined, nor with SIZE, which makes an array
+  if (name == "TRANSFER") {
+    FunType from = kind_type(call.arguments[0]);
+    FunType to = kind_type(call.arguments[1]);
+    if (values.size() != 2 or from.type != TY::INTEGER or
+        to.type != TY::INTEGER or to.size > from.size)
+      return s::nullopt;
+    return sign_extended(static_cast<unsigned long long>(a), to.size);
+  }
   // gfortran: "Result of IABS overflows its kind", "Result of DIM
   // overflows its kind"; SIGN is exact like the operators
   auto fitting = [&](long long v) {
@@ -1182,9 +1384,8 @@ s::optional<long long> Parser::int_intrinsic_value(
   // counts of the argument's bits are default INTEGERs
   bool count = name == "POPCNT" or name == "POPPAR" or name == "LEADZ" or
                name == "TRAILZ";
-  s::optional<long long> value =
-      fold_bits(name, values,
-                count ? integer_kind(node_type(call.arguments[0])) : kind);
+  FunType type = kind_type(count ? call.arguments[0] : &call);
+  s::optional<long long> value = fold_bits(name, values, integer_kind(type));
   // gfortran: "'pos' at (1) must be less than BIT_SIZE('i')", "The absolute
   // value of SHIFT at (1) must be less than or equal to BIT_SIZE('I')",
   // "... to SIZE at (2)" for ISHFTC(1, 5, 4)
@@ -1194,6 +1395,8 @@ s::optional<long long> Parser::int_intrinsic_value(
                                  "SHIFTA", "SHIFTL", "SHIFTR"})
       if (name == shift)
         error(at, "bit position or count of " + name + " is out of range");
+  // out of range for the largest kind is so for all; the value may differ
+  if (type.type == TY::UNKNOWN) return s::nullopt;
   return value;
 }
 
@@ -1209,6 +1412,11 @@ s::optional<long long> Parser::bound_value(
   if (bound == nullptr) return 1;
   // a name alone is used as a scalar for good: no array or PARAMETER later
   if (is_leaf(bound)) return const_int(bound, at);
+  // kind_free_int folded it already, or found it to be a cycle
+  if (not mTriedTypes.empty()) {
+    auto it = mBounds.bounds.find(bound);
+    return it == mBounds.bounds.end() ? s::nullopt : it->second.value;
+  }
   BoundInfo& info = mBounds.bounds[bound];
   if (mBoundUser != nullptr) info.users.push_back(mBoundUser);
   if (info.folded) return info.value;
@@ -1238,7 +1446,9 @@ s::optional<long long> Parser::fold_bound_chain(
       keep_bound(next, value);  // a cycle
     }
     open.pop_back();
-    if (open.empty()) return value;
+    if (not open.empty()) continue;
+    mBoundCut = nullptr;
+    return value;
   }
 }
 
@@ -1256,25 +1466,34 @@ s::optional<long long> Parser::fold_bound(
   const ASTNode* user = s::exchange(mBoundUser, bound);
   mBoundChain += levels;
   s::optional<long long> value = const_int(bound, at);
+  if (not value) value = kind_free_int(bound, at);
   mBoundChain -= levels;
   mBoundUser = user;
   if (value or mBoundCut == nullptr) keep_bound(bound, value);
   return value;
 }
 
-// Keeps what a bound folded to; not that it is unknown while a dummy argument
-// of the statement function being parsed hides an intrinsic, which the bound
-// may reference.
+// Keeps what a bound folded to; that it is unknown only to the end of the
+// statement function being parsed if a dummy argument of that hides an
+// intrinsic, which the bound may reference.
 void Parser::keep_bound(
     const ASTNode* bound,
     s::optional<long long> value) const
 {
-  if (not value)
-    for (s::string_view arg : mStmtArgs)
-      if (find_intrinsic(arg) or find_gnu_intrinsic(arg)) return;
+  if (not value and s::ranges::any_of(mStmtArgs, [](s::string_view arg) {
+        return find_intrinsic(arg) or find_gnu_intrinsic(arg);
+      }))
+    mBounds.hidden.push_back(bound);
   BoundInfo& info = mBounds.bounds[bound];
   info.value = value;
   info.folded = true;
+}
+
+// At the end of a statement function: see keep_bound.
+void Parser::forget_hidden_bounds() {
+  for (const ASTNode* bound : mBounds.hidden)
+    mBounds.bounds[bound].folded = false;
+  mBounds.hidden.clear();
 }
 
 // Notes that the value of bound depends on the names in it which are neither

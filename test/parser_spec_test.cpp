@@ -1063,6 +1063,78 @@ TEST_F(ParserSpecTest, IntKindResults) {
             2u);
 }
 
+// interp-const-followups: TRANSFER of INTEGER constants is folded, so a KIND
+// from it types and checks the reference like a literal one, also in
+// declarations that nothing uses. The value for a KIND not folded here
+// (EXPONENT) is not checked against INTEGER*4.
+TEST_F(ParserSpecTest, TransferAsKindArgument) {
+  static const struct {
+    const char* expr;
+    std::size_t size;
+  } SIZES[] = {
+    {"INT(3000000000_8, TRANSFER(8, 1))", 8},
+    {"INT(-128, TRANSFER(1, 1))", 1},
+    {"INT(INT(300, TRANSFER(2, 1)), TRANSFER(8_8, 1))", 8},
+    {"INT(3, KIND=TRANSFER(2, 1_2))", 2},
+    {"NINT(2.5, TRANSFER(2, 1)) * INT(3, TRANSFER(1, 1))", 2},
+    {"ICHAR('A', TRANSFER(1, 1))", 1},
+    {"LEN('AB', TRANSFER(8, 1))", 8},
+    {"INDEX('AB', 'B', KIND=TRANSFER(2, 1))", 2},
+    {"REAL(1, TRANSFER(8, 1)) / 3", 8},
+    {"CMPLX(1.0, 2.0, TRANSFER(8, 1))", 16},
+  };
+  for (const auto& c : SIZES)
+    EXPECT_EQ(expr_type(parse_expr(c.expr)).size, c.size) << c.expr;
+  EXPECT_EQ(expr_type(parse_expr("LOGICAL(.TRUE., TRANSFER(1, 1))", {},
+                                 "LOGICAL")).size, 1u);
+  static const struct {
+    const char* value;
+    long long n;
+  } VALUES[] = {
+    {"INT(3000000000_8, TRANSFER(8, 1))", 3000000000},
+    {"INT(3000000000_8, EXPONENT(128.0))", 3000000000},
+    {"INT(3, TRANSFER(8, 1))**30", 205891132094649},
+    {"ABS(INT(-3000000000_8, EXPONENT(128.0)))", 3000000000},
+    {"INT(100, TRANSFER(1, 1)) * 2", 200},
+    {"INT(Z'FF', TRANSFER(1, 1))", -1},
+    {"TRANSFER(300, 1_1)", 44},
+    {"TRANSFER(-1_8, 1)", -1},
+  };
+  for (const auto& c : VALUES) {
+    mTree = parse(source({
+        "INTEGER*8 L", std::string("PARAMETER (L = ") + c.value + ")", "END"}));
+    EXPECT_EQ(symbols(*mTree).find("L")->get().param->int_value, c.n)
+        << c.value;
+  }
+  expect_errors({
+    {{"PARAMETER (K = INT(300, TRANSFER(1, 1)))"},
+     "line 1: constant expression exceeds the range of INTEGER*1"},
+    {{"X = 1", "K = INT(-129, TRANSFER(1, 1))"},
+     "line 2: constant expression exceeds the range of INTEGER*1"},
+    {{"K = INT(INT(300, TRANSFER(2, 1)), 1)"},
+     "line 1: constant expression exceeds the range of INTEGER*1"},
+    {{"PRINT *, INT(100, TRANSFER(1, 1)) + INT(100, TRANSFER(1, 1))"},
+     "line 1: constant expression exceeds the range of INTEGER*1"},
+    {{"X = REAL(1D300, TRANSFER(4, 1))"},
+     "line 1: constant expression exceeds the range of REAL"},
+    {{"INTEGER B", "INTEGER A(INT(5, TRANSFER(3, 1)))"},
+     "line 2: invalid kind 3 for INTEGER in INT"},
+    {{"X = REAL(1, TRANSFER(5, 1))"},
+     "line 1: invalid kind 5 for REAL in REAL"},
+    {{"CHARACTER*(INT(300, TRANSFER(1, 1))) C"},
+     "line 1: constant expression exceeds the range of INTEGER*1"},
+    {{"K = 8", "I = INT(7, TRANSFER(K, 1))"},
+     "line 2: KIND argument of INT must be a constant"},
+    // no guess where the value depends on a KIND not folded here
+    {{"CHARACTER*(ISHFT(INT(100, EXPONENT(8.0)), 1)) C"},
+     "line 1: CHARACTER length must be a constant INTEGER expression"},
+    {{"CHARACTER*(INT(Z'FF', EXPONENT(8.0))) C"},
+     "line 1: CHARACTER length must be a constant INTEGER expression"},
+    {{"CHARACTER*(IBSET(INT(0, EXPONENT(8.0)), 70)) C"},
+     "line 1: bit position or count of IBSET is out of range"},
+  });
+}
+
 // parser-type-followups, gfortran -std=legacy (checked with KIND()): a
 // KIND argument types REAL, AINT, ANINT (REAL*KIND), CMPLX (COMPLEX of
 // twice KIND bytes), ICHAR, LEN and INDEX (INTEGER*KIND).

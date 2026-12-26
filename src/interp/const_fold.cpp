@@ -23,17 +23,21 @@ void append_as(s::string& out, T value) {
   out.append(bytes, sizeof(T));
 }
 
-// a*b + sign*c*d as the double nearest to the exact value and a rest that
-// has the sign of what is left of it: enough for rounded() to be exact too.
-Wide sum_of_products(double a, double b, double sign, double c, double d) {
-  double first = a * b;
-  double second = sign * (c * d);
+Scaled exactly(double v) { return make_scaled(Wide{v, 0}); }
+
+// a*b + c*d of doubles as the double nearest to the exact value and a rest
+// that has the sign of what is left of it: enough for rounded() to be exact
+// too.
+Scaled sum_of_products(Scaled a, Scaled b, Scaled c, Scaled d) {
+  Scaled first = a * b;
+  Scaled second = c * d;
+  Int128 exponent = align(first, second);
   // the terms as a sum of doubles whose bits do not overlap, the smallest
   // first (Shewchuk)
   double parts[4];
   s::size_t count = 0;
-  for (double term : {first, s::fma(a, b, -first), second,
-                      s::fma(sign * c, d, -second)}) {
+  for (double term : {first.value.hi, first.value.lo, second.value.hi,
+                      second.value.lo}) {
     s::size_t kept = 0;
     for (s::size_t i = 0; i < count; ++i) {
       Wide sum = two_sum(term, parts[i]);
@@ -43,7 +47,7 @@ Wide sum_of_products(double a, double b, double sign, double c, double d) {
     if (term != 0) parts[kept++] = term;
     count = kept;
   }
-  if (count == 0) return {first + second, 0};
+  if (count == 0) return {{first.value.hi + second.value.hi, 0}, 0};
   Wide sum{parts[--count], 0};
   while (count > 0 and sum.lo == 0)
     sum = two_sum(sum.hi, parts[--count]);
@@ -52,7 +56,7 @@ Wide sum_of_products(double a, double b, double sign, double c, double d) {
     double next = sum.hi + 2 * sum.lo;
     if (next - sum.hi == 2 * sum.lo) sum = {next, -sum.lo};
   }
-  return sum;
+  return make_scaled(sum, exponent);
 }
 
 template <typename T>
@@ -144,10 +148,10 @@ s::optional<Constant> fold_real(
   Constant out;
   if (int_power) {
     if (b.integer != static_cast<s::int64_t>(b.integer)) return s::nullopt;
-    Wide w = power(Wide{1, 0}, Wide{a.re, 0},
-                   static_cast<s::int64_t>(b.integer));
-    if (not s::isfinite(w.hi) or not s::isfinite(w.lo)) return s::nullopt;
-    out.re = rounded(w, size);
+    if (not s::isfinite(a.re) or (a.re == 0 and b.integer < 0))
+      return s::nullopt;
+    out.re = rounded(power(exactly(1), exactly(a.re),
+                           static_cast<s::int64_t>(b.integer)), size);
   } else if (op == BOP::DIV and b.re == 0) {
     return s::nullopt;
   } else if (size == 4) {
@@ -170,58 +174,50 @@ s::optional<Constant> fold_complex(
     const Constant& b,
     bool int_power)
 {
-  WideComplex x{{a.re, 0}, {a.im, 0}};
-  WideComplex y{{b.re, 0}, {b.im, 0}};
-  WideComplex z{};
-  int exponent = 0;         // of 2, z's scale
+  for (double v : {a.re, a.im, b.re, b.im})
+    if (not s::isfinite(v)) return s::nullopt;
+  ScaledComplex x{exactly(a.re), exactly(a.im)};
+  ScaledComplex y{exactly(b.re), exactly(b.im)};
+  ScaledComplex z{};
   switch (op) {
   case BOP::ADD:
-    z = {x.re + y.re, x.im + y.im};
+    z = x + y;
 
   break; case BOP::SUB:
-    z = {x.re + -y.re, x.im + -y.im};
+    z = x + ScaledComplex{-y.re, -y.im};
 
   break; case BOP::MUL:
-    z = {sum_of_products(a.re, b.re, -1, a.im, b.im),
-         sum_of_products(a.re, b.im, 1, a.im, b.re)};
+    z = {sum_of_products(x.re, y.re, -x.im, y.im),
+         sum_of_products(x.re, y.im, x.im, y.re)};
 
-  break; case BOP::DIV: {
-    // the squares of the parts of y stay in range
-    double large = s::fmax(s::fabs(b.re), s::fabs(b.im));
-    if (large == 0 or not s::isfinite(large)) return s::nullopt;
-    if (int n = s::ilogb(large); n > 500 or n < -500) {
-      exponent = -n;
-      y = {{s::scalbn(b.re, -n), 0}, {s::scalbn(b.im, -n), 0}};
-    }
+  break; case BOP::DIV:
+    if (b.re == 0 and b.im == 0) return s::nullopt;
     z = x / y;
-  }
 
   break; default:
     if (not int_power) {
       Complex<double> w = pow_complex(Complex<double>{a.re, a.im},
                                       Complex<double>{b.re, b.im});
-      z = {{w.re, 0}, {w.im, 0}};
-    } else if (b.integer == static_cast<s::int64_t>(b.integer)) {
-      z = power(WideComplex{{1, 0}, {0, 0}}, x,
+      if (not s::isfinite(w.re) or not s::isfinite(w.im)) return s::nullopt;
+      z = {exactly(w.re), exactly(w.im)};
+    } else if (b.integer == static_cast<s::int64_t>(b.integer) and
+               (b.integer >= 0 or a.re != 0 or a.im != 0)) {
+      z = power(ScaledComplex{exactly(1), exactly(0)}, x,
                 static_cast<s::int64_t>(b.integer));
     } else {
       return s::nullopt;
     }
   }
-  for (double v : {z.re.hi, z.re.lo, z.im.hi, z.im.lo})
-    if (not s::isfinite(v)) return s::nullopt;
   Constant out;
-  out.re = rounded(z.re, part, exponent);
-  out.im = rounded(z.im, part, exponent);
-  if (op == BOP::MUL or op == BOP::DIV) {
-    // gfortran: a real part that is too small is 0 without its sign, and
-    // then an imaginary one too; alone the imaginary one keeps its sign
-    if (out.im == 0) out.im = s::copysign(0, z.im.hi);
-    if (out.re == 0 and ((a.re != 0 and b.re != 0) or
-                         (a.im != 0 and b.im != 0))) {
-      out.re = 0;
-      if (out.im == 0) out.im = 0;
-    }
+  out.re = rounded(z.re, part);
+  out.im = rounded(z.im, part);
+  // gfortran: a real part below the smallest denormal number is 0 without
+  // its sign, and then an imaginary one that is 0, too; alone the imaginary
+  // one is rounded and keeps its sign
+  if (out.im == 0) out.im = s::copysign(0, z.im.value.hi);
+  if (z.re.value.hi != 0 and z.re.exponent < (part == 4 ? -149 : -1074)) {
+    out.re = 0;
+    if (out.im == 0) out.im = 0;
   }
   return out;
 }

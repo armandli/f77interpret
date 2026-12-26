@@ -14,8 +14,9 @@ namespace f77i {
 // The value of the function f of constants of type type where the native's may
 // differ from the one gfortran folds (ADR-050): of an elementary function
 // from about 100 bits, rounded once to type or, for ABS of a COMPLEX value, to
-// its parts' kind; of an INTEGER one exact. nullopt for others, and where 100
-// bits are not enough: a huge angle, a result that is not finite.
+// its parts' kind; of an INTEGER one, and of FLOOR, CEILING and NINT, exact.
+// nullopt for others, and where 100 bits are not enough: a huge angle, a
+// result that is not finite.
 s::optional<Constant> fold_intrinsic(
     IF f,
     FunType type,
