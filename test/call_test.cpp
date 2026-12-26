@@ -82,8 +82,8 @@ TEST(Call, CompileErrors) {
       {{"F(X) = G(X)", "G(X) = F(X)", "Y = F(1.0)", "END"},
        "line 1: the statement function 'F' refers to itself"},
       {{"CALL S", "END", "SUBROUTINE S", "REAL A(2,2)",
-        "PRINT *, TRANSPOSE(A)", "END"},
-       "line 5: the intrinsic function 'TRANSPOSE' is not supported yet"}}, 1);
+        "PRINT *, A(TRANSPOSE(A))", "END"},
+       "line 5: an array as a subscript is not supported yet"}}, 1);
 }
 
 // No more than gfortran -fcheck=recursion allows.

@@ -143,13 +143,6 @@ TEST(ArrayExpression, ReductionErrors) {
   expect_errors({
       {{"REAL A(3)", "X = SUM(A, 2)"},
        "line 2: the array argument of SUM has no dimension 2"},
-      {{"REAL A(2,3)", "PRINT *, MAXVAL(A, DIM=2)"},
-       "line 2: a dimension of an array with more than one in 'MAXVAL' is "
-       "not supported yet"},
-      {{"REAL A(3)", "PRINT *, MAXLOC(A)"},
-       "line 2: 'MAXLOC' without a dimension is not supported yet"},
-      {{"REAL A(3)", "PRINT *, FINDLOC(A, 1.0, A .GT. 0)"},
-       "line 2: 'FINDLOC' without a dimension is not supported yet"},
       {{"REAL A(3)", "X = SUM(A, FOO=1)"},
        "line 2: 'SUM' has no argument 'FOO'"},
       {{"REAL A(3)", "X = SUM(A, ARRAY=A)"},
@@ -182,38 +175,6 @@ TEST(ArrayExpression, ReductionErrors) {
        "line 2: the array 'A' has no dimension 2"},
       {{"PRINT *, IS_CONTIGUOUS(X)"},
        "line 1: argument of IS_CONTIGUOUS must be an array"}});
-}
-
-// What functions with array results are to give comes later.
-TEST(ArrayExpression, NoArrayResultsYet) {
-  for (std::string name : {"MATMUL(A, A)", "TRANSPOSE(A)", "CSHIFT(A, 1)",
-                           "SPREAD(A, 1, 2)"})
-    expect_errors({{{"REAL A(2,2)", "A = " + name},
-                    "line 2: the intrinsic function '" +
-                        name.substr(0, name.find('(')) +
-                        "' is not supported yet"}});
-  // also within what cannot use one: the reference is what is not supported
-  struct Within {
-    std::string expression;
-    std::string what;
-  };
-  std::string matmul = "the intrinsic function 'MATMUL'";
-  for (const Within& c : std::initializer_list<Within>{
-           {"SUM(MATMUL(A, A))", matmul},
-           {"MATMUL(A, A)*2.0", matmul},
-           {"-MATMUL(A, A)", matmul},
-           {"DOT_PRODUCT(K, MATMUL(A, K))", matmul},
-           {"SIZE(MATMUL(A, A))", matmul},
-           {"SUM(A, MASK=MATMUL(A, A) .GT. 1.0)", matmul},
-           {"MAXVAL(SHAPE(A))", "the intrinsic function 'SHAPE'"},
-           {"SUM(SUM(A, 1))",
-            "a dimension of an array with more than one in 'SUM'"},
-           {"ANY(MAXLOC(K) .EQ. 3)", "'MAXLOC' without a dimension"},
-           {"UBOUND(K + 1)", "'UBOUND' without a dimension"},
-           {"SUM(TRANSFER(A, K))", "this form of 'TRANSFER'"}})
-    expect_errors({{{"REAL A(2,2)", "INTEGER K(2)",
-                     "PRINT *, " + c.expression},
-                    "line 3: " + c.what + " is not supported yet"}});
 }
 
 TEST(ArrayExpression, Code) {

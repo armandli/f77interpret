@@ -98,6 +98,10 @@ namespace f77i {
   F77I_FUNCTION(CONVERT) F77I_FUNCTION(INQUIRY) F77I_FUNCTION(IS_CONTIGUOUS)  \
   F77I_FUNCTION(SIZEOF) F77I_FUNCTION(SIZE) F77I_FUNCTION(LBOUND)             \
   F77I_FUNCTION(UBOUND)                                                       \
+  /* the value is an array */                                                 \
+  F77I_FUNCTION(CSHIFT) F77I_FUNCTION(EOSHIFT) F77I_FUNCTION(MATMUL)          \
+  F77I_FUNCTION(PACK) F77I_FUNCTION(RESHAPE) F77I_FUNCTION(SHAPE)             \
+  F77I_FUNCTION(SPREAD) F77I_FUNCTION(TRANSPOSE) F77I_FUNCTION(UNPACK)        \
   F77I_FUNCTION(TRANSFER)
 
 enum class IF : s::uint8_t {
@@ -111,6 +115,58 @@ enum class IF : s::uint8_t {
 constexpr bool uses_state(IF f) {
   return f >= IF::ACCESS and f <= IF::UNLINK;
 }
+
+// Whether the value of f is one for a whole array, or, with DIM, for each line
+// of it along that dimension: a number, or a position.
+constexpr bool is_location(IF f) {
+  return f == IF::MAXLOC or f == IF::MINLOC or f == IF::FINDLOC;
+}
+constexpr bool is_reduction(IF f) {
+  switch (f) {
+  case IF::ALL: case IF::ANY: case IF::COUNT: case IF::IALL: case IF::IANY:
+  case IF::IPARITY: case IF::MAXVAL: case IF::MINVAL: case IF::NORM2:
+  case IF::PARITY: case IF::PRODUCT: case IF::SUM:
+    return true;
+
+  default:
+    return is_location(f);
+  }
+}
+// Whether the value of a reference to f is an array, or that of some is.
+constexpr bool may_be_array(IF f) {
+  return is_reduction(f) or f == IF::LBOUND or f == IF::UBOUND or
+         f >= IF::CSHIFT;
+}
+
+// The slots that PRODUCE pops for f; its other arguments are arrays.
+constexpr s::size_t product_slots(IF f) {
+  switch (f) {
+  // a scalar SOURCE, as a Ref; DIM and NCOPIES
+  case IF::SPREAD:
+  // SHIFT, a scalar BOUNDARY, as a Ref; DIM
+  case IF::EOSHIFT:
+  // the bytes of MOLD, a scalar SOURCE, as a Ref; SIZE
+  case IF::TRANSFER:
+    return 4;
+
+  // SHIFT and DIM; a scalar FIELD, as a Ref
+  case IF::CSHIFT: case IF::UNPACK:
+    return 2;
+
+  // a scalar MASK
+  case IF::PACK:
+    return 1;
+
+  // DIM, or 0; a scalar MASK; BACK
+  case IF::MAXLOC: case IF::MINLOC: case IF::FINDLOC:
+    return 3;
+
+  default:
+    return is_reduction(f) ? 2 : 0;
+  }
+}
+
+s::string_view function_name(IF f);
 
 // The function an intrinsic's name, a key, stands for (DSIN: SIN); nullopt
 // for one that is not supported.

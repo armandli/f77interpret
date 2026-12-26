@@ -325,7 +325,8 @@ constexpr s::array<NamedIntrinsic, 233> GNU_RESULTS = {{
   {"ACOSH", gnu(IR::FIRST, 1, 1, 0, PA::PASSABLE)},
   {"ACOSPI", gnu(IR::FIRST, 1, 1)}, {"ADJUSTL", gnu(IR::FIRST, 1, 1)},
   {"ADJUSTR", gnu(IR::FIRST, 1, 1)}, {"ALGAMA", gnu(IR::FIRST, 1, 1)},
-  {"ALL", gnu(L4, 1, 2)}, {"AND", gnu(IR::FIRST, 2, 2)}, {"ANY", gnu(L4, 1, 2)},
+  {"ALL", gnu(IR::FIRST, 1, 2)}, {"AND", gnu(IR::FIRST, 2, 2)},
+  {"ANY", gnu(IR::FIRST, 1, 2)},
   {"ASIND", gnu(IR::FIRST, 1, 1)},
   {"ASINH", gnu(IR::FIRST, 1, 1, 0, PA::PASSABLE)},
   {"ASINPI", gnu(IR::FIRST, 1, 1)}, {"ATAN2D", gnu(IR::FIRST, 2, 2)},
@@ -351,7 +352,7 @@ constexpr s::array<NamedIntrinsic, 233> GNU_RESULTS = {{
   {"COMMAND_ARGUMENT_COUNT", gnu(I4, 0, 0)}, {"COMPLEX", promote(C8, 2, 2)},
   {"COSD", gnu(IR::FIRST, 1, 1)}, {"COSPI", gnu(IR::FIRST, 1, 1)},
   {"COTAN", gnu(IR::FIRST, 1, 1)}, {"COTAND", gnu(IR::FIRST, 1, 1)},
-  {"COUNT", gnu(I4, 1, 3, 2)}, {"CSHIFT", gnu(IR::OTHER, 2, 3)},
+  {"COUNT", gnu(I4, 1, 3, 2)}, {"CSHIFT", gnu(IR::FIRST, 2, 3)},
   {"CTIME", gnu(STR, 1, 1)}, {"DACOSD", gnu(R8, 1, 1)},
   {"DACOSH", gnu(R8, 1, 1, 0, PA::PASSABLE)}, {"DASIND", gnu(R8, 1, 1)},
   {"DASINH", gnu(R8, 1, 1, 0, PA::PASSABLE)}, {"DATAN2D", gnu(R8, 2, 2)},
@@ -366,7 +367,7 @@ constexpr s::array<NamedIntrinsic, 233> GNU_RESULTS = {{
   {"DOT_PRODUCT", promote(I1, 2, 2)}, {"DSHIFTL", gnu(IR::FIRST, 3, 3)},
   {"DSHIFTR", gnu(IR::FIRST, 3, 3)}, {"DSIND", gnu(R8, 1, 1)},
   {"DTAND", gnu(R8, 1, 1)}, {"DTIME", declarable(R4, 1, 1)},
-  {"EOSHIFT", gnu(IR::OTHER, 2, 4)}, {"EPSILON", gnu(IR::FIRST, 1, 1)},
+  {"EOSHIFT", gnu(IR::FIRST, 2, 4)}, {"EPSILON", gnu(IR::FIRST, 1, 1)},
   {"ERF", gnu(IR::FIRST, 1, 1)}, {"ERFC", gnu(IR::FIRST, 1, 1)},
   {"ERFC_SCALED", gnu(IR::FIRST, 1, 1)}, {"ETIME", declarable(R4, 1, 1)},
   {"EXPONENT", gnu(I4, 1, 1)}, {"FDATE", gnu(STR, 0, 0)},
@@ -400,7 +401,8 @@ constexpr s::array<NamedIntrinsic, 233> GNU_RESULTS = {{
   {"LOGICAL", gnu(L4, 1, 2, 1)}, {"LOG_GAMMA", gnu(IR::FIRST, 1, 1)},
   {"LSHIFT", gnu(IR::FIRST, 2, 2)}, {"LSTAT", gnu(I4, 2, 2)},
   {"MALLOC", declarable(I8, 1, 1)}, {"MASKL", gnu(I4, 1, 2, 1)},
-  {"MASKR", gnu(I4, 1, 2, 1)}, {"MATMUL", gnu(IR::OTHER, 2, 2)},
+  {"MASKR", gnu(I4, 1, 2, 1)},
+  {"MATMUL", extension(IR::MATRIX, I1, 2, 2, 0, PA::NONE)},
   {"MAXEXPONENT", gnu(I4, 1, 1)}, {"MAXLOC", gnu(I4, 1, 5, 3)},
   {"MAXVAL", gnu(IR::FIRST, 1, 3)}, {"MCLOCK", gnu(I4, 0, 0)},
   {"MCLOCK8", gnu(I8, 0, 0)}, {"MERGE", gnu(IR::FIRST, 3, 3)},
@@ -409,14 +411,14 @@ constexpr s::array<NamedIntrinsic, 233> GNU_RESULTS = {{
   {"MODULO", gnu(IR::SAME, 2, 2)}, {"NEAREST", gnu(IR::FIRST, 2, 2)},
   {"NEW_LINE", gnu(CH, 1, 1)}, {"NORM2", gnu(IR::FIRST, 1, 2)},
   {"NOT", gnu(IR::FIRST, 1, 1)}, {"OR", gnu(IR::FIRST, 2, 2)},
-  {"OUT_OF_RANGE", gnu(L4, 2, 3)}, {"PACK", gnu(IR::OTHER, 2, 3)},
-  {"PARITY", gnu(L4, 1, 2)}, {"POPCNT", declarable(I4, 1, 1)},
+  {"OUT_OF_RANGE", gnu(L4, 2, 3)}, {"PACK", gnu(IR::FIRST, 2, 3)},
+  {"PARITY", gnu(IR::FIRST, 1, 2)}, {"POPCNT", declarable(I4, 1, 1)},
   {"POPPAR", declarable(I4, 1, 1)}, {"PRECISION", gnu(I4, 1, 1)},
   {"PRODUCT", gnu(IR::FIRST, 1, 3)}, {"RADIX", gnu(I4, 1, 1)},
   {"RAN", declarable(R4, 0, 1)}, {"RAND", declarable(R4, 0, 1)},
   {"RANGE", gnu(I4, 1, 1, 0, PA::EXTERNAL)}, {"RANK", gnu(I4, 1, 1)},
   {"REALPART", gnu(IR::PART, 1, 1)}, {"RENAME", gnu(I4, 2, 2)},
-  {"REPEAT", gnu(STR, 2, 2)}, {"RESHAPE", gnu(IR::OTHER, 2, 4)},
+  {"REPEAT", gnu(STR, 2, 2)}, {"RESHAPE", gnu(IR::FIRST, 2, 4)},
   {"RRSPACING", gnu(IR::FIRST, 1, 1)}, {"RSHIFT", gnu(IR::FIRST, 2, 2)},
   {"SCALE", gnu(IR::FIRST, 2, 2)}, {"SCAN", gnu(I4, 2, 4, 3)},
   {"SECNDS", gnu(R4, 1, 1)}, {"SECOND", gnu(R4, 0, 0)},
@@ -430,17 +432,17 @@ constexpr s::array<NamedIntrinsic, 233> GNU_RESULTS = {{
   {"SIGNAL", gnu(I4, 2, 2, 0, PA::PROCEDURE)}, {"SIND", gnu(IR::FIRST, 1, 1)},
   {"SINPI", gnu(IR::FIRST, 1, 1)}, {"SIZE", gnu(I4, 1, 3, 2)},
   {"SIZEOF", gnu(I8, 1, 1)}, {"SPACING", gnu(IR::FIRST, 1, 1)},
-  {"SPREAD", gnu(IR::OTHER, 3, 3)}, {"STAT", gnu(I4, 2, 2)},
+  {"SPREAD", gnu(IR::FIRST, 3, 3)}, {"STAT", gnu(I4, 2, 2)},
   {"STORAGE_SIZE", gnu(I4, 1, 2, 1)}, {"SUM", gnu(IR::FIRST, 1, 3)},
   {"SYMLNK", gnu(I4, 2, 2)}, {"SYSTEM", gnu(I4, 1, 1)},
   {"TAND", gnu(IR::FIRST, 1, 1)}, {"TANPI", gnu(IR::FIRST, 1, 1)},
   {"TIME", gnu(I4, 0, 0)}, {"TIME8", gnu(I8, 0, 0)},
   {"TINY", gnu(IR::FIRST, 1, 1)}, {"TRAILZ", declarable(I4, 1, 1)},
   {"TRANSFER", gnu(IR::OTHER, 2, 3, 0, PA::PROCEDURE)},
-  {"TRANSPOSE", gnu(IR::OTHER, 1, 1)}, {"TRIM", gnu(STR, 1, 1)},
+  {"TRANSPOSE", gnu(IR::FIRST, 1, 1)}, {"TRIM", gnu(STR, 1, 1)},
   {"TTYNAM", gnu(STR, 1, 1)}, {"UBOUND", gnu(I4, 1, 3, 2)},
   {"UMASK", gnu(IR::FIRST, 1, 1)}, {"UNLINK", gnu(I4, 1, 1)},
-  {"UNPACK", gnu(IR::OTHER, 3, 3)}, {"VERIFY", gnu(I4, 2, 4, 3)},
+  {"UNPACK", gnu(IR::FIRST, 3, 3)}, {"VERIFY", gnu(I4, 2, 4, 3)},
   {"XOR", gnu(IR::FIRST, 2, 2)}, {"ZABS", gnu(R8, 1, 1, 0, PA::PASSABLE)},
   {"ZCOS", gnu(C16, 1, 1, 0, PA::PASSABLE)}, {"ZCOTAN", gnu(C16, 1, 1)},
   {"ZEXP", gnu(C16, 1, 1, 0, PA::PASSABLE)},
@@ -618,6 +620,35 @@ constexpr DummyInfo OF_VALUE[] = {
 constexpr DummyInfo OF_NORM[] = {value("X", REAL_ONLY), DIM};
 constexpr DummyInfo OF_VECTORS[] = {
   value("VECTOR_A", ANY), value("VECTOR_B", ANY),
+};
+constexpr DummyInfo OF_MATRICES[] = {
+  value("MATRIX_A", ANY), value("MATRIX_B", ANY),
+};
+constexpr DummyInfo OF_MATRIX[] = {value("MATRIX", ANY)};
+constexpr DummyInfo OF_BOUNDS[] = {value("ARRAY", ANY), DIM, KIND};
+constexpr DummyInfo OF_SHAPE[] = {value("SOURCE", ANY), KIND};
+constexpr DummyInfo OF_RESHAPE[] = {
+  value("SOURCE", ANY), value("SHAPE", INT), optional(value("PAD", ANY)),
+  optional(value("ORDER", INT)),
+};
+constexpr DummyInfo OF_SPREAD[] = {
+  value("SOURCE", ANY), value("DIM", INT), value("NCOPIES", INT),
+};
+constexpr DummyInfo OF_PACK[] = {
+  value("ARRAY", ANY), value("MASK", LOG), optional(value("VECTOR", ANY)),
+};
+constexpr DummyInfo OF_UNPACK[] = {
+  value("VECTOR", ANY), value("MASK", LOG), value("FIELD", ANY),
+};
+constexpr DummyInfo OF_CSHIFT[] = {
+  value("ARRAY", ANY), value("SHIFT", INT), DIM,
+};
+constexpr DummyInfo OF_EOSHIFT[] = {
+  value("ARRAY", ANY), value("SHIFT", INT), optional(value("BOUNDARY", ANY)),
+  DIM,
+};
+constexpr DummyInfo OF_TRANSFER[] = {
+  value("SOURCE", ANY), value("MOLD", ANY), optional(value("SIZE", INT)),
 };
 
 constexpr DummyInfo STATUS = optional(result("STATUS", INT));
@@ -848,22 +879,27 @@ bool DummyInfo::accepts(FunType type) const {
           (type.size <= 8 and (kinds & type.size) != 0));
 }
 
-s::span<const DummyInfo> reduction_dummies(s::string_view name) {
+s::span<const DummyInfo> array_dummies(s::string_view name) {
   static constexpr struct {
     s::string_view name;
     s::span<const DummyInfo> dummies;
-  } REDUCTIONS[] = {
+  } FUNCTIONS[] = {
     {"ALL", s::span(OF_MASK).first(2)}, {"ANY", s::span(OF_MASK).first(2)},
-    {"COUNT", OF_MASK}, {"DOT_PRODUCT", OF_VECTORS}, {"FINDLOC", OF_VALUE},
-    {"IALL", OF_NUMBERS}, {"IANY", OF_NUMBERS}, {"IPARITY", OF_NUMBERS},
-    {"IS_CONTIGUOUS", s::span(OF_NUMBERS).first(1)}, {"MAXLOC", OF_EXTREME},
-    {"MAXVAL", OF_NUMBERS}, {"MINLOC", OF_EXTREME}, {"MINVAL", OF_NUMBERS},
-    {"NORM2", OF_NORM}, {"PARITY", s::span(OF_MASK).first(2)},
-    {"PRODUCT", OF_NUMBERS}, {"SUM", OF_NUMBERS},
+    {"COUNT", OF_MASK}, {"CSHIFT", OF_CSHIFT}, {"DOT_PRODUCT", OF_VECTORS},
+    {"EOSHIFT", OF_EOSHIFT}, {"FINDLOC", OF_VALUE}, {"IALL", OF_NUMBERS},
+    {"IANY", OF_NUMBERS}, {"IPARITY", OF_NUMBERS},
+    {"IS_CONTIGUOUS", s::span(OF_NUMBERS).first(1)}, {"LBOUND", OF_BOUNDS},
+    {"MATMUL", OF_MATRICES}, {"MAXLOC", OF_EXTREME}, {"MAXVAL", OF_NUMBERS},
+    {"MINLOC", OF_EXTREME}, {"MINVAL", OF_NUMBERS}, {"NORM2", OF_NORM},
+    {"PACK", OF_PACK}, {"PARITY", s::span(OF_MASK).first(2)},
+    {"PRODUCT", OF_NUMBERS}, {"RESHAPE", OF_RESHAPE}, {"SHAPE", OF_SHAPE},
+    {"SIZE", OF_BOUNDS}, {"SPREAD", OF_SPREAD}, {"SUM", OF_NUMBERS},
+    {"TRANSFER", OF_TRANSFER}, {"TRANSPOSE", OF_MATRIX},
+    {"UBOUND", OF_BOUNDS}, {"UNPACK", OF_UNPACK},
   };
   s::string key = SymbolTable::key(name);
-  for (const auto& reduction : REDUCTIONS)
-    if (reduction.name == key) return reduction.dummies;
+  for (const auto& function : FUNCTIONS)
+    if (function.name == key) return function.dummies;
   return {};
 }
 
@@ -993,11 +1029,12 @@ FunType intrinsic_result(
       return real_of_size(args.front().size / 2);
     return FunType(TY::REAL);
   }
-  if (info.rule == IR::PROMOTE) {
-    // DOT_PRODUCT of LOGICAL arrays
+  if (info.rule == IR::PROMOTE or info.rule == IR::MATRIX) {
+    // DOT_PRODUCT and MATMUL of LOGICAL arrays
     if (args.size() == 2 and args[0].type == TY::LOGICAL and
         args[1].type == TY::LOGICAL)
-      return logical_type(args[0], args[1]);
+      return info.rule == IR::MATRIX ? FunType(TY::LOGICAL)
+                                     : logical_type(args[0], args[1]);
     FunType least = info.fixed;
     for (FunType arg : args)
       least = arith_type(least, arg);

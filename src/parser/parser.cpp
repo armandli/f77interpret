@@ -2253,7 +2253,7 @@ Expr Parser::parse_function_ref(const Token& name, const NameInfo& info) {
       name, false, intrinsic ? boz_arguments(name.value) : 0,
       intrinsic ? intrinsic->get().kind_index : 0,
       intrinsic ? intrinsic->get().bare_arg : BareArg::PROCEDURE,
-      intrinsic ? reduction_dummies(name.value)
+      intrinsic ? array_dummies(name.value)
                 : s::span<const DummyInfo>());
   return function_ref(name, info, intrinsic, s::move(args));
 }
@@ -2667,8 +2667,8 @@ Parser::SubstringBounds Parser::check_substring(
 // omitted before it (CMPLX(X, KIND=8)) stay without a node. bare says what an
 // argument that is a bare name may be: most intrinsics take no procedure
 // (gfortran: "'x' argument of 'sin' intrinsic at (1) must be REAL"). dummies
-// are those of an intrinsic subroutine or a reduction: each has a keyword
-// (ADR-058, ADR-059).
+// are those of an intrinsic subroutine or a function of an array: each has a
+// keyword (ADR-058 to ADR-060).
 s::vector<Expr> Parser::parse_arg_list(
     const Token& name,
     bool alt_returns,
@@ -2683,6 +2683,8 @@ s::vector<Expr> Parser::parse_arg_list(
   bool stmt_func = resolve(name.value).stmt_func;
   bool bounds = same_name(name.value, "LBOUND") or
                 same_name(name.value, "UBOUND");
+  bool matrix = same_name(name.value, "MATMUL") or
+                same_name(name.value, "TRANSPOSE");
   expect(TT::LPAREN, "'('");
   if (accept(TT::RPAREN)) return args;
   do {
@@ -2698,6 +2700,7 @@ s::vector<Expr> Parser::parse_arg_list(
     if (not keyword) ++positional;
     kind_seen = keyword;
     if (alone and is_name(type)) mBareArg = bare;
+    bool parens = mPos < mEnd and peek().type == TT::LPAREN;
     Expr arg;
     if (not keyword and type == TT::STAR)
       arg = parse_alternate_return(alt_returns);
@@ -2706,10 +2709,15 @@ s::vector<Expr> Parser::parse_arg_list(
     else
       arg = parse_expr();
     // only parentheses around all of it leave a variable's node; LBOUND((A), 1)
-    // is 1, whatever the bounds of A
-    if (type == TT::LPAREN and not stmt_func and
-        (bare == BareArg::PROCEDURE or (args.empty() and bounds)) and
-        is_variable_node(arg.node.get()))
+    // is 1, whatever the bounds of A. In the arguments of MATMUL, those of
+    // TRANSPOSE there too, they decide the order in which gfortran adds, also
+    // around a function
+    bool variable = is_variable_node(arg.node.get());
+    if (parens and not stmt_func and
+        ((variable and (bare == BareArg::PROCEDURE or
+                        ((args.empty() or place == 0) and bounds))) or
+         (matrix and (variable or
+                      dynamic_cast<const Call*>(arg.node.get()) != nullptr))))
       arg = make_unary(UOP::PAREN, s::move(arg), arg.type);
     if (place) args[*place] = s::move(arg);
     else args.push_back(s::move(arg));

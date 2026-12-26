@@ -207,6 +207,11 @@ inline s::int64_t wrap_int(s::int64_t v, s::size_t size) {
   }
 }
 
+// the place that a slot has the address of
+inline unsigned char* bytes_at(Slot address) {
+  return reinterpret_cast<unsigned char*>(static_cast<s::uintptr_t>(address));
+}
+
 template <typename T>
 T load_as(const unsigned char* p) {
   T v;

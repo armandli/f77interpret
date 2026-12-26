@@ -58,10 +58,12 @@ void Compiler::aside(Work work) {
   Chunk chunk = s::exchange(mChunk, Chunk{});
   auto constants = s::exchange(mConstants, {});
   auto names = s::exchange(mNames, {});
+  auto products = s::exchange(mProducts, {});
   auto restore = [&] {
     mChunk = s::move(chunk);
     mConstants = s::move(constants);
     mNames = s::move(names);
+    mProducts = s::move(products);
     mDepth = 0;
   };
   try {

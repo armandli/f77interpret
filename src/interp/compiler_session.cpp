@@ -137,6 +137,7 @@ void Compiler::begin_block() {
   session.goes_back = false;
   // the nodes of a block that failed are gone, and others may be there
   mTypes.clear();
+  mProducts.clear();
 }
 
 void Compiler::finish_block() {

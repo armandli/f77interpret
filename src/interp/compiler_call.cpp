@@ -636,6 +636,10 @@ Compiler::Callee Compiler::callee(const Call& node) {
     if (not external and is_gnu_intrinsic_subroutine(name))
       unsupported("the intrinsic subroutine " + quoted(node.name));
   }
+  // gfortran: "OPERATION argument at (1) must be a PURE function"
+  if (name == "REDUCE" and not external and not mProcedures.contains(name))
+    error("the intrinsic function 'REDUCE' needs a PURE function, which "
+          "FORTRAN 77 does not have");
   s::uint32_t index = unit_index(name);
   FunType result = mChunk.units[index].result;
   if (result.type != node.rtype.type or
@@ -780,9 +784,10 @@ void Compiler::argument(const ASTNode* node) {
     return emit(Op::ARG_COPY);
   }
   if (first_array(node) != NO_ARRAY) {
-    s::uint32_t index = add_temporary(type_of(node), rank_of(node));
-    push_task(EK::ARRAY_REF, node, type_of(node), index);
-    return push_task(EK::MAKE_ARRAY, node, type_of(node), index);
+    push_task(EK::ARRAY_REF, node);
+    s::size_t task = mTasks.size() - 1;
+    mTasks[task].count = push_array(node, type_of(node));
+    return;
   }
   push_task(EK::ARG_VALUE, node);
   push_task(EK::VISIT, node);

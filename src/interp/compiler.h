@@ -82,6 +82,12 @@ protected:
     MAKE_ARRAY, SHARED, WHEN, LOOP, SELECT, EQUAL, STORE,
     // an array as an operand of a native, or as an actual argument
     ARRAY_DATA, ARRAY_REF, REDUCE,
+    // the bytes of all elements of an array as a text, the length of them if
+    // they are texts
+    ARRAY_TEXT, ARRAY_LENGTH,
+    // the value of a function that is an array (compiler_product.cpp): first
+    // its arguments, then itself; there is no operand for it
+    PRODUCE, PRODUCED,
   };
   // what is known of an operand: nothing, its value, or, of a CHARACTER
   // variable or part of one, its place in storage
@@ -113,8 +119,8 @@ protected:
     s::size_t count;          // CONCAT, FUNCTION, REF_FUNCTION: the number of
                               // operands; DEFAULT: the value; BOUND: BOUND_*;
                               // TARGET: see Target; REDUCE: the index of the
-                              // native; MAKE_ARRAY, ARRAY_DATA, ARRAY_REF:
-                              // that of the array
+                              // native; MAKE_ARRAY and ARRAY_*: that of the
+                              // array
     EK kind;
     IF function;              // FUNCTION, EXTREME, REF_FUNCTION, REDUCE;
                               // MAKE_ARRAY: the one that node refers to and
@@ -158,6 +164,16 @@ protected:
     s::size_t skip = 0;
     s::uint32_t cells = NO_CELLS;
     s::uint32_t start = 0;    // of the body
+  };
+
+  // A reference to an intrinsic function whose value may be an array
+  // (ADR-060).
+  struct Product {
+    s::uint32_t array = NO_ARRAY;     // a temporary one; none for a scalar
+    // the operands of PRODUCE, for the code compiled last
+    s::uint32_t native = 0;
+    s::uint32_t bits = 0;
+    s::array<s::uint32_t, 4> arguments{};
   };
 
   // A node of an expression, up to operands that have one value for all
@@ -775,10 +791,17 @@ protected:
 
   // array expressions (compiler_array.cpp)
   bool is_elemental(const Call& node) const;
-  s::vector<Part> parts(const ASTNode* node) const;
+  // the part of node without parentheses around it
+  static const ASTNode* without_parens(const ASTNode* node);
+  static const ASTNode* array_argument(
+      const Call& node,
+      s::string_view name);
+  s::vector<const ASTNode*> element_operands(const ASTNode* node) const;
+  s::vector<Part> parts(const ASTNode* node);
   // one of the arrays whose elements the expression node has a value for each
   // of, or NO_ARRAY
   s::uint32_t first_array(const ASTNode* node);
+  s::uint32_t element_array(const ASTNode* node);
   s::size_t rank_of(const ASTNode* node) {
     s::uint32_t array = first_array(node);
     return array == NO_ARRAY ? 0 : mChunk.arrays[array].dims.size();
@@ -819,6 +842,7 @@ protected:
   void array_data(s::uint32_t index);
   void assign_array(const Var& variable, const ASTNode* value);
   [[noreturn]] void no_array(const Call& node, s::size_t i);
+  FunType reduction_type(IF f, const Call& node);
   void visit_reduction(IF f, const Call& node, FunType result);
   void finish_dimension();
   bool check_dimension(
@@ -826,6 +850,47 @@ protected:
       const ASTNode* dim,
       s::size_t rank);
   void finish_reduction(const ExprTask& task);
+
+  // functions whose value is an array (compiler_product.cpp)
+  s::optional<IF> array_function(const ASTNode* node) const;
+  s::uint32_t product_array(const ASTNode* node);
+  s::vector<s::uint64_t> extents(s::initializer_list<const ASTNode*> nodes);
+  s::uint32_t add_product(
+      const Call& node,
+      s::span<const s::uint64_t> extents);
+  s::uint32_t shape_array(const Call& node, s::size_t i, bool runs = false);
+  static s::string argument_text(const Call& node, s::size_t i);
+  void check_rank(const Call& node, s::size_t i, s::size_t rank);
+  s::optional<s::int64_t> scalar_argument(const Call& node, s::size_t i);
+  s::uint64_t dimension_argument(
+      const Call& node,
+      s::size_t i,
+      s::size_t rank);
+  void same_kind(const Call& node, s::size_t i, bool lengths);
+  void check_line_argument(
+      const Call& node,
+      s::size_t i,
+      s::string_view what,
+      s::span<const s::uint64_t> extents,
+      s::uint64_t dim);
+  s::uint32_t describe(const Call& node, IF f);
+  static s::vector<s::uint64_t> without_dimension(
+      s::vector<s::uint64_t> extents,
+      s::uint64_t dim);
+  s::vector<s::uint64_t> value_extents(const Call& node, IF f);
+  // the value of node as type, or the constant none without one
+  void push_scalar(const ASTNode* node, FunType type, s::size_t none);
+  void push_value(const ASTNode* node);
+  s::uint32_t push_mask(const ASTNode* mask);
+  void visit_product(const Call& node);
+  const ASTNode* transposed(const ASTNode* node, FunType type);
+  bool calls_library(const Call& node);
+  void push_reduction(
+      const Call& node,
+      IF f,
+      Product& product,
+      s::array<s::uint32_t, 4>& arrays);
+  void finish_product(const Call& node);
 
   // intrinsic functions and subroutines (compiler_intrinsic.cpp)
   s::optional<s::reference_wrapper<const IntrinsicInfo>> intrinsic(
@@ -882,16 +947,16 @@ protected:
   void finish_target(const ASTNode* node, s::size_t form);
   void visit_inquiry(s::string_view name, const ASTNode* node, FunType result);
   void visit_len(const ASTNode* node, FunType result);
+  void push_array_text(const ASTNode* node);
   void visit_sizeof(const Call& node, FunType result);
   void visit_bound(IF f, const Call& node, s::size_t count, FunType result);
-  s::uint32_t whole_array(const Call& node, s::size_t i);
   void finish_bound(const Call& node, s::uint32_t what);
   void visit_out_of_range(
       const Call& node,
       s::size_t count,
       FunType result);
   void check_range(FunType type) const;
-  void visit_transfer(const Call& node, s::size_t count, FunType result);
+  void visit_transfer(const Call& node, FunType result);
   // The top operand is the value whose bytes are those of the result.
   void finish_transfer(FunType type);
   void finish_text_transfer(FunType type);
@@ -1116,7 +1181,7 @@ protected:
     const s::vector<ASTNode*>& indexes = node.indexes->indexes;
     for (s::size_t i = indexes.size(); i-- > 0;) {
       require(indexes[i], {TY::INTEGER, TY::REAL, TY::DOUBLE}, "a subscript");
-      if (is_array(indexes[i]))
+      if (element_array(indexes[i]) != NO_ARRAY)
         unsupported("an array as a subscript");
       push_visit_as(indexes[i], FunType(TY::INTEGER, 8));
     }
@@ -1234,6 +1299,7 @@ private:
   s::vector<Source> mSources;       // of Chunk::units
   KeyMap<s::uint32_t> mIntrinsicUnits;      // index into Chunk::units
   umap<const ASTNode*, FunType> mTypes;     // of those the parser left UNKNOWN
+  umap<const ASTNode*, Product> mProducts;
   // the dummies of the statement function being compiled
   KeyMap<Cell> mFunctionCells;
   const StmtFunction* mFunction = nullptr;

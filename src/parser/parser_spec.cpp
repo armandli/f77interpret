@@ -20,9 +20,6 @@ namespace f77i {
 
 namespace {
 
-// gfortran's limit (F77 allows 7)
-constexpr s::size_t MAX_RANK = 15;
-
 TY keyword_type(TT type) {
   switch (type) {
   case TT::INTEGER:   return TY::INTEGER;

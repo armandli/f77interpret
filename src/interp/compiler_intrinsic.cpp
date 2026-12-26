@@ -221,6 +221,9 @@ void Compiler::visit_intrinsic(const Call& node, const IntrinsicInfo& info) {
   s::optional<IF> function = intrinsic_function(name);
   if (not function) unsupported("the intrinsic function " + quoted(name));
   IF f = *function;
+  if (product_array(&node) != NO_ARRAY)
+    error("the array that " + quoted(node.name) +
+          " gives is where a scalar is needed");
   check_arguments(node, info);
   FunType result = type_of(&node);
   const s::vector<ASTNode*>& args = node.arguments;
@@ -272,7 +275,7 @@ void Compiler::visit_intrinsic(const Call& node, const IntrinsicInfo& info) {
     return push_argument(args[0], result);
 
   case IF::TRANSFER:
-    return visit_transfer(node, count, result);
+    return visit_transfer(node, result);
 
   case IF::OUT_OF_RANGE:
     return visit_out_of_range(node, count, result);
@@ -669,8 +672,21 @@ void Compiler::visit_len(const ASTNode* node, FunType result) {
     return convert_top(result);
   }
   push_task(EK::CONVERT, nullptr, result);
+  if (first_array(node) != NO_ARRAY) {
+    push_task(EK::ARRAY_LENGTH, node);
+    s::size_t task = mTasks.size() - 1;
+    mTasks[task].count = push_array(node, type);
+    return;
+  }
   push_function(EK::FUNCTION, IF::LEN, result, 1);
   push_task(EK::VISIT, node);
+}
+
+// Tasks that leave the bytes of all elements of node.
+void Compiler::push_array_text(const ASTNode* node) {
+  push_task(EK::ARRAY_TEXT, node);
+  s::size_t task = mTasks.size() - 1;
+  mTasks[task].count = push_array(node, type_of(node));
 }
 
 void Compiler::visit_sizeof(const Call& node, FunType result) {
@@ -682,7 +698,14 @@ void Compiler::visit_sizeof(const Call& node, FunType result) {
   if (first_array(node.arguments[0]) == NO_ARRAY)
     return type.varlen ? visit_len(node.arguments[0], result)
                        : push_constant(size, result);
-  const ArrayDesc& array = mChunk.arrays[whole_array(node, 0)];
+  const ArrayDesc& array = mChunk.arrays[shape_array(node, 0)];
+  if (not is_array(node.arguments[0]) and
+      (type.varlen or (array.temporary and array.adjustable != 0))) {
+    // the array must be there
+    push_task(EK::CONVERT, nullptr, result);
+    push_function(EK::FUNCTION, IF::LEN, result, 1);
+    return push_array_text(node.arguments[0]);
+  }
   if (array.open)
     error("SIZEOF of the assumed-size array " + quoted(array.name));
   push_constant(Constant{}, WIDE);
@@ -708,47 +731,37 @@ void Compiler::visit_bound(
 {
   s::uint32_t what = f == IF::SIZE ? BOUND_SIZE
                    : f == IF::LBOUND ? BOUND_LOWER : BOUND_UPPER;
-  const ArrayDesc& array = mChunk.arrays[whole_array(node, 0)];
-  if (count < 2) {
-    if (f != IF::SIZE)
-      unsupported(quoted(node.name) + " without a dimension");
-    if (array.open)
-      error("SIZE of the assumed-size array " + quoted(array.name) +
-            " needs a dimension");
-  }
+  const ArrayDesc& array = mChunk.arrays[shape_array(node, 0)];
+  if (count < 2 and array.open)
+    error("SIZE of the assumed-size array " + quoted(array.name) +
+          " needs a dimension");
   // the values of an expression have subscripts from 1 on
   if (not is_array(node.arguments[0]))
     what = f == IF::LBOUND ? BOUND_ONE : BOUND_SIZE;
+  if (count > 1) {
+    if (first_array(node.arguments[1]) != NO_ARRAY)
+      error("DIM argument of " + s::string(node.name) + " must be a scalar");
+    if (what == BOUND_SIZE) what = BOUND_EXTENT;
+  }
   push_task(EK::CONVERT, nullptr, result);
   push_task(EK::BOUND, &node, WIDE, what);
   push_argument(count < 2 ? nullptr : node.arguments[1], WIDE);
-}
-
-// The index of the array argument i of node names, or of one that has the
-// shape of the expression it is.
-s::uint32_t Compiler::whole_array(const Call& node, s::size_t i) {
-  const ASTNode* argument = node.arguments[i];
-  s::uint32_t array = first_array(argument);
-  if (array == NO_ARRAY) no_array(node, i);
-  if (not is_array(argument)) {
-    Elements shapes{.values = argument};
-    s::vector<const ASTNode*> shared;
-    add_operands(shapes, argument, shared);
-  }
-  return array;
+  shape_array(node, 0, true);
 }
 
 void Compiler::finish_bound(const Call& node, s::uint32_t what) {
-  s::uint32_t index = whole_array(node, 0);
+  s::uint32_t index = shape_array(node, 0);
   const ArrayDesc& array = mChunk.arrays[index];
   Operand dim = pop_operand();
   auto rank = static_cast<Int128>(array.dims.size());
   Int128 k = dim.value.integer;
-  if (dim.kind == OK::CONSTANT and (k < 0 or k > rank))
-    error("the array " + quoted(array.name) + " has no dimension " +
+  if (dim.kind == OK::CONSTANT and
+      (k < (what == BOUND_SIZE ? 0 : 1) or k > rank))
+    error((array.temporary ? "" : "the array ") + array_text(array) +
+          " has no dimension " +
           s::to_string(static_cast<long long>(k)));
   if (dim.kind == OK::CONSTANT and k == rank and array.open and
-      what != BOUND_LOWER and what != BOUND_ONE)
+      what != BOUND_LOWER)
     error("the last dimension of the assumed-size array " +
           quoted(array.name) + " has no upper bound");
   if (dim.kind == OK::CONSTANT and array.adjustable == 0) {
@@ -770,6 +783,8 @@ void Compiler::finish_bound(const Call& node, s::uint32_t what) {
     }
     return replace_constant(dim, value, WIDE);
   }
+  // only the VM can tell that a dimension is 0
+  if (what == BOUND_EXTENT and dim.kind == OK::CONSTANT) what = BOUND_SIZE;
   emit(Op::BOUND, {index, what});
   push_operand(WIDE, dim.code, dim.depth);
 }
@@ -788,7 +803,8 @@ void Compiler::visit_out_of_range(
   const s::vector<ASTNode*>& args = node.arguments;
   FunType value = type_of(args[0]);
   FunType mold = type_of(args[1]);
-  if (is_array(args[1])) error("argument 2 of OUT_OF_RANGE must be a scalar");
+  if (first_array(args[1]) != NO_ARRAY)
+    error("argument 2 of OUT_OF_RANGE must be a scalar");
   bool to_integer = mold.type == TY::INTEGER;
   // gfortran: "'round' argument of 'out_of_range' intrinsic at (1) shall
   // appear only if 'x' is of type REAL and 'mold' is of type INTEGER"
@@ -821,21 +837,19 @@ void Compiler::check_range(FunType type) const {
                       : type_text(part)));
 }
 
-void Compiler::visit_transfer(
-    const Call& node,
-    s::size_t count,
-    FunType result)
-{
+void Compiler::visit_transfer(const Call& node, FunType result) {
   FunType from = type_of(node.arguments[0]);
   auto fits = [](FunType type) {
     return is_numeric(type.type) or type.type == TY::LOGICAL or
            type.type == TY::CHARACTER;
   };
-  if (count > 2 or is_array(node.arguments[0]) or
-      is_array(node.arguments[1]) or not fits(from) or not fits(result))
+  if (not fits(from) or not fits(result))
     unsupported("this form of 'TRANSFER'");
   push_task(EK::TRANSFER, &node, result);
-  push_task(EK::VISIT, node.arguments[0]);
+  if (first_array(node.arguments[0]) != NO_ARRAY)
+    push_array_text(node.arguments[0]);
+  else
+    push_task(EK::VISIT, node.arguments[0]);
   // the length of the result
   if (result.type == TY::CHARACTER) visit_len(node.arguments[1], WIDE);
 }
@@ -1020,7 +1034,7 @@ void Compiler::check_dummy_argument(
       (not is_variable_node(arg) or (sym and sym->get().is_param())))
     error(what + " must be a variable");
   if (dummy.any_shape) {
-    if (is_array(arg) and mChunk.arrays[whole_array(node, i)].open)
+    if (is_array(arg) and mChunk.arrays[shape_array(node, i)].open)
       error("the assumed-size array " + quoted(var->name) + " as an "
             "argument of " + quoted(node.name));
     return;
@@ -1030,7 +1044,7 @@ void Compiler::check_dummy_argument(
     return;
   }
   if (not is_array(arg)) error(what + " must be an array");
-  const ArrayDesc& array = mChunk.arrays[whole_array(node, i)];
+  const ArrayDesc& array = mChunk.arrays[shape_array(node, i)];
   if (array.dims.size() != 1) error(what + " must have one dimension");
   // others: when the program runs (target_at)
   const ArrayDim& dim = array.dims[0];

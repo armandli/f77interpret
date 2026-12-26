@@ -13,8 +13,18 @@ constexpr FunType WIDE(TY::INTEGER, 8);
 constexpr FunType FLAG(TY::LOGICAL, 1);
 constexpr FunType FLAG4(TY::LOGICAL);
 
-// The part of node without parentheses around it.
-const ASTNode* without_parens(const ASTNode* node) {
+bool same_values(FunType a, FunType b) {
+  return a.type == b.type and a.size == b.size and not a.varlen and
+         not b.varlen;
+}
+
+} // namespace
+
+// ------------------------------------------------------------------
+// what an expression has arrays of
+// ------------------------------------------------------------------
+
+const ASTNode* Compiler::without_parens(const ASTNode* node) {
   auto* unary = dynamic_cast<const UnaryOp*>(node);
   while (unary != nullptr and unary->op == UOP::PAREN) {
     node = unary->expr;
@@ -23,35 +33,14 @@ const ASTNode* without_parens(const ASTNode* node) {
   return node;
 }
 
-bool same_values(FunType a, FunType b) {
-  return a.type == b.type and a.size == b.size and not a.varlen and
-         not b.varlen;
-}
-
-bool is_location(IF f) {
-  return f == IF::MAXLOC or f == IF::MINLOC or f == IF::FINDLOC;
-}
-
-// The argument of the reduction node that name is the keyword of, if it has
-// one.
-const ASTNode* reduction_argument(const Call& node, s::string_view name) {
-  s::span<const DummyInfo> dummies = reduction_dummies(node.name);
+// The argument of an intrinsic function that name is the keyword of, if it is
+// given.
+const ASTNode* Compiler::array_argument(const Call& node, s::string_view name) {
+  s::span<const DummyInfo> dummies = array_dummies(node.name);
   for (s::size_t i = 1; i < s::min(dummies.size(), node.arguments.size()); ++i)
     if (dummies[i].name == name) return node.arguments[i];
   return nullptr;
 }
-
-// Whether the dimension has constant bounds.
-bool is_fixed(const ArrayDesc& array, s::size_t dim) {
-  return (array.adjustable >> dim & 1) == 0 and
-         not (array.open and dim + 1 == array.dims.size());
-}
-
-} // namespace
-
-// ------------------------------------------------------------------
-// what an expression has arrays of
-// ------------------------------------------------------------------
 
 // Whether a reference with array arguments has a value for each element.
 bool Compiler::is_elemental(const Call& node) const {
@@ -75,38 +64,48 @@ bool Compiler::is_elemental(const Call& node) const {
     return false;
 
   default:
-    return true;
+    return not may_be_array(*f);
   }
+}
+
+// The operands of node whose values for an element make the one of node: none
+// of what has one value for all of them, or is an array itself.
+s::vector<const ASTNode*> Compiler::element_operands(
+    const ASTNode* node) const
+{
+  auto* call = dynamic_cast<const Call*>(node);
+  if (call == nullptr) {
+    if (dynamic_cast<const BinaryOp*>(node) == nullptr and
+        dynamic_cast<const UnaryOp*>(node) == nullptr)
+      return {};
+    return operands(node);
+  }
+  s::vector<const ASTNode*> below;
+  if (not is_elemental(*call)) return below;
+  // not the type that MOLD has, nor a KIND
+  auto kind = intrinsic(call->name)->get().kind_index;
+  bool mold = same_name(call->name, "OUT_OF_RANGE");
+  for (s::size_t i = 0; i < call->arguments.size(); ++i)
+    if (call->arguments[i] != nullptr and not (mold and i == 1) and
+        (kind == 0 or i < kind))
+      below.push_back(call->arguments[i]);
+  return below;
 }
 
 // The nodes of an expression in source order, without what is below a node
 // whose value is no matter of elements: a reference to a procedure, an array
 // element.
-s::vector<Compiler::Part> Compiler::parts(const ASTNode* node) const {
+s::vector<Compiler::Part> Compiler::parts(const ASTNode* node) {
   s::vector<Part> all;
   s::vector<Part> open{Part{node, 0, false}};
   while (not open.empty()) {
     Part part = open.back();
     open.pop_back();
-    part.array = is_array(part.node) and
-                 not is_function_dummy(
-                     static_cast<const Var*>(part.node)->name);
+    part.array = element_array(part.node) != NO_ARRAY;
     auto index = static_cast<s::uint32_t>(all.size());
     all.push_back(part);
-    s::vector<const ASTNode*> below;
-    if (auto* call = dynamic_cast<const Call*>(part.node)) {
-      if (not is_elemental(*call)) continue;
-      // not the type that MOLD has, nor a KIND
-      auto kind = intrinsic(call->name)->get().kind_index;
-      bool mold = same_name(call->name, "OUT_OF_RANGE");
-      for (s::size_t i = 0; i < call->arguments.size(); ++i)
-        if (call->arguments[i] != nullptr and not (mold and i == 1) and
-            (kind == 0 or i < kind))
-          below.push_back(call->arguments[i]);
-    } else if (dynamic_cast<const BinaryOp*>(part.node) != nullptr or
-               dynamic_cast<const UnaryOp*>(part.node) != nullptr) {
-      below = operands(part.node);
-    }
+    if (part.array) continue;
+    s::vector<const ASTNode*> below = element_operands(part.node);
     for (s::size_t i = below.size(); i-- > 0;)
       open.push_back(Part{below[i], index, false});
   }
@@ -116,17 +115,23 @@ s::vector<Compiler::Part> Compiler::parts(const ASTNode* node) const {
 }
 
 s::uint32_t Compiler::first_array(const ASTNode* node) {
-  if (is_array(node)) {
-    auto& var = static_cast<const Var&>(*node);
-    return cell(var.name, var.rtype).array;
-  }
   if (dynamic_cast<const BinaryOp*>(node) == nullptr and
       dynamic_cast<const UnaryOp*>(node) == nullptr and
       dynamic_cast<const Call*>(node) == nullptr)
-    return NO_ARRAY;
+    return element_array(node);
   for (const Part& part : parts(node))
-    if (part.array and is_array(part.node)) return first_array(part.node);
+    if (part.array)
+      if (s::uint32_t array = element_array(part.node); array != NO_ARRAY)
+        return array;
   return NO_ARRAY;
+}
+
+// The array that node itself is: a variable, or the value of a function.
+s::uint32_t Compiler::element_array(const ASTNode* node) {
+  if (not is_array(node)) return product_array(node);
+  auto& var = static_cast<const Var&>(*node);
+  if (is_function_dummy(var.name)) return NO_ARRAY;
+  return cell(var.name, var.rtype).array;
 }
 
 // The array fits those of the loop so far, as far as constant bounds tell;
@@ -136,22 +141,23 @@ void Compiler::conform(Elements& loop, s::uint32_t index) const {
   if (loop.shape.empty()) loop.shape.assign(array.dims.size(), index);
   const ArrayDesc& first = mChunk.arrays[loop.shape.front()];
   if (first.dims.size() != array.dims.size())
-    error("the arrays " + quoted(first.name) + " and " + quoted(array.name) +
+    error("the arrays " + array_text(first) + " and " + array_text(array) +
           " in one expression have " + s::to_string(first.dims.size()) +
           " and " + s::to_string(array.dims.size()) + " dimensions");
   for (s::size_t i = 0; i < array.dims.size(); ++i) {
-    if (not is_fixed(array, i)) continue;
+    if (not array.is_fixed(i)) continue;
     const ArrayDesc& other = mChunk.arrays[loop.shape[i]];
     s::uint64_t m = other.dims[i].declared();
     s::uint64_t n = array.dims[i].declared();
-    if (is_fixed(other, i) and m != n)
+    if (other.is_fixed(i) and m != n)
       error(different_shapes(other, array, i, m, n));
     loop.shape[i] = index;
   }
 }
 
-// Adds the arrays of node to the loop, and to shared what has one value for
-// all elements. False if there are no arrays.
+// Adds the arrays of node to the loop, and to shared what is computed before
+// it: what has one value for all elements, the arrays that functions give.
+// False if there are no arrays.
 bool Compiler::add_operands(
     Elements& loop,
     const ASTNode* node,
@@ -164,8 +170,10 @@ bool Compiler::add_operands(
       if (nodes[part.parent].array and
           dynamic_cast<const Lit*>(part.node) == nullptr)
         shared.push_back(part.node);
-    } else if (is_array(part.node)) {
-      s::uint32_t index = array_index(*part.node);
+    } else if (s::uint32_t index = element_array(part.node);
+               index != NO_ARRAY) {
+      if (is_array(part.node)) array_index(*part.node);
+      else shared.push_back(part.node);
       if (not loop.cursors.emplace(index, 0).second) continue;
       conform(loop, index);
       loop.arrays.push_back(index);
@@ -213,6 +221,10 @@ void Compiler::open_elements(Elements loop) {
   }
   if (flags != NO_ARRAY) push_task(EK::MAKE_ARRAY, mask, FLAG, flags);
   for (s::size_t i = shared.size(); i-- > 0;) {
+    if (product_array(shared[i]) != NO_ARRAY) {
+      push_task(EK::PRODUCE, shared[i]);
+      continue;
+    }
     push_task(EK::SHARED, shared[i]);
     push_task(EK::VISIT, shared[i]);
   }
@@ -230,7 +242,11 @@ void Compiler::make_array(const ExprTask& task) {
   if (task.function != IF::CONVERT) {
     auto& call = static_cast<const Call&>(*task.node);
     loop.values = call.arguments[0];
-    loop.mask = reduction_argument(call, "MASK");
+    loop.mask = array_argument(call, "MASK");
+    // PRODUCE looks at a scalar one
+    if (loop.mask != nullptr and product_array(task.node) != NO_ARRAY and
+        first_array(loop.mask) == NO_ARRAY)
+      loop.mask = nullptr;
     if (task.function == IF::FINDLOC) loop.wanted = call.arguments[1];
     loop.packed = not is_location(task.function);
     if (loop.mask != nullptr and not loop.packed and loop.wanted == nullptr)
@@ -405,11 +421,10 @@ bool Compiler::visit_element(const ASTNode* node) {
     push_operand(value.type, code, depth);
     return true;
   }
-  if (not is_array(node)) return false;
-  auto& var = static_cast<const Var&>(*node);
-  const Cell& array = cell(var.name, var.rtype);
-  auto cursor = loop.cursors.find(array.array);
-  if (cursor == loop.cursors.end()) return false;
+  s::uint32_t index = element_array(node);
+  auto cursor = loop.cursors.find(index);
+  if (index == NO_ARRAY or cursor == loop.cursors.end()) return false;
+  const ArrayDesc& array = mChunk.arrays[index];
   load_element(cursor->second, array.type, array.ref);
   return true;
 }
@@ -465,6 +480,9 @@ void Compiler::emit_text_length(const Elements& loop) {
         emit_value(it->second.value.length, Op::CONST_I);
       else
         emit(Op::LOAD_8, {it->second.value.text + 8});
+    } else if (s::uint32_t array = product_array(node);
+               array != NO_ARRAY and type.varlen) {
+      emit(Op::LENGTH, {mChunk.arrays[array].ref});
     } else if (auto* var = dynamic_cast<const Var*>(node)) {
       emit_length(var->name, type);
     } else if (auto* cat = dynamic_cast<const BinaryOp*>(node)) {
@@ -523,11 +541,14 @@ s::uint32_t Compiler::add_temporary(FunType type, s::size_t rank) {
 // temporary one that the task pushed here fills.
 s::uint32_t Compiler::push_array(const ASTNode* node, FunType type) {
   node = without_parens(node);
-  if (is_array(node)) {
-    FunType own = static_cast<const Var*>(node)->rtype;
+  if (s::uint32_t array = element_array(node); array != NO_ARRAY) {
+    FunType own = type_of(node);
     if (own.type == type.type and
-        (own.type == TY::CHARACTER or own.size == type.size))
-      return array_index(*node);
+        (own.type == TY::CHARACTER or own.size == type.size)) {
+      if (is_array(node)) return array_index(*node);
+      push_task(EK::PRODUCE, node);
+      return array;
+    }
   }
   s::uint32_t index = add_temporary(type, rank_of(node));
   push_task(EK::MAKE_ARRAY, node, type, index);
@@ -555,13 +576,19 @@ void Compiler::assign_array(const Var& variable, const ASTNode* value) {
   FunType type = mChunk.arrays[target].type;
   check_type(type);
   const ASTNode* source = without_parens(value);
-  if (is_array(source) and
-      same_values(static_cast<const Var*>(source)->rtype, type)) {
-    s::uint32_t from = array_index(*source);
+  if (s::uint32_t from = element_array(source);
+      from != NO_ARRAY and same_values(type_of(source), type)) {
+    if (is_array(source)) array_index(*source);
     Elements shapes{.values = source};
     conform(shapes, target);
     conform(shapes, from);
-    return emit(Op::COPY, {target, from});
+    if (not is_array(source)) {
+      s::size_t base = mTasks.size();
+      push_task(EK::PRODUCE, source);
+      run_tasks(base);
+    }
+    emit(Op::COPY, {target, from});
+    return free_temps();
   }
   if (first_array(value) != NO_ARRAY) {
     Elements loop{.values = value};
@@ -605,9 +632,6 @@ bool Compiler::check_dimension(
   if (constant and (k < 1 or static_cast<unsigned long long>(k) > rank))
     error("the array argument of " + s::string(node.name) +
           " has no dimension " + s::to_string(k));
-  if (rank > 1)
-    unsupported("a dimension of an array with more than one in " +
-                quoted(node.name));
   if (constant) {
     truncate(code, value.depth);
     return false;
@@ -622,36 +646,50 @@ void Compiler::finish_dimension() {
   pop_operand();
 }
 
-// The argument i of node is not an array. A function that would give one but
-// is not supported yet says so itself.
+// The argument i of node is not an array, or not valid at all.
 void Compiler::no_array(const Call& node, s::size_t i) {
   compile_expr(node.arguments[i]);
   error("argument " + s::to_string(i + 1) + " of " + s::string(node.name) +
         " must be an array");
 }
 
-// SUM, DOT_PRODUCT, MAXLOC, ...: the natives take whole arrays, the values
-// of an expression or those that a mask selects from a temporary one.
-void Compiler::visit_reduction(IF f, const Call& node, FunType result) {
+// The type of the values that the native of a reduction takes; checks the
+// arguments but for DIM.
+FunType Compiler::reduction_type(IF f, const Call& node) {
   const s::vector<ASTNode*>& args = node.arguments;
   s::string name(node.name);
-  const ASTNode* dim = reduction_argument(node, "DIM");
-  const ASTNode* mask = reduction_argument(node, "MASK");
-  const ASTNode* back = reduction_argument(node, "BACK");
-  s::size_t rank = rank_of(args[0]);
-  if (rank == 0) no_array(node, 0);
-  require(mask, {TY::LOGICAL}, "MASK argument of " + name);
+  const ASTNode* back = array_argument(node, "BACK");
+  if (rank_of(args[0]) == 0) no_array(node, 0);
+  require(array_argument(node, "MASK"), {TY::LOGICAL},
+          "MASK argument of " + name);
   require(back, {TY::LOGICAL}, "BACK argument of " + name);
   if (first_array(back) != NO_ARRAY)
     error("BACK argument of " + name + " must be a scalar");
-  if (dim == nullptr and is_location(f))
-    unsupported(quoted(node.name) + " without a dimension");
+  FunType type = type_of(args[0]);
+  if (f != IF::FINDLOC) return type;
+  FunType wanted = type_of(args[1]);
+  if (type.type != wanted.type and
+      not (is_numeric(type.type) and is_numeric(wanted.type)))
+    error("arguments of " + name + " are " + type_text(type) + " and " +
+          type_text(wanted));
+  return FLAG;
+}
 
+// SUM, DOT_PRODUCT, MAXLOC, ... with a scalar for a value: the natives take
+// whole arrays, the values of an expression or those that a mask selects from
+// a temporary one.
+void Compiler::visit_reduction(IF f, const Call& node, FunType result) {
+  const s::vector<ASTNode*>& args = node.arguments;
+  s::string name(node.name);
+  const ASTNode* dim = array_argument(node, "DIM");
+  const ASTNode* mask = array_argument(node, "MASK");
+  const ASTNode* back = array_argument(node, "BACK");
+  FunType type = reduction_type(f, node);
+  s::size_t rank = rank_of(args[0]);
   push_operand(result, mChunk.code.size(), mDepth);
   if (dim != nullptr and check_dimension(node, dim, rank))
     finish_dimension();
 
-  FunType type = type_of(args[0]);
   if (f == IF::DOT_PRODUCT) {
     FunType other = type_of(args[1]);
     if ((type.type == TY::LOGICAL) != (other.type == TY::LOGICAL))
@@ -663,14 +701,6 @@ void Compiler::visit_reduction(IF f, const Call& node, FunType result) {
         error("argument " + s::to_string(i + 1) + " of " + name +
               " must be an array with one dimension");
     type = type.type == TY::LOGICAL ? FLAG4 : arith_type(type, other);
-  }
-  if (f == IF::FINDLOC) {
-    FunType wanted = type_of(args[1]);
-    if (type.type != wanted.type and
-        not (is_numeric(type.type) and is_numeric(wanted.type)))
-      error("arguments of " + name + " are " + type_text(type) + " and " +
-            type_text(wanted));
-    type = FLAG;
   }
   s::optional<s::uint32_t> native = find_native(f, type, result);
   if (not native)
@@ -704,9 +734,10 @@ void Compiler::visit_reduction(IF f, const Call& node, FunType result) {
   s::size_t slot = mTasks.size();
   if (locates) push_data(NO_ARRAY);
   push_data(0);
-  if (locates and masked and is_array(without_parens(args[0]))) {
+  const ASTNode* values = without_parens(args[0]);
+  if (locates and masked and is_array(values)) {
     // the native skips what the mask does not select
-    mTasks[slot + 1].count = array_index(*without_parens(args[0]));
+    mTasks[slot + 1].count = array_index(*values);
     mTasks[slot].count = push_array(mask, FLAG);
     return;
   }

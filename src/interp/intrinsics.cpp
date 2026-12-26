@@ -1646,6 +1646,10 @@ constexpr s::string_view FUNCTION_NAMES[] = {
 
 } // namespace
 
+s::string_view function_name(IF f) {
+  return FUNCTION_NAMES[static_cast<s::size_t>(f)];
+}
+
 s::optional<IF> intrinsic_function(s::string_view name) {
   static const umap<s::string_view, IF> table = [] {
     umap<s::string_view, IF> all;
@@ -1688,7 +1692,7 @@ s::optional<s::uint32_t> find_native(IF f, FunType type, FunType result) {
 }
 
 s::string native_name(const Native& native) {
-  s::string name(FUNCTION_NAMES[static_cast<s::size_t>(native.function)]);
+  s::string name(function_name(native.function));
   if (native.function == IF::ELAPSED) name = "ETIME";
   if (native.type.type == TY::VOID) return name;
   if (native.type.type == TY::CHARACTER or native.type.size == 0)

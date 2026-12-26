@@ -406,27 +406,30 @@ void VM::bind(
 s::int64_t VM::array_bound(
     const s::uint32_t* ip,
     s::uint32_t index,
+    s::uint32_t what,
     s::int64_t dim) const
 {
   const ArrayDesc& desc = mChunk.arrays[index];
   const Array& array = mArrays[index];
   // CLEAR took the bounds of one that is not in the list of the ENTRY
-  if (desc.ref != NO_REF and
+  if (desc.ref != NO_REF and not desc.temporary and
       mChunk.units[mUnit->owner - mUnits.data()].dummy_count != 0)
     check_data(ip, desc.name, mRefs[desc.ref]);
-  if (dim == 0) return static_cast<s::int64_t>(array.count);
+  if (dim == 0 and what == BOUND_SIZE)
+    return static_cast<s::int64_t>(array.count);
   if (dim < 1 or dim > array.rank)
-    fail(ip, "the array " + quoted(desc.name) + " has no dimension " +
+    fail(ip, (desc.temporary ? "" : "the array ") + array_text(desc) +
+             " has no dimension " +
          s::to_string(dim));
-  if (*ip == BOUND_ONE) return 1;
+  if (what == BOUND_ONE) return 1;
   const ArrayDim& d = array.dims[dim - 1];
-  if (desc.open and dim == array.rank and *ip != BOUND_LOWER)
+  if (desc.open and dim == array.rank and what != BOUND_LOWER)
     fail(ip, "the last dimension of the assumed-size array " +
          quoted(desc.name) + " has no upper bound");
   // an empty dimension has bounds 1 and 0
-  if (d.upper < d.lower) return *ip == BOUND_LOWER ? 1 : 0;
-  if (*ip == BOUND_LOWER) return d.lower;
-  return *ip == BOUND_UPPER ? d.upper
+  if (d.upper < d.lower) return what == BOUND_LOWER ? 1 : 0;
+  if (what == BOUND_LOWER) return d.lower;
+  return what == BOUND_UPPER ? d.upper
                             : wrap_add(wrap_sub(d.upper, d.lower), 1);
 }
 

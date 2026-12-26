@@ -13,17 +13,21 @@ call by reference, function results, arrays as arguments, intrinsic function lib
 
 ## interp-gnu-intrinsics
 
-names the parser knows and the compiler reports as not supported yet (ADR-050); a scalar function needs an entry in `IF` and in `NATIVES`, a subroutine one in `SUBROUTINES` (typing.cpp), too. In three slices
+names the parser knows and the compiler reports as not supported yet (ADR-050); a scalar function needs an entry in `IF` and in `NATIVES`, a subroutine one in `SUBROUTINES` (typing.cpp), too. In four slices
 
 Slice A, done (ADR-058): everything scalar and of the system. Files and processes: ACCESS CHDIR CHMOD FSTAT GETCWD GETGID GETPID GETUID HOSTNM IERRNO ISATTY KILL LINK LSTAT MALLOC FREE RENAME STAT SYMLNK SYSTEM EXECUTE_COMMAND_LINE TTYNAM UMASK UNLINK FNUM GERROR PERROR GETLOG BACKTRACE ALARM SLEEP SIGNAL, as functions and subroutines where gfortran has both; FGET FGETC FPUT FPUTC FSEEK FTELL and FLUSH of every kind of unit; CTIME FDATE DATE_AND_TIME GMTIME LTIME IDATE ITIME SECNDS; GETARG GET_COMMAND GET_COMMAND_ARGUMENT GETENV GET_ENVIRONMENT_VARIABLE, IARGC and COMMAND_ARGUMENT_COUNT, the arguments after `--` on the command line; RANDOM_NUMBER RANDOM_SEED RANDOM_INIT with libgfortran's values; the ...PI functions, ERFC_SCALED, OUT_OF_RANGE, SELECTED_CHAR_KIND, SELECTED_LOGICAL_KIND, SPLIT; keywords for the arguments of all intrinsic subroutines; SIZEOF of a CHARACTER variable with a length from the call, MAX and MIN of CHARACTER values, TRANSFER of CHARACTER scalars and to longer types, DATA subscripts such as IV(MAX(J, 4)). MOVE_ALLOC, CO_..., ATOMIC_... and EVENT_QUERY cannot be called in FORTRAN 77 (gfortran rejects every CALL): a final error
 
 Slice B, done (ADR-059): expressions of whole arrays with all operators and elemental functions, of all types and ranks, adjustable and dummy arrays included, and what gives a scalar or stores them. Assignments to whole arrays (`IA=IB`, `A=A/A(1)`, `C='x'`), items of output lists, actual arguments (`CALL S(IA+IB)`: a temporary array); SUM PRODUCT MAXVAL MINVAL (CHARACTER too) ALL ANY COUNT DOT_PRODUCT (LOGICAL too) IALL IANY IPARITY PARITY NORM2 of array expressions with DIM= of rank 1 and MASK=; MAXLOC MINLOC FINDLOC with DIM= of rank 1, MASK=, KIND=, BACK=; IS_CONTIGUOUS; SIZE, SIZEOF, LBOUND and UBOUND (with a dimension) of array expressions; keywords for the arguments of these functions
 
-Slice C, open: functions with an array result (MATMUL, RESHAPE, TRANSPOSE, SPREAD, PACK, UNPACK, CSHIFT, EOSHIFT, SHAPE, LBOUND and UBOUND without a dimension, MAXLOC and the like without DIM, reductions with DIM of rank 2 and more, TRANSFER of and to arrays) and array sections `A(1:3)`. ADR-059 says how they join the expressions. Until then each is an error with its line
+Slice C, done (ADR-060): functions whose value is an array. MATMUL (all numeric types and kinds mixed, LOGICAL; matrices and vectors), TRANSPOSE, RESHAPE with PAD and ORDER, SPREAD, PACK, UNPACK, CSHIFT and EOSHIFT with scalars or arrays for SHIFT and BOUNDARY; SHAPE, LBOUND and UBOUND without a dimension; MAXLOC MINLOC FINDLOC without DIM; these and SUM PRODUCT MAXVAL MINVAL ALL ANY COUNT IALL IANY IPARITY PARITY NORM2 with DIM= (constant or not) of any rank, MASK=, KIND=, BACK=; TRANSFER from and to arrays, with SIZE; CHARACTER wherever gfortran takes it; keywords for the arguments of these functions, SIZE and TRANSFER. The values are operands, arguments of each other and of procedures, output items and assigned also to one of their arguments; shapes are checked while compiling or when the statement runs. SIZE, LBOUND and UBOUND with a dimension 0 are errors. REDUCE is a final error, as it needs a PURE function
+
+Slice D, open: array sections `A(1:3)`, as operands, arguments, output items and targets of assignments. ADR-059 (7) says how they join the expressions. Until then each is an error with its line
 
 Not planned in this item: WHERE, array constructors, vector subscripts, ALLOCATABLE, arrays as arguments of statement functions
 
-Also open, from slice A: a procedure as the handler of SIGNAL and ALARM (the VM has no point between statements at which one could run without a cost for every program; the error says so); keywords for the arguments of intrinsic functions other than KIND= and those of the reductions
+Also open, from slice C: these functions in constant expressions, which the parser does not fold (`PARAMETER (N=SUM(SHAPE(A)))`, `PARAMETER (N=SIZE(TRANSPOSE(A),1))`, bounds of a main program: "is not a constant"); an array expression as a format (`PRINT CSHIFT(F,1),X`). Both are errors with their line, gfortran accepts them
+
+Also open, from slice A: a procedure as the handler of SIGNAL and ALARM (the VM has no point between statements at which one could run without a cost for every program; the error says so); keywords for the arguments of intrinsic functions other than KIND= and those of functions of whole arrays
 
 ## interp-const-followups
 

@@ -54,8 +54,12 @@ enum class IR : int {
   FIRST,  // the first argument's type (HUGE, ISHFT, ADJUSTL)
   LAST,   // the last argument's type (BESJN)
   PROMOTE,  // fixed promoted with the arguments' types (COMPLEX)
-  OTHER,  // not typed: UNKNOWN (array-valued RESHAPE, TRANSFER)
+  MATRIX,   // as PROMOTE, but LOGICAL of LOGICAL ones of any kind (MATMUL)
+  OTHER,  // not typed: UNKNOWN (TRANSFER)
 };
+
+// Most dimensions of an array: gfortran's limit (F77 allows 7).
+constexpr s::size_t MAX_RANK = 15;
 
 // No upper bound on the argument count (MAX, MIN and their specific names).
 constexpr s::uint8_t MANY_ARGS = UINT8_MAX;
@@ -156,9 +160,9 @@ struct SubroutineInfo {
   DummyInfo dummies[MAX_DUMMIES];
 };
 
-// The dummy arguments of a function that reduces an array to one value
-// (SUM, MAXLOC, DOT_PRODUCT, IS_CONTIGUOUS, ...); empty for others.
-s::span<const DummyInfo> reduction_dummies(s::string_view name);
+// The dummy arguments of a function of a whole array (SUM, MAXLOC, SIZE,
+// MATMUL, RESHAPE, ...), which have keywords; empty for others.
+s::span<const DummyInfo> array_dummies(s::string_view name);
 // A subroutine gfortran knows that a FORTRAN 77 program can call (EXIT,
 // GETARG, ETIME, RANDOM_SEED, ...).
 s::optional<s::reference_wrapper<const SubroutineInfo>>
