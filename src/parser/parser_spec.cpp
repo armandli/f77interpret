@@ -231,6 +231,9 @@ FunType Parser::parse_length(TY type, bool auto_length) {
     }
     s::optional<long long> n = const_int(len.node.get(), t);
     if (not n) n = kind_free_int(len.node.get(), t);
+    if (s::string reason = constructor_reason(len.node.get());
+        not n and not reason.empty())
+      error(t, "CHARACTER length: " + reason);
     if (not n)
       error(t, "CHARACTER length must be a constant INTEGER expression");
     return FunType(TY::CHARACTER, static_cast<s::size_t>(s::max(*n, 0LL)));
@@ -335,6 +338,8 @@ void Parser::check_bound(
     bound_value(bound, name);
     return;
   }
+  if (s::string reason = constructor_reason(bound); not reason.empty())
+    error(name, "a bound of array " + quoted(name.value) + ": " + reason);
   if (common)
     error(name, "array " + quoted(name.value) +
           " in COMMON must have constant bounds");
@@ -358,6 +363,11 @@ void Parser::check_spec_expr(
   while (not todo.empty()) {
     auto [node, kind] = todo.back();
     todo.pop_back();
+    if (node->is_constructor())
+      error(at, "an array constructor in " +
+            s::string(own == DK::BOUND_VAR ? "an array bound"
+                                           : "a CHARACTER length") +
+            " is not supported yet");
     s::string_view var;
     if (auto* v = dynamic_cast<const Var*>(node)) {
       var = v->name;
@@ -369,7 +379,11 @@ void Parser::check_spec_expr(
         error(at, (own == DK::BOUND_VAR ? "array bound: "
                                         : "CHARACTER length: ") +
               quoted(c->name) + " is not an intrinsic function");
-      if (intrinsic->get().inquiry) continue;
+      if (intrinsic->get().inquiry) {
+        if (s::string reason = constructor_reason(c); not reason.empty())
+          error(at, reason);
+        continue;
+      }
       kind = argument;
     }
     if (auto sym = mSymbols->find(var);
@@ -953,18 +967,23 @@ void Parser::parse_data(CmpStmt& body) {
 
 s::unique_ptr<ASTNode> Parser::parse_data_object() {
   if (at(TT::LPAREN))
-    return parse_implied_do(&Parser::parse_data_object, false);
+    return parse_implied_do(&Parser::parse_data_object, LL::DATA);
   return parse_designator(true).node;
 }
 
 // ( item {, item}, name = first, last [, step] ); item parses one list item
-// (DATA or I/O). An I/O implied DO variable may be INTEGER, REAL or DOUBLE
-// PRECISION (gfortran -std=legacy), not an active DO variable, and its
-// limits are any such expressions with a step that is not a constant zero.
+// (DATA, I/O or an array constructor). An I/O implied DO variable may be
+// INTEGER, REAL or DOUBLE PRECISION (gfortran -std=legacy), not an active DO
+// variable, and its limits are any such expressions with a step that is not a
+// constant zero. That of an array constructor and its limits are INTEGER; it
+// may be a DO variable, which keeps its value.
 s::unique_ptr<ASTNode> Parser::parse_implied_do(
     s::unique_ptr<ASTNode> (Parser::*item)(),
-    bool io)
+    LL list)
 {
+  bool io = list == LL::IO;
+  bool array = list == LL::ARRAY;
+  s::size_t loops = mLoopVars.size();
   const Token& open = peek();
   NestingGuard guard(*this, open, "implied DO list");
   expect(TT::LPAREN, "'('");
@@ -980,29 +999,36 @@ s::unique_ptr<ASTNode> Parser::parse_implied_do(
   NameInfo info = resolve(var_tok.value);
   note_use(var_tok.value);
   FunType type = info.type;
-  if (not io and type.type != TY::INTEGER)
-    error(var_tok, "implied DO variable " + quoted(var_tok.value) +
-          " must be INTEGER");
-  if (io) {
+  if (io or array) {
     if (info.param or info.procedure or info.stmt_func or info.is_array)
       error(var_tok, "implied DO variable " + quoted(var_tok.value) +
             " must be a scalar variable");
     check_typed(var_tok, type);
+  }
+  if (not io and type.type != TY::INTEGER)
+    error(var_tok, "implied DO variable " + quoted(var_tok.value) +
+          " must be INTEGER");
+  if (io) {
     if (not real_or_integer(type.type) or type.type == TY::UNKNOWN)
       error(var_tok, "implied DO variable " + quoted(var_tok.value) +
             " must be INTEGER, REAL or DOUBLE PRECISION");
     check_not_do_var(var_tok.value, var_tok, "an implied DO");
   }
+  if (array) check_loop_var(var_tok, loops);
   auto limit = [&]() {
     const Token& start = peek();
+    s::size_t inner = mLoopVars.size();
     Expr e = parse_expr();
+    mLoopVars.resize(inner);
+    mItemDepth = s::max(mItemDepth, e.depth);
     if (io and not real_or_integer(e.type.type))
       error(start, "implied DO limits must be INTEGER, REAL or DOUBLE "
             "PRECISION, not " + type_text(e.type));
     // gfortran: "End expression in DO loop at (1) must be INTEGER"
     if (not io and e.type.type != TY::INTEGER and e.type.type != TY::UNKNOWN)
-      error(start, "implied DO limits in DATA must be INTEGER, not " +
-            type_text(e.type));
+      error(start, s::string("implied DO limits in ") +
+            (array ? "an array constructor" : "DATA") +
+            " must be INTEGER, not " + type_text(e.type));
     return e;
   };
   s::unique_ptr<ASTNode> variable = make_var(var_tok.value, type).node;
@@ -1013,9 +1039,10 @@ s::unique_ptr<ASTNode> Parser::parse_implied_do(
   if (accept(TT::COMMA)) {
     const Token& start = peek();
     Expr e = limit();
-    bool zero = io and (e.type.type == TY::INTEGER
-                            ? const_int(e.node.get(), start) == 0LL
-                            : const_real(e.node.get(), start) == 0.0);
+    bool zero = list != LL::DATA and
+                (e.type.type == TY::INTEGER
+                     ? const_int(e.node.get(), start) == 0LL
+                     : const_real(e.node.get(), start) == 0.0);
     if (zero) error(start, "step of an implied DO cannot be zero");
     step = s::move(e.node);
   }

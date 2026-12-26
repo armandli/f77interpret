@@ -178,6 +178,11 @@ FunType Compiler::own_type(const ASTNode* node) {
     if (left.type == TY::LOGICAL) return logical_type(left, right);
     return arith_type(left, right);
   }
+  if (node->is_constructor()) {
+    const ASTNode* first = first_item(static_cast<const ArrayConstructor&>(
+        *node));
+    return first == nullptr ? FunType(TY::UNKNOWN) : type_of(first);
+  }
   auto* call = dynamic_cast<const Call*>(node);
   if (call == nullptr) return FunType(TY::UNKNOWN);
   if (call->known != nullptr) return call->known->type;
@@ -666,6 +671,7 @@ void Compiler::visit_inquiry(
           : type.type == TY::COMPLEX ? type.size / 2 : type.size;
   } else if (name == "RANK") {
     if (var == nullptr and not is_section(node) and
+        not node->is_constructor() and
         first_array(node) != NO_ARRAY)
       error("the argument of RANK must be a variable");
     value = rank_of(node);

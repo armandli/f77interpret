@@ -504,8 +504,9 @@ void Compiler::compile_functions() {
     for (s::size_t p = 0; p < node.parameters.size(); ++p)
       mFunctionCells.emplace(SymbolTable::key(node.parameters[p]),
                              mFunction->params[p]);
-    // it may run while an argument list of the unit waits
+    // it may run while an argument list or a loop of the unit waits
     mUnit.arg_cells.clear();
+    mUnit.trip_cells.clear();
     mLine = node.line;
     mMaxDepth = 0;
     mChunk.functions[mFunction->index].entry = here();
@@ -524,6 +525,7 @@ void Compiler::compile_functions() {
   mFunction = nullptr;
   mFunctionCells = {};
   mUnit.arg_cells.clear();
+  mUnit.trip_cells.clear();
   mMaxDepth = depth;
   check_recursion(first);
 }

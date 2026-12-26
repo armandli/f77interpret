@@ -18,13 +18,23 @@ Rules for all slices, as for ADR-059 to ADR-062:
 
 ## Slice A: array constructors
 
+**Done** (branch `f77i-interp-array-constructors`, ADR-063). All forms and uses below work. What differs from the text below:
+
+- Seven opcodes, not four: `APPEND_S` for texts (cut, padded or checked), and `MARK` and `FREE_TRIP`, which free the temporaries of a trip. `BUILD` and the appending ones for texts and arrays have an operand that says whether a type is given.
+- If the number of elements is constant, the array gets its memory at once; only else it doubles.
+- A nested constructor is appended to the outer array unless that would change its values: `[INTEGER :: [REAL :: 1.5]]` and texts with a type get an array of their own.
+- A Hollerith constant as an item: gfortran takes `[INTEGER :: 4Habcd]`; an error here, as planned.
+- The same loop variable is an error only for loops of one constructor, direct nested ones included: `[(SUM([(I,I=1,3)]),I=1,2)]` is right in gfortran, too, and works. A constructor may also use the variable of a DO loop or an I/O list that is running.
+- `SIZE([(NF(I),I=1,K)])` calls NF, as in gfortran, since the number is not constant.
+- The bug of main in "Wrong on main today" below is an error for subscripts with a constructor in them; for variables it is as it was.
+
 ### Behaviour
 
 - Forms: `(/ ... /)` and `[ ... ]`, not mixed. The value has rank 1 and lower bound 1.
 - Items: scalars, whole arrays, sections and array expressions (their elements in array element order), other constructors, implied DOs (`[(I*I,I=1,4),9]`), nested ones too.
 - Without a type all items must have the type and kind of the first: `[1,2.5]`, `[1,2_8]` and `[1,.TRUE.]` are errors. CHARACTER items must have one length: an error while compiling if the lengths are constant, else at run time.
 - With a type, `[REAL :: 1,2]`, items are converted; texts are padded or cut. Types: `INTEGER`, `REAL(8)`, `REAL(KIND=8)`, `DOUBLE PRECISION`, `COMPLEX`, `LOGICAL(1)`, `CHARACTER(K)` and `CHARACTER*2`. `INTEGER*8 ::`, `REAL*8 ::`, `COMPLEX*16 ::` and `CHARACTER(*) ::` are errors there. A constant item out of the range of the type is an error.
-- `[]` is an error, `[INTEGER ::]` has no elements. BOZ constants are errors; so are Hollerith constants, at which gfortran fails without a message.
+- `[]` is an error, `[INTEGER ::]` has no elements. BOZ constants are errors; so are Hollerith constants, at which gfortran fails without a message if there is no type.
 - The implied DO variable must be INTEGER, and so must its bounds. It exists in the constructor only: a variable of that name keeps its value, and a function called in an item sees the old one. The same variable in two nested loops is an error.
 - Items and loop bounds are evaluated once, in source order. `SIZE([NF(1),NF(2)])` calls nothing.
 - A constructor is an expression: operand, argument of all array functions and of procedures, item of output lists, format, right side of an assignment (`IB=[IB(3),IB(1)]`). It cannot be subscripted (`[1,2,3](2)`), assigned to or read into, nor be a value in DATA.

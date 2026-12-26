@@ -1,0 +1,47 @@
+ ITEMS
+ NF           3         100
+ NF           1         100
+ NF           2         100
+           6
+ LOOP: FIRST, LAST, STEP, ITEMS
+ NF           1         100
+ NF           5         100
+ NF           2         100
+ NF           1         100
+ NF           3         100
+ NF           5         100
+ NF           9         100
+          18         100
+ NESTED LOOPS
+ NF           1         100
+ NF          11         100
+ NF           2         100
+ NF          21         100
+ NF          22         100
+          54         100
+ EXPRESSION
+ NF           1         100
+ NF           2         100
+ NF           3         100
+ NF           4         100
+ NF           5         100
+ NF           6         100
+ NF           7         100
+ NF           8         100
+           5           9          13
+ NESTED
+ NF           1         100
+ NF           2         100
+ NF           3         100
+ NF           4         100
+ NF           5         100
+          12
+ NO CALLS
+           6           4           1
+ NO TRIPS
+ NF           7         100
+           7
+ IN A CONDITION
+ NF           1         100
+ NF           2         100
+ YES

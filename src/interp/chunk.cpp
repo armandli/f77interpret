@@ -27,7 +27,7 @@ bool names_storage(Op op) {
   case Op::STORE_4: case Op::STORE_8: case Op::STORE_16: case Op::REF_S:
   case Op::ARG_CELL: case Op::DO_I: case Op::DO_R4: case Op::DO_R8:
   case Op::NEXT_I: case Op::NEXT_I4: case Op::NEXT_R4: case Op::NEXT_R8:
-  case Op::NEXT_ELEMENTS: case Op::STEP:
+  case Op::NEXT_ELEMENTS: case Op::STEP: case Op::MARK: case Op::FREE_TRIP:
     return true;
 
   default:
@@ -60,6 +60,12 @@ s::string outside_bounds(
 s::string zero_stride(const ArrayDesc& array, s::size_t dim) {
   return "the stride of dimension " + s::to_string(dim + 1) +
          " of a section of the array " + array_text(array) + " is zero";
+}
+
+s::string different_lengths(s::uint64_t m, s::uint64_t n) {
+  return "different CHARACTER lengths (" + s::to_string(m) + " and " +
+         s::to_string(n) + ") in an array constructor; give the length of "
+         "all, as in [CHARACTER(5) :: 'A', 'BC']";
 }
 
 s::string different_shapes(

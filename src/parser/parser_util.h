@@ -67,6 +67,8 @@ inline FunType node_type(const ASTNode* node) {
   if (auto* n = dynamic_cast<const Call*>(node)) return n->rtype;
   if (auto* n = dynamic_cast<const Indexing*>(node)) return n->rtype;
   if (auto* n = dynamic_cast<const Substring*>(node)) return n->rtype;
+  if (node != nullptr and node->is_constructor())
+    return static_cast<const ArrayConstructor*>(node)->rtype;
   return FunType(TY::UNKNOWN);
 }
 
@@ -316,6 +318,39 @@ auto fold_left_chain(
   return value;
 }
 
+// The values that an array constructor lists, those of implied DOs once, and
+// what the loops and the length need.
+inline s::vector<const ASTNode*> constructor_parts(
+    const ArrayConstructor& node)
+{
+  s::vector<const ASTNode*> parts;
+  s::vector<const ASTNode*> open(node.items.rbegin(), node.items.rend());
+  if (node.length != nullptr) open.push_back(node.length);
+  while (not open.empty()) {
+    const ASTNode* item = open.back();
+    open.pop_back();
+    auto* loop = dynamic_cast<const ImpliedDo*>(item);
+    if (loop == nullptr) {
+      parts.push_back(item);
+      continue;
+    }
+    open.insert(open.end(), loop->items.rbegin(), loop->items.rend());
+    if (loop->step != nullptr) open.push_back(loop->step);
+    open.push_back(loop->last);
+    open.push_back(loop->first);
+  }
+  return parts;
+}
+
+// The first value that an array constructor lists; nullptr if there is none.
+inline const ASTNode* first_item(const ArrayConstructor& node) {
+  if (node.items.empty()) return nullptr;
+  const ASTNode* item = node.items.front();
+  while (auto* loop = dynamic_cast<const ImpliedDo*>(item))
+    item = loop->items.front();
+  return item;
+}
+
 // The operands of an expression node, in source order: walks over a
 // long sum, a deep tree, take them from a stack rather than recursing. A
 // reference whose value is known has none.
@@ -335,6 +370,8 @@ inline s::vector<const ASTNode*> operands(const ASTNode* node) {
     auto* t = static_cast<const Triplet*>(node);
     return {t->first, t->last, t->step};
   }
+  if (node != nullptr and node->is_constructor())
+    return constructor_parts(*static_cast<const ArrayConstructor*>(node));
   return {};
 }
 

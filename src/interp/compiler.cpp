@@ -788,6 +788,8 @@ void Compiler::run_tasks(s::size_t base) {
       if (is_section(task.node)) {
         push_section_place(task.node);
         push_section(task.node);
+      } else if (task.node->is_constructor()) {
+        push_constructor(constructor_of(task.node));
       } else {
         visit_product(static_cast<const Call&>(*task.node));
       }
@@ -808,6 +810,27 @@ void Compiler::run_tasks(s::size_t base) {
 
     break; case EK::SCATTER:
       emit(Op::SCATTER, {static_cast<s::uint32_t>(task.count)});
+
+    break; case EK::BUILD:
+      begin_build(constructor_of(task.node));
+
+    break; case EK::ITEM:
+      append_item(task.node);
+
+    break; case EK::APPEND:
+      append_scalar();
+
+    break; case EK::APPEND_ARRAY:
+      append_array(static_cast<s::uint32_t>(task.count));
+
+    break; case EK::BUILT:
+      finish_build();
+
+    break; case EK::TRIPS:
+      open_trips(static_cast<const ImpliedDo&>(*task.node));
+
+    break; case EK::NEXT_TRIP:
+      close_trips(static_cast<const ImpliedDo&>(*task.node));
 
     break; default:
       assert(false); // should never get here
@@ -853,6 +876,8 @@ void Compiler::visit(const ASTNode* node) {
     return visit_substring(*n);
   }
   if (auto* n = dynamic_cast<const Call*>(node)) return visit_call(*n);
+  if (node->is_constructor())
+    error("an array constructor where a scalar is needed");
   unsupported("this kind of expression");
 }
 

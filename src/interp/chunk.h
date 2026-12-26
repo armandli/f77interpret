@@ -371,6 +371,21 @@ using Slot = s::uint64_t;
      index of a native, PRODUCE_* bits, the arrays that are its arguments, or \
      NO_ARRAY; pops product_slots() slots with the others */                  \
   F77I_OP(PRODUCE, 8, VARIES, 0)                                              \
+  /* The value of an array constructor (ADR-063), a temporary array: BUILD    \
+     begins it, BUILT ends it, their first operand. In between APPEND adds a  \
+     value of its type, APPEND_S a text, APPEND_ARRAY the elements of the     \
+     second array. The last operand of these and of BUILD: a type is given,   \
+     to whose length texts are cut or padded; else all must have that of the  \
+     first one. The loop of an implied DO: MARK notes in hidden cells which   \
+     temporary texts there are, FREE_TRIP gives back those after them; both   \
+     name the array, too */                                                   \
+  F77I_OP(BUILD, 2, 0, 0)                                                     \
+  F77I_OP(APPEND, 1, VARIES, 0)                                               \
+  F77I_OP(APPEND_S, 2, 2, 0)                                                  \
+  F77I_OP(APPEND_ARRAY, 3, 0, 0)                                              \
+  F77I_OP(BUILT, 1, 0, 0)                                                     \
+  F77I_OP(MARK, 2, 0, 0)                                                      \
+  F77I_OP(FREE_TRIP, 2, 0, 0)                                                 \
   /* CALL FLUSH (pops the unit, negative: all), EXIT (the status), ABORT;     \
      END and STOP; SUSPEND ends an input block of a session */                \
   F77I_OP(FLUSH, 0, 1, 0)                                                     \
@@ -485,8 +500,9 @@ struct ArrayDesc {
   bool assumed;         // A(*), or the A(1) of a dummy: as large as the
                         // actual argument (ADR-048)
   bool open;            // A(*) only: it has no last upper bound
-  // the values of an array expression or of a function: ELEMENTS or PRODUCE
-  // gives it its shape and memory until the statement ends
+  // the values of an array expression, a function or an array constructor:
+  // ELEMENTS, PRODUCE or BUILD gives it its shape and memory until the
+  // statement ends
   bool temporary = false;
   // a section of another array: SECTION gives it its shape and place, which
   // the bounds here have as far as they are constant (ADR-061)
@@ -507,6 +523,8 @@ s::string outside_bounds(
     const ArrayDim& d,
     s::int64_t index);
 s::string zero_stride(const ArrayDesc& array, s::size_t dim);
+// The message for items of an array constructor with m and n characters.
+s::string different_lengths(s::uint64_t m, s::uint64_t n);
 // The message for two arrays in one expression with m and n elements in
 // dimension dim, from 0.
 s::string different_shapes(

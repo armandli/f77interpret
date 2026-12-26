@@ -95,6 +95,8 @@ enum class TT : int {
   // punctuation
   LPAREN,
   RPAREN,
+  LBRACKET,
+  RBRACKET,
   COMMA,
   COLON,
   SEMICOLON,

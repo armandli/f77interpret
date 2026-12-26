@@ -2774,13 +2774,13 @@ TEST_F(ParserSpecTest, InquiredNamesInParameters) {
   });
 }
 
-TEST_F(ParserSpecTest, ArrayConstructorsAreNotSupported) {
-  const std::string message = "Fortran 90 array constructors (/ ... /) are "
-                              "not supported";
-  EXPECT_EQ(error_of(source({"DIMENSION A(2)", "A = (/1, 2/)", "END"})),
-            "line 2: " + message);
-  EXPECT_EQ(error_of(source({"DIMENSION A(2)", "PARAMETER (A = (/1, 2/))",
-                             "END"})), "line 2: " + message);
+// More on them is in constructor_test.cpp.
+TEST_F(ParserSpecTest, ArrayConstructorInParameter) {
+  EXPECT_EQ(error_of(source({"DIMENSION A(2)", "PARAMETER (N = SUM((/1, 2/)))",
+                             "END"})),
+            "line 2: PARAMETER 'N': an array constructor in a constant "
+            "expression is not supported yet");
+  EXPECT_EQ(error_of(source({"DIMENSION A(2)", "A = (/1, 2/)", "END"})), "");
 }
 
 // gfortran: "Division by zero" in executable statements, for quotients of

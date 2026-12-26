@@ -33,7 +33,7 @@ target_compile_definitions(parser_test PRIVATE
 add_executable(interp_test array_expression_test.cpp array_function_test.cpp
     association_test.cpp
     call_test.cpp
-    compiler_test.cpp data_test.cpp
+    compiler_test.cpp constructor_test.cpp data_test.cpp
     direct_test.cpp exact_test.cpp file_test.cpp format_input_test.cpp
     format_output_test.cpp inquire_test.cpp intrinsic_test.cpp
     list_input_test.cpp list_output_test.cpp real_text_test.cpp
