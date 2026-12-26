@@ -438,8 +438,8 @@ s::string Parser::non_constant_reason(const ASTNode* node) const {
     return quoted(c->name) + " is not an intrinsic function";
   }
   if (auto* i = dynamic_cast<const Indexing*>(node))
-    return "array element of " + quoted(i->variable->name) +
-           " is not a constant";
+    return (is_section(i) ? "array section of " : "array element of ") +
+           quoted(i->variable->name) + " is not a constant";
   return "not a constant expression";
 }
 
@@ -1005,6 +1005,10 @@ void Parser::check_constants(
       } else if (auto* e = dynamic_cast<const Indexing*>(task.node)) {
         open(e, e->indexes->indexes.size(), false);
         push_all(e->indexes->indexes);
+      } else if (auto* t = dynamic_cast<const Triplet*>(task.node)) {
+        open(t, 3, false);
+        for (const ASTNode* part : {t->step, t->last, t->first})
+          push(part);
       } else if (auto* sub = dynamic_cast<const Substring*>(task.node)) {
         open(sub, 3, true);
         for (const ASTNode* part : {sub->last, sub->first, sub->target})
@@ -1594,6 +1598,61 @@ void Parser::check_data_item(
               " with non-constant bounds cannot appear in DATA");
 }
 
+// The values of a subscript along the dimension bound of a DATA item's array:
+// first, last and their number; nullopt if one is not known.
+s::optional<Parser::DataSubscripts> Parser::data_subscripts(
+    const ASTNode* index,
+    const Bound& bound,
+    const ConstEnv& env,
+    const Token& at) const
+{
+  auto* triplet = dynamic_cast<const Triplet*>(index);
+  if (triplet == nullptr) {
+    s::optional<long long> n = const_int(index, at, env);
+    if (not n) return s::nullopt;
+    return DataSubscripts{*n, *n, 1};
+  }
+  auto value = [&](const ASTNode* given, const ASTNode* declared) {
+    return given != nullptr ? const_int(given, at, env)
+                            : bound_value(declared, at);
+  };
+  s::optional<long long> first = value(triplet->first, bound.lower);
+  s::optional<long long> last = value(triplet->last, bound.upper);
+  s::optional<long long> step =
+      triplet->step != nullptr ? const_int(triplet->step, at, env) : 1;
+  if (not first or not last or not step) return s::nullopt;
+  if (*step == 0) error(at, "stride of an array section must not be zero");
+  s::optional<long long> count = trip_count(*first, *last, *step);
+  if (not count) return s::nullopt;
+  // of no more elements than fit between first and last
+  long long reached = *count == 0 ? *first : *first + (*count - 1) * *step;
+  return DataSubscripts{*first, reached, *count};
+}
+
+// The number of elements a DATA item names of its array, one if it is no
+// section; nullopt if that is not known.
+s::optional<long long> Parser::data_count(
+    const Indexing& element,
+    const ConstEnv& env,
+    const Token& at) const
+{
+  if (not is_section(&element)) return 1;
+  auto sym = mSymbols->find(element.variable->name);
+  if (not sym or not sym->get().is_array()) return s::nullopt;
+  const s::vector<ASTNode*>& dims = *sym->get().dims;
+  const s::vector<ASTNode*>& indexes = element.indexes->indexes;
+  if (dims.size() != indexes.size()) return s::nullopt;
+  long long all = 1;
+  for (s::size_t i = 0; i < dims.size(); ++i) {
+    if (dynamic_cast<const Triplet*>(indexes[i]) == nullptr) continue;
+    auto n = data_subscripts(indexes[i], static_cast<const Bound&>(*dims[i]),
+                             env, at);
+    if (not n or __builtin_mul_overflow(all, n->count, &all))
+      return s::nullopt;
+  }
+  return all;
+}
+
 // gfortran: "Data element above array upper bound".
 void Parser::check_data_element(
     const Indexing& element,
@@ -1605,17 +1664,21 @@ void Parser::check_data_element(
   const s::vector<ASTNode*>& dims = *sym->get().dims;
   const s::vector<ASTNode*>& indexes = element.indexes->indexes;
   if (dims.size() != indexes.size()) return;
+  // of an empty section there is no element
+  if (data_count(element, env, at) == 0) return;
   for (s::size_t i = 0; i < dims.size(); ++i) {
     auto* bound = dynamic_cast<const Bound*>(dims[i]);
-    s::optional<long long> sub = const_int(indexes[i], at, env);
-    if (bound == nullptr or not sub) continue;
+    if (bound == nullptr) continue;
+    s::optional<DataSubscripts> sub = data_subscripts(indexes[i], *bound, env,
+                                                      at);
+    if (not sub or sub->count == 0) continue;
     s::optional<long long> lo = bound_value(bound->lower, at);
-    if (lo and *sub < *lo)
+    if (lo and s::min(sub->first, sub->last) < *lo)
       error(at, "DATA element of " + quoted(element.variable->name) +
             " below the array lower bound");
     if (dynamic_cast<const Star*>(bound->upper) != nullptr) continue;
     s::optional<long long> hi = bound_value(bound->upper, at);
-    if (hi and *sub > *hi)
+    if (hi and s::max(sub->first, sub->last) > *hi)
       error(at, "DATA element of " + quoted(element.variable->name) +
             " above the array upper bound");
   }
@@ -1684,10 +1747,15 @@ s::optional<s::vector<DataRun>> Parser::data_runs(
     if (not n) return s::nullopt;
     return single(*n, v->rtype);
   }
-  if (auto* e = dynamic_cast<const Indexing*>(item))
-    return single(1, e->rtype);
-  if (auto* sub = dynamic_cast<const Substring*>(item))
-    return single(1, sub->rtype);
+  if (auto* e = dynamic_cast<const Indexing*>(item)) {
+    s::optional<long long> n = data_count(*e, env, at);
+    return n ? single(*n, e->rtype) : s::nullopt;
+  }
+  if (auto* sub = dynamic_cast<const Substring*>(item)) {
+    auto* e = dynamic_cast<const Indexing*>(sub->target);
+    s::optional<long long> n = e != nullptr ? data_count(*e, env, at) : 1;
+    return n ? single(*n, sub->rtype) : s::nullopt;
+  }
   auto* loop = dynamic_cast<const ImpliedDo*>(item);
   if (loop == nullptr) return s::nullopt;
   s::optional<long long> first = const_int(loop->first, at, env);

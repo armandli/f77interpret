@@ -69,6 +69,8 @@ inline std::string sexpr(const ASTNode* node) {
   if (auto* n = dynamic_cast<const Substring*>(node))
     return sexpr(n->target) + "{" + sexpr(n->first) + ":" + sexpr(n->last) +
            "}";
+  if (auto* n = dynamic_cast<const Triplet*>(node))
+    return sexpr(n->first) + ":" + sexpr(n->last) + ":" + sexpr(n->step);
   if (dynamic_cast<const Star*>(node) != nullptr) return "*";
   if (auto* n = dynamic_cast<const Bound*>(node))
     return n->lower == nullptr ? sexpr(n->upper)

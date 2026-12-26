@@ -11,6 +11,7 @@
 #include <string_view>
 
 #include <alias.h>
+#include <array_layout.h>
 #include <byte_stream.h>
 #include <io_error.h>
 
@@ -197,21 +198,23 @@ private:
 // no array gives blank ones (libgfortran).
 struct InternalReader final : RecordReader {
   // content: where the last blanks start, which fields do not see; without
-  // it they do
+  // it they do. places: where the records are if there are gaps between them.
   void open(
       const char* data,
       s::size_t size,
       s::uint64_t count,
       bool array,
-      s::size_t content = SIZE_MAX)
+      s::size_t content = SIZE_MAX,
+      const ElementPlaces& places = {})
   {
     start_record();
     mKeep = false;
     mText = data;
     mSize = size;
     mContent = content;
-    mLeft = count;
+    mLeft = mCount = count;
     mArray = array;
+    mPlaces = places;
   }
   // a variable has one record here, too
   bool open_line() override;
@@ -219,7 +222,10 @@ struct InternalReader final : RecordReader {
     start_record();
     if (mLeft == 0) return;
     --mLeft;
-    mText += mSize;
+    if (mPlaces.dims == nullptr) mText += mSize;
+    else if (mLeft != 0)
+      mText = reinterpret_cast<const char*>(
+          static_cast<s::uintptr_t>(mPlaces.at(mCount - mLeft)));
   }
 
 private:
@@ -229,6 +235,8 @@ private:
                 "the input has more records than the internal file");
   }
 
+  ElementPlaces mPlaces;
+  s::uint64_t mCount = 0;       // of all records
   s::size_t mSize = 0;          // of a record
   s::uint64_t mLeft = 0;        // records from the open one on
   bool mArray = false;

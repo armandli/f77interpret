@@ -2340,6 +2340,9 @@ void Parser::check_stmt_func_args(
       error(name, "rank mismatch in argument " + quoted(dummies[i]) +
             " of statement function " + quoted(name.value) +
             ": passed the array " + quoted(v->name) + " to a scalar");
+    check_no_section(args[i].node.get(), name, "argument " +
+                     quoted(dummies[i]) + " of statement function " +
+                     quoted(name.value));
     FunType dummy = mSymbols->type_of(dummies[i]);
     FunType actual = args[i].type;
     if (dummy.type == TY::UNKNOWN or actual.type == TY::UNKNOWN or
@@ -2557,7 +2560,7 @@ Expr Parser::parse_array_element(s::string_view name, FunType type) {
   s::vector<s::unique_ptr<ASTNode>> indexes;
   int depth = 0;
   do {
-    Expr index = parse_expr();
+    Expr index = parse_subscript();
     depth = s::max(depth, index.depth + 1);
     indexes.push_back(s::move(index.node));
   } while (accept(TT::COMMA));
@@ -2568,6 +2571,39 @@ Expr Parser::parse_array_element(s::string_view name, FunType type) {
   var.release();
   list.release();
   return Expr{s::move(node), type, depth};
+}
+
+// An expression, or [first] : [last] [: step] of a section.
+Expr Parser::parse_subscript() {
+  Expr first;
+  if (not at(TT::COLON)) first = parse_expr();
+  if (not accept(TT::COLON)) return first;
+  auto ends = [this] { return at(TT::COMMA) or at(TT::RPAREN); };
+  Expr last;
+  if (not ends() and not at(TT::COLON)) last = parse_expr();
+  Expr step;
+  if (accept(TT::COLON)) {
+    // gfortran: "Expected array subscript stride at (1)"
+    if (ends()) error(peek(), "expected the stride of an array section");
+    step = parse_expr();
+  }
+  int depth = s::max(first.depth, s::max(last.depth, step.depth)) + 1;
+  auto node = s::make_unique<Triplet>(
+      first.node.get(), last.node.get(), step.node.get());
+  first.node.release();
+  last.node.release();
+  step.node.release();
+  return Expr{s::move(node), FunType(TY::UNKNOWN), depth};
+}
+
+// node is no section: what, "UNIT", must be a scalar.
+void Parser::check_no_section(
+    const ASTNode* node,
+    const Token& at,
+    s::string_view what) const
+{
+  if (is_section(node))
+    error(at, s::string(what) + " must be a scalar, not an array section");
 }
 
 // target ( [first] : [last] )

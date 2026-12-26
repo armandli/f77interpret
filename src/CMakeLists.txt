@@ -3,6 +3,7 @@ add_library(f77interpret_lib STATIC
     app/descriptor_input.cpp
     app/repl.cpp
     app/run_file.cpp
+    interp/array_layout.cpp
     interp/arith.cpp
     interp/byte_stream.cpp
     interp/calendar.cpp
@@ -15,6 +16,7 @@ add_library(f77interpret_lib STATIC
     interp/compiler_intrinsic.cpp
     interp/compiler_io.cpp
     interp/compiler_product.cpp
+    interp/compiler_section.cpp
     interp/compiler_session.cpp
     interp/const_fold.cpp
     interp/const_math.cpp
@@ -43,11 +45,13 @@ add_library(f77interpret_lib STATIC
     interp/vm_call.cpp
     interp/vm_io.cpp
     interp/vm_product.cpp
+    interp/vm_section.cpp
     interp/vm_session.cpp
     lexer/lexer.cpp
     lexer/source_file.cpp
     lexer/interactive_source_file.cpp
     lexer/token_debug_printer.cpp
+    parser/ast.cpp
     parser/ast_debug_printer.cpp
     parser/format.cpp
     parser/parser.cpp

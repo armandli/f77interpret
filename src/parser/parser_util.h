@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdlib>
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <string>
@@ -75,6 +76,28 @@ inline bool is_variable_node(const ASTNode* node) {
   if (auto* sub = dynamic_cast<const Substring*>(node)) node = sub->target;
   return dynamic_cast<const Var*>(node) != nullptr or
          dynamic_cast<const Indexing*>(node) != nullptr;
+}
+
+// first:last:step, not a subscript
+inline bool is_triplet(const ASTNode* index) {
+  return index != nullptr and index->is_triplet();
+}
+
+inline bool has_triplet(const Indexing& node) {
+  return s::ranges::any_of(node.indexes->indexes, is_triplet);
+}
+
+// An array section, or a substring of each element of one.
+inline bool is_section(const ASTNode* node) {
+  if (auto* sub = dynamic_cast<const Substring*>(node)) node = sub->target;
+  auto* element = dynamic_cast<const Indexing*>(node);
+  return element != nullptr and has_triplet(*element);
+}
+
+// The reference to an array that the section node is made of.
+inline const Indexing& indexing_of(const ASTNode* node) {
+  if (auto* sub = dynamic_cast<const Substring*>(node)) node = sub->target;
+  return static_cast<const Indexing&>(*node);
 }
 
 // nH... rather than a quoted constant
@@ -305,10 +328,15 @@ inline s::vector<const ASTNode*> operands(const ASTNode* node) {
     return {i->indexes->indexes.begin(), i->indexes->indexes.end()};
   if (auto* s = dynamic_cast<const Substring*>(node))
     return {s->target, s->first, s->last};
+  if (is_triplet(node)) {
+    auto* t = static_cast<const Triplet*>(node);
+    return {t->first, t->last, t->step};
+  }
   return {};
 }
 
-// Subscript and substring expressions of a DATA or EQUIVALENCE item.
+// Subscript and substring expressions of a DATA or EQUIVALENCE item; nullptr
+// for an omitted one.
 inline s::vector<const ASTNode*> subscripts(const ASTNode* item) {
   s::vector<const ASTNode*> exprs;
   if (auto* sub = dynamic_cast<const Substring*>(item)) {
@@ -316,8 +344,14 @@ inline s::vector<const ASTNode*> subscripts(const ASTNode* item) {
     exprs.push_back(sub->first);
     exprs.push_back(sub->last);
   } else if (auto* element = dynamic_cast<const Indexing*>(item)) {
-    exprs.assign(element->indexes->indexes.begin(),
-                 element->indexes->indexes.end());
+    for (const ASTNode* index : element->indexes->indexes) {
+      if (not is_triplet(index)) {
+        exprs.push_back(index);
+        continue;
+      }
+      s::vector<const ASTNode*> bounds = operands(index);
+      exprs.insert(exprs.end(), bounds.begin(), bounds.end());
+    }
   }
   return exprs;
 }

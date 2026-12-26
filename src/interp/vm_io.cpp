@@ -97,7 +97,8 @@ void VM::begin_output(const s::uint32_t* ip, s::uint32_t handled) {
   RecordWriter* out = &statement.internal;
   IoStatus status;
   if (control.file != nullptr) {
-    statement.internal.open(control.file, control.record, control.records);
+    statement.internal.open(control.file, control.record, control.records,
+                            control.places);
   } else {
     statement.unit = statement_unit(control, false, status);
     if (statement.unit != nullptr and control.formatted)
@@ -156,7 +157,7 @@ void VM::begin_input(const s::uint32_t* ip, s::uint32_t handled) {
       content = s::string_view(control.file, control.record)
           .find_last_not_of(' ') + 1;
     statement.source.open(control.file, control.record, control.records,
-                          control.array, content);
+                          control.array, content, control.places);
   } else {
     statement.unit = statement_unit(control, true, status);
     if (statement.unit != nullptr and control.formatted) {
@@ -257,25 +258,62 @@ void VM::answer(
   s::memset(to + text.size(), ' ', ref.length - text.size());
 }
 
-s::span<unsigned char> VM::array_bytes(const Array& array) const {
-  return {reinterpret_cast<unsigned char*>(
-              static_cast<s::uintptr_t>(array.address)),
-          static_cast<s::size_t>(array.count * array.size)};
+template <typename Work>
+void VM::each_run(const Array& array, Work work) const {
+  if (array.count == 0) return;
+  if (not array.strided) {
+    work(bytes_at(array.address),
+         static_cast<s::size_t>(array.count * array.size));
+    return;
+  }
+  // the elements along a row follow each other, or are runs themselves
+  Layout at{array.address, array.dims};
+  Rows rows;
+  rows.open(s::span(&at, 1), array.dims, array.rank);
+  bool dense = at.step == array.size;
+  auto size = static_cast<s::size_t>(dense ? rows.count * array.size
+                                           : array.size);
+  do {
+    Slot address = rows.start(at);
+    for (s::uint64_t i = dense ? rows.count - 1 : 0; i < rows.count; ++i) {
+      if (not work(bytes_at(address), size)) return;
+      address += at.step;
+    }
+  } while (rows.next());
+}
+
+template <typename Work>
+void VM::each_element(const Array& array, Work work) const {
+  if (not array.strided) {
+    unsigned char* p = bytes_at(array.address);
+    for (s::uint64_t i = 0; i < array.count and work(p); ++i)
+      p += array.size;
+    return;
+  }
+  Layout at{array.address, array.dims};
+  Rows rows;
+  rows.open(s::span(&at, 1), array.dims, array.rank);
+  do {
+    Slot address = rows.start(at);
+    for (s::uint64_t i = 0; i < rows.count; ++i, address += at.step)
+      if (not work(bytes_at(address))) return;
+  } while (rows.next());
 }
 
 void VM::output_array(const s::uint32_t* ip, s::uint32_t index) {
   const Array& array = mArrays[index];
   s::size_t size = array.size;
-  if (size != 0 and array.count > array.extent / size) bad_element(ip, index);
+  check_extent(ip, index);
   if (mStatement->output == &mStatement->raw_output) {
-    s::span<unsigned char> bytes = array_bytes(array);
-    return mStatement->raw_output.bytes(bytes.data(), bytes.size());
+    RawOutput& out = mStatement->raw_output;
+    return each_run(array, [&](const unsigned char* bytes, s::size_t count) {
+      out.bytes(bytes, count);
+      return not out.failed();
+    });
   }
-  auto* p = reinterpret_cast<const unsigned char*>(
-      static_cast<s::uintptr_t>(array.address));
   OutputEditor& out = *mStatement->output;
-  for (s::uint64_t i = 0; i < array.count and not out.failed();
-       ++i, p += size) {
+  each_element(array, [&](const unsigned char* p) {
+    if (out.failed()) return false;
     switch (mChunk.arrays[index].type.type) {
     case TY::INTEGER:
       out.integer(load_int(p, size), size);
@@ -296,7 +334,8 @@ void VM::output_array(const s::uint32_t* ip, s::uint32_t index) {
     break; default:
       out.text({reinterpret_cast<const char*>(p), size});
     }
-  }
+    return true;
+  });
 }
 
 void VM::input_item(
@@ -315,17 +354,20 @@ void VM::input_item(
 void VM::input_array(const s::uint32_t* ip, s::uint32_t index) {
   const Array& array = mArrays[index];
   s::size_t size = array.size;
-  if (size != 0 and array.count > array.extent / size) bad_element(ip, index);
-  auto* p = reinterpret_cast<unsigned char*>(
-      static_cast<s::uintptr_t>(array.address));
+  check_extent(ip, index);
   TY type = mChunk.arrays[index].type.type;
   InputEditor& in = *mStatement->reads;
   if (&in == &mStatement->raw_input) {
-    s::span<unsigned char> bytes = array_bytes(array);
-    return in.item(type, bytes.size(), bytes.data());
+    return each_run(array, [&](unsigned char* bytes, s::size_t count) {
+      in.item(type, count, bytes);
+      return not in.failed();
+    });
   }
-  for (s::uint64_t i = 0; i < array.count and not in.failed(); ++i, p += size)
+  each_element(array, [&](unsigned char* p) {
+    if (in.failed()) return false;
     in.item(type, size, p);
+    return true;
+  });
 }
 
 } // namespace f77i

@@ -39,11 +39,14 @@ static constexpr int kInvalidLabel = -1;
 struct ASTNode {
   ASTNode() : label(kInvalidLabel) {}
   explicit ASTNode(int label) : label(label) {}
-  virtual ~ASTNode() = default;
+  virtual ~ASTNode();
 
   // Moves the pointers to the nodes this node owns to out and leaves none
   // behind.
   virtual void take_children(s::vector<ASTNode*>& /*out*/) {}
+  // Whether this is a Triplet: every subscript is asked, and a dynamic_cast
+  // that fails takes much longer.
+  virtual bool is_triplet() const { return false; }
 
   int label;
   // 1-based physical line a statement starts at, 0 in other nodes; a
@@ -730,6 +733,29 @@ struct IndexList : ASTNode {
   }
 };
 
+// first:last:step among the subscripts of an array: elements of a section
+// (Fortran 90). What is omitted is nullptr.
+struct Triplet : ASTNode {
+  ASTNode* first;
+  ASTNode* last;
+  ASTNode* step;
+
+  Triplet(
+      ASTNode* first,
+      ASTNode* last,
+      ASTNode* step,
+      int label = kInvalidLabel)
+    : ASTNode(label), first(first), last(last), step(step) {}
+  ~Triplet() override { delete_children(); }
+  bool is_triplet() const override { return true; }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, first);
+    take(out, last);
+    take(out, step);
+  }
+};
+
+// An array element or, with a Triplet among the indexes, an array section.
 struct Indexing : ASTNode {
   Var* variable;
   IndexList* indexes;
@@ -785,7 +811,8 @@ struct BlockData : ASTNode {
   ~BlockData() override = default;
 };
 
-// variable(first:last); target is a Var, an Indexing or a character
+// variable(first:last), of each element if target is an array section; target
+// is a Var, an Indexing or a character
 // constant Lit ('(I5)X'(1:4), Fortran 90, accepted by gfortran -std=legacy);
 // first and last are nullptr when omitted.
 struct Substring : ASTNode {

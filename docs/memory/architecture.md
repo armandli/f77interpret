@@ -175,6 +175,7 @@ classDiagram
             +ASTNode(label int)
             +~ASTNode() virtual
             +take_children(out vector~ASTNode*~) void virtual
+            +is_triplet() bool virtual
             #delete_children() void
             #take(out vector~ASTNode*~, child T*)$ void
             #take_all(out vector~ASTNode*~, list vector~ASTNode*~)$ void
@@ -541,6 +542,14 @@ classDiagram
             +vector~ASTNode*~ indexes
             +IndexList(indexes vector~ASTNode*~, label int)
             +~IndexList() override
+        }
+        class Triplet {
+            +ASTNode* first
+            +ASTNode* last
+            +ASTNode* step
+            +Triplet(first ASTNode*, last ASTNode*, step ASTNode*, label int)
+            +~Triplet() override
+            +is_triplet() bool override
         }
         class TransUnit {
             +vector~ASTNode*~ units
@@ -1088,6 +1097,10 @@ classDiagram
             #check_const_range(value ASTNode*, target FunType, at Token, what string_view) void
             #check_data_bounds(item ASTNode*, env ConstEnv, at Token, corners bool) void
             #data_runs(item ASTNode*, env ConstEnv, at Token) optional~vector~DataRun~~
+            #data_subscripts(index ASTNode*, bound Bound, env ConstEnv, at Token) optional~DataSubscripts~
+            #data_count(element Indexing, env ConstEnv, at Token) optional~long long~
+            #parse_subscript() Expr
+            #check_no_section(node ASTNode*, at Token, what string_view) void
             #check_data_lists(variables vector~unique_ptr~ASTNode~~, values vector~unique_ptr~ASTNode~~, at Token) void
             #current_body() CmpStmt
             #ends_do_loop() bool
@@ -1186,6 +1199,7 @@ classDiagram
             #indent(out ostream, depth int) ostream
             #print_node(out ostream, node ASTNode*, depth int) Tasks
             #print_cmpstmt(out ostream, stmt CmpStmt, depth int) Tasks
+            #print_triplet(out ostream, node Triplet, depth int) Tasks
             #node_task(node ASTNode*, depth int)$ Task
             #block_task(block CmpStmt, depth int)$ Task
             #line_task(text string, depth int)$ Task
@@ -1332,6 +1346,7 @@ classDiagram
         +bool assumed
         +bool open
         +bool temporary
+        +bool section
     }
     class View {
         +at(i uint64_t) unsigned char*
@@ -1343,8 +1358,8 @@ classDiagram
     }
     class Factor {
         +unsigned char* data
-        +size_t row
-        +size_t column
+        +ptrdiff_t row
+        +ptrdiff_t column
         +bool vector
         +at~T~(i size_t, j size_t) T
     }
@@ -1613,9 +1628,9 @@ classDiagram
         #end_loop() void
         #visit_element(node ASTNode*) bool
         #make_array(task ExprTask) void
-        #push_array(node ASTNode*, type FunType) uint32_t
+        #push_array(node ASTNode*, type FunType, dense bool) uint32_t
         #add_temporary(type FunType, rank size_t) uint32_t
-        #assign_array(variable Var, value ASTNode*) void
+        #assign_array(variable ASTNode*, value ASTNode*) void
         #no_array(node Call, i size_t) void
         #reduction_type(f IF, node Call) FunType
         #visit_reduction(f IF, node Call, result FunType) void
@@ -1628,6 +1643,24 @@ classDiagram
         #push_reduction(node Call, f IF, product Product, arrays array~uint32_t~) void
         #transposed(node ASTNode*, type FunType) const ASTNode*
         #finish_product(node Call) void
+        #check_bounds(node Call, f IF) void
+        #constant_integer(node ASTNode*) optional~int64_t~
+        #describe_section(node ASTNode*) uint32_t
+        #check_subscript(node ASTNode*) void
+        #push_section(node ASTNode*) void
+        #push_section_place(node ASTNode*) void
+        #finish_section(node ASTNode*) void
+        #finish_section_place(node ASTNode*) void
+        #push_gathered(node ASTNode*, copies bool) uint32_t
+        #push_scatter(node ASTNode*) void
+        #compile_section(node ASTNode*) uint32_t
+        #simply_contiguous(node ASTNode*) bool
+        #assign_section(item DataItem) void
+        #assign_part(item DataItem, offset uint64_t, index size_t) void
+        #count_steps(steps Int128, what string_view) void
+        #may_be_constant(node ASTNode*) bool
+        #subscripted_array(node Indexing, array Cell) uint32_t
+        #no_scalar(section ASTNode*) void
         #intrinsic(name string) optional~reference_wrapper~const IntrinsicInfo~~
         #type_of(node ASTNode*) FunType
         #declared_type(node ASTNode*) FunType
@@ -1675,6 +1708,7 @@ classDiagram
         +const ASTNode* values
         +const ASTNode* wanted
         +const ASTNode* mask
+        +const ASTNode* section
         +FunType type
         +uint32_t target
         +uint32_t flags
@@ -1942,7 +1976,7 @@ classDiagram
         +set_past_end(past bool) void
     }
     class InternalReader {
-        +open(data char*, size size_t, count uint64_t, array bool, content size_t) void
+        +open(data char*, size size_t, count uint64_t, array bool, content size_t, places ElementPlaces) void
     }
     class ByteStream {
         <<interface>>
@@ -2097,7 +2131,7 @@ classDiagram
         +input_lines() int
     }
     class InternalWriter {
-        +open(data char*, size size_t, count uint64_t) void
+        +open(data char*, size size_t, count uint64_t, places ElementPlaces) void
     }
     class IoError {
         <<enumeration>>
@@ -2278,6 +2312,22 @@ classDiagram
         #copy_array(ip uint32_t*) void
         #open_elements(ip uint32_t*) bool
         #close_elements(ip uint32_t*) void
+        #next_row(ip uint32_t*) bool
+        #layout(ip uint32_t*, index uint32_t) Layout
+        #may_store(to uint32_t, from uint32_t) bool
+        #dense_layout(array Array, address Slot) Layout
+        #scatter(index uint32_t, from Slot) void
+        #open_section(ip uint32_t*, at Slot*) void
+        #place_section(ip uint32_t*, at Slot*) void
+        #settle_section(ip uint32_t*) void
+        #gather(ip uint32_t*) void
+        #fill_section(array Array, value unsigned char*) void
+        #copy_section(ip uint32_t*) void
+        #open_rows(ip uint32_t*, destination Slot) void
+        #copy_address(index uint32_t) Slot
+        #check_extent(ip uint32_t*, index uint32_t) void
+        #each_run(array Array, work Work) void
+        #each_element(array Array, work Work) void
         #check_shapes(ip uint32_t*, a uint32_t, b uint32_t) void
         #make_temporary(ip uint32_t*, index uint32_t, extents span~const uint64_t~, count uint64_t, size uint64_t) void
         #produce(ip uint32_t*, at Slot*) void
@@ -2310,6 +2360,10 @@ classDiagram
         -Unit* mUnit
         -TempText mTemps
         -Mark mElementTemps
+        -Rows mRows
+        -vector~Layout~ mLayouts
+        -Slot mLanded
+        -array~ArrayDim~ mDense
         -bool mTrace
     }
     class Unit {
@@ -2332,6 +2386,36 @@ classDiagram
         +uint32_t size
         +uint32_t rank
         +bool text
+        +bool strided
+    }
+    class Layout {
+        +Slot address
+        +const ArrayDim* dims
+        +uint64_t step
+    }
+    class Rows {
+        +open(arrays span~Layout~, shape ArrayDim*, rank uint32_t) void
+        +next() bool
+        +start(array Layout) Slot
+        +close() void
+        +are_open() bool
+        +uint64_t count
+        -const ArrayDim* mShape
+        -uint32_t mFirst
+        -uint32_t mRank
+        -uint64_t[] mNext
+    }
+    class ElementPlaces {
+        +at(i uint64_t) Slot
+        +Slot address
+        +const ArrayDim* dims
+        +uint32_t rank
+    }
+    class array_layout_h {
+        <<free functions>>
+        +subscript_count(first int64_t, last int64_t, step int64_t) uint64_t
+        +move_elements(to Layout, from Layout, shape ArrayDim*, rank uint32_t, size uint64_t) void
+        +stores_apart(to Layout, to_size uint64_t, from Layout, size uint64_t, shape ArrayDim*, rank uint32_t) bool
     }
     class Disassembler {
         +Disassembler(chunk Chunk)
@@ -2383,6 +2467,12 @@ classDiagram
     Compiler --> Product : functions whose value is an array
     VM ..> Fused : MATMUL, NORM2 and COMPLEX PRODUCT
     VM ..> View : arguments of PRODUCE
+    VM --> Rows : loops over sections
+    VM --> Layout : places of the arrays of a loop
+    VM --> array_layout_h : overlaps, copies of sections
+    Compiler --> array_layout_h : extents of sections
+    InternalReader --> ElementPlaces : records with gaps
+    InternalWriter --> ElementPlaces : records with gaps
     Elements ..> ElementCells : cursors
     VM ..> ElementCells : steps
     Compiler --> UnitState : the unit being compiled
@@ -2611,6 +2701,8 @@ classDiagram
     AltReturn --|> ASTNode : extends
     Entry --> FunType : rtype
     IndexList --|> ASTNode : extends
+    Triplet --|> ASTNode : extends
+    IndexList ..> Triplet : subscripts of a section
     Function --|> ASTNode : extends
     Function --> CmpStmt : owns
     Function --> FunType : return_type

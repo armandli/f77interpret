@@ -187,7 +187,8 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
         << (args[1] == BOUND_SIZE ? "size"
             : args[1] == BOUND_LOWER ? "lower"
             : args[1] == BOUND_UPPER ? "upper"
-            : args[1] == BOUND_EXTENT ? "extent" : "one")
+            : args[1] == BOUND_EXTENT ? "extent"
+            : args[1] == BOUND_CONTIGUOUS ? "contiguous" : "one")
         << " ; " << mChunk.arrays[args[0]].name;
 
   break; case Op::ARG_CELL:
@@ -216,6 +217,7 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
   case Op::IN_ARRAY:
   case Op::INTERNAL_ARRAY: case Op::FORMAT_ARRAY:
   case Op::ARG_ELEM: case Op::SHAPE: case Op::BIND: case Op::ARRAY_DATA:
+  case Op::GATHER: case Op::SCATTER:
     out << " " << args[0] << " ; " << mChunk.arrays[args[0]].name;
 
   break; case Op::SUBSTR: case Op::ARG_SUBSTR:
@@ -269,6 +271,23 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
     if (args[2] != NO_ARRAY) out << " " << mChunk.arrays[args[2]].name << " =";
     for (s::uint32_t i = 4; i <= args[0]; ++i)
       out << " " << mChunk.arrays[args[i]].name;
+
+  break; case Op::SECTION: {
+    out << " " << args[0] << " " << args[1] << " (";
+    s::size_t rank = mChunk.arrays[args[1]].dims.size();
+    for (s::size_t i = 0; i < rank; ++i) {
+      if (i > 0) out << ",";
+      if ((args[2] >> i & 1) == 0) continue;
+      out << ((args[3] >> i & 1) != 0 ? "first" : "") << ":"
+          << ((args[4] >> i & 1) != 0 ? "last" : "")
+          << ((args[5] >> i & 1) != 0 ? ":step" : "");
+    }
+    out << ") ; " << mChunk.arrays[args[0]].name;
+  }
+
+  break; case Op::SECTION_AT:
+    out << " " << args[0] << " " << args[1] << " " << args[2] << " "
+        << args[3] << " ; " << mChunk.arrays[args[0]].name;
 
   break; case Op::PRODUCE:
     out << " " << args[2] << " " << args[3] << " ; "

@@ -222,4 +222,18 @@ TEST(InternalReader, ArraysEndAndVariablesDoNot) {
   EXPECT_EQ(next(reader), "error -1");
 }
 
+// a section with gaps between its records, backwards
+TEST(InternalReader, RecordsWithGaps) {
+  std::string text = "ab  xxxxcd  ";
+  const ArrayDim dims[] = {ArrayDim{1, 2, 2, static_cast<Slot>(-8)}};
+  InternalReader reader;
+  reader.open(text.data() + 8, 4, 2, true, SIZE_MAX,
+              ElementPlaces{
+                  reinterpret_cast<std::uintptr_t>(text.data() + 8), dims,
+                  1});
+  EXPECT_EQ(next(reader), "cd  ");
+  EXPECT_EQ(next(reader), "ab  ");
+  EXPECT_EQ(next(reader), "error -1");
+}
+
 } // namespace f77i

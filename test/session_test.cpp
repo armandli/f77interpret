@@ -80,6 +80,33 @@ TEST(SessionTest, VariablesAndDeclarationsStay) {
             "1 7 3 ab 13.0000000 4 1.50000000 34.0000000 4");
 }
 
+TEST(SessionTest, ArraySections) {
+  Session s = run("      INTEGER A(5)\n      A(1:5:2) = 3\n\n"
+                  "      A(1:3) = A(1:4)\n\n"
+                  "      I = 9\n      PRINT *, A(1:I)\n\n"
+                  "      A(5:1:-1) = A(:) * 2 + 1\n\n"
+                  "      SUBROUTINE S(X)\n      INTEGER X(2)\n"
+                  "      X = X + 100\n      END\n\n"
+                  "      CALL S(A(2:4:2))\n      PRINT *, A(:), A(4:2:-2)\n"
+                  "\n");
+  EXPECT_EQ(s.out, "7 101 7 101 7 101 101");
+  EXPECT_EQ(s.err,
+            "error: line 4: the shapes of a section of 'A' and a section of "
+            "'A' differ: 3 and 4 elements in dimension 1\n"
+            "runtime error: line 7: subscript 9 of dimension 1 of the array "
+            "'A' is outside its bounds 1:5\n");
+}
+
+// A loop over sections that failed leaves nothing for the next one.
+TEST(SessionTest, FailedLoopOverSections) {
+  Session s = run("      INTEGER A(5), B(5)\n      A = 2\n      B = 1\n"
+                  "      B(3) = 0\n\n"
+                  "      A(2:4) = A(1:3) / B(1:3)\n\n"
+                  "      A(1:3) = A(3:5) + 1\n      PRINT *, A\n\n");
+  EXPECT_EQ(s.out, "3 3 3 2 2");
+  EXPECT_EQ(s.err, "runtime error: line 6: integer division by zero\n");
+}
+
 TEST(SessionTest, NothingRunsTwice) {
   EXPECT_EQ(output("I = 0\n\nI = I + 1\nPRINT *, I\n\nPRINT *, I\n"), "1 1");
 }

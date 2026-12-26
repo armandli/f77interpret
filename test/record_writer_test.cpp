@@ -127,6 +127,22 @@ TEST(InternalWriter, RecordsAreBlankFilled) {
   EXPECT_EQ(file, "12  3456    ");
 }
 
+// a section with gaps between its records, backwards
+TEST(InternalWriter, RecordsWithGaps) {
+  std::string file = "abcdefghijkl";
+  const ArrayDim dims[] = {ArrayDim{1, 2, 2, static_cast<Slot>(-8)}};
+  InternalWriter out;
+  out.open(file.data() + 8, 4, 2,
+           ElementPlaces{reinterpret_cast<std::uintptr_t>(file.data() + 8),
+                         dims, 1});
+  put(out, "12");
+  EXPECT_TRUE(out.next_record());
+  put(out, "3456");
+  EXPECT_FALSE(out.next_record());
+  out.end_statement();
+  EXPECT_EQ(file, "3456efgh12  ");
+}
+
 TEST(InternalWriter, NoRecord) {
   std::string file = "abcd";
   InternalWriter out;

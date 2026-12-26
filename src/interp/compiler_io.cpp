@@ -56,8 +56,9 @@ void Compiler::io_statement(const IoStmt& node) {
   if (rec != nullptr) emit(Op::REC);
   if (unit_waits)
     emit(type_of(target).type == TY::CHARACTER ? Op::INTERNAL : Op::UNIT);
-  else if (target != nullptr and is_array(target))
-    emit(Op::INTERNAL_ARRAY, {array_index(*target)});
+  else if (target != nullptr and names_array(target))
+    emit(Op::INTERNAL_ARRAY, {is_section(target) ? compile_section(target)
+                                                 : array_index(*target)});
   emit(input ? Op::IN_BEGIN : Op::OUT_BEGIN, {handled_errors(node)});
   free_temps();
   push_stmt(SK::IO_END, &node);
@@ -151,7 +152,7 @@ bool Compiler::io_unit(const ASTNode* unit, int standard) {
   if (unit == nullptr or dynamic_cast<const Star*>(unit) != nullptr)
     return false;
   if (type_of(unit).type == TY::CHARACTER) {
-    if (is_array(unit)) return false;
+    if (names_array(unit)) return false;
     compile_expr(unit);
     return true;
   }
@@ -173,9 +174,12 @@ void Compiler::io_format(const IoStmt& node, const IoSpec& spec) {
     return;
   }
   if (value == nullptr) return emit(Op::FORMAT, {format_index(spec.target)});
-  if (is_array(value))
-    return emit(Op::FORMAT_ARRAY,
-                {array_index(*value), mChunk.format_sites++});
+  if (names_array(value)) {
+    s::size_t base = mTasks.size();
+    s::uint32_t text = push_array(value, type_of(value));
+    run_tasks(base);
+    return emit(Op::FORMAT_ARRAY, {text, mChunk.format_sites++});
+  }
   FunType type = type_of(value);
   if (type.type == TY::CHARACTER) {
     compile_expr(value);
@@ -262,7 +266,7 @@ void Compiler::io_item(const IoStmt& node, const ASTNode* item) {
   if (dynamic_cast<const Read*>(&node) != nullptr) return input_item(item);
   // files of others have LOGICAL values with other bits, which stay
   if (node.spec(IOS::FMT) == nullptr and is_variable_node(item) and
-      not is_array(item) and type_of(item).type == TY::LOGICAL) {
+      not names_array(item) and type_of(item).type == TY::LOGICAL) {
     auto size = static_cast<s::uint32_t>(type_of(item).size);
     compile_ref(item);
     emit(Op::OUT_REF, {size});
@@ -272,6 +276,10 @@ void Compiler::io_item(const IoStmt& node, const ASTNode* item) {
 }
 
 void Compiler::input_item(const ASTNode* item) {
+  if (is_section(item)) {
+    emit(Op::IN_ARRAY, {compile_section(item)});
+    return free_temps();
+  }
   if (is_array(item)) {
     auto& var = static_cast<const Var&>(*item);
     emit(Op::IN_ARRAY, {cell(var.name, var.rtype).array});
@@ -288,6 +296,10 @@ void Compiler::input_item(const ASTNode* item) {
 }
 
 void Compiler::output_item(const ASTNode* item) {
+  if (is_section(item)) {
+    emit(Op::OUT_ARRAY, {compile_section(item)});
+    return free_temps();
+  }
   if (is_array(item)) {
     auto& var = static_cast<const Var&>(*item);
     emit(Op::OUT_ARRAY, {cell(var.name, var.rtype).array});

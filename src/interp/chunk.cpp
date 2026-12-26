@@ -36,7 +36,30 @@ bool names_storage(Op op) {
 }
 
 s::string array_text(const ArrayDesc& array) {
-  return array.temporary ? array.name : "'" + array.name + "'";
+  return array.temporary or array.section ? array.name : "'" + array.name + "'";
+}
+
+s::string array_title(const ArrayDesc& array) {
+  return (array.temporary or array.section ? "" : "the array ") +
+         array_text(array);
+}
+
+s::string outside_bounds(
+    const ArrayDesc& array,
+    s::size_t dim,
+    const ArrayDim& d,
+    s::int64_t index)
+{
+  bool open = array.assumed and dim + 1 == array.dims.size();
+  return "subscript " + s::to_string(index) + " of dimension " +
+         s::to_string(dim + 1) + " of the array " + array_text(array) +
+         " is outside its bounds " + s::to_string(d.lower) + ":" +
+         (open ? "*" : s::to_string(d.upper));
+}
+
+s::string zero_stride(const ArrayDesc& array, s::size_t dim) {
+  return "the stride of dimension " + s::to_string(dim + 1) +
+         " of a section of the array " + array_text(array) + " is zero";
 }
 
 s::string different_shapes(

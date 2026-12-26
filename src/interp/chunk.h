@@ -346,6 +346,18 @@ using Slot = s::uint64_t;
   F77I_OP(NEXT_ELEMENTS, 5, 0, 0)                                             \
   F77I_OP(STEP, 1, 0, 0)                                                      \
   F77I_OP(END_ELEMENTS, 2, 0, 0)                                              \
+  /* An array section (ADR-061): it, its array, the dimensions along which it   \
+     goes and those of them with a first and a last subscript and a step on    \
+     the stack, bit i for the dimension i. SECTION_AT goes on with the        \
+     subscripts of the other dimensions and the bounds of a substring of each \
+     element (SUBSTR_* bits, index of the array's name). GATHER copies the    \
+     elements to where they lie one after the other, which its ref stands for \
+     then: if they do not already, or always; SCATTER copies those that       \
+     GATHER copied back. */                                                   \
+  F77I_OP(SECTION, 6, VARIES, 0)                                              \
+  F77I_OP(SECTION_AT, 5, VARIES, 0)                                           \
+  F77I_OP(GATHER, 2, 0, 0)                                                    \
+  F77I_OP(SCATTER, 1, 0, 0)                                                   \
   /* PRODUCE computes the value of an intrinsic function that is an array     \
      (ADR-060): the function (IF), the temporary array that gets it, the      \
      index of a native, PRODUCE_* bits, the arrays that are its arguments, or \
@@ -395,6 +407,8 @@ constexpr s::uint32_t BOUND_LOWER = 1;
 constexpr s::uint32_t BOUND_UPPER = 2;
 constexpr s::uint32_t BOUND_ONE = 3;
 constexpr s::uint32_t BOUND_EXTENT = 4;
+// whether the elements lie one after the other, by the steps between them
+constexpr s::uint32_t BOUND_CONTIGUOUS = 5;
 
 // PRODUCE's fourth operand. Of MATMUL: the argument is the array whose
 // transposed one is meant. Of a reduction: gfortran calls its library, which
@@ -466,12 +480,25 @@ struct ArrayDesc {
   // the values of an array expression or of a function: ELEMENTS or PRODUCE
   // gives it its shape and memory until the statement ends
   bool temporary = false;
+  // a section of another array: SECTION gives it its shape and place, which
+  // the bounds here have as far as they are constant (ADR-061)
+  bool section = false;
 };
 
 constexpr s::uint32_t NO_ARRAY = UINT32_MAX;
 
-// "'A'", or what a temporary array has the values of
+// "'A'", or what a temporary array has the values of, or a section
 s::string array_text(const ArrayDesc& array);
+// the same with "the array " before a name
+s::string array_title(const ArrayDesc& array);
+// The messages for a subscript of dimension dim, from 0, whose bounds are
+// those of d, and for the step of a section there.
+s::string outside_bounds(
+    const ArrayDesc& array,
+    s::size_t dim,
+    const ArrayDim& d,
+    s::int64_t index);
+s::string zero_stride(const ArrayDesc& array, s::size_t dim);
 // The message for two arrays in one expression with m and n elements in
 // dimension dim, from 0.
 s::string different_shapes(

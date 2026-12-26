@@ -88,6 +88,10 @@ protected:
     // the value of a function that is an array (compiler_product.cpp): first
     // its arguments, then itself; there is no operand for it
     PRODUCE, PRODUCED,
+    // array sections (compiler_section.cpp): the operands are the bounds and
+    // strides, or the rest; the elements one after the other in memory, in a
+    // copy in any case if the type is not VOID, and back
+    SECTION, SECTION_AT, GATHER, SCATTER,
   };
   // what is known of an operand: nothing, its value, or, of a CHARACTER
   // variable or part of one, its place in storage
@@ -146,6 +150,7 @@ protected:
     const ASTNode* mask = nullptr;    // an array; of the elements it is
                                       // .FALSE. for values are not computed
     FunType type{TY::UNKNOWN};        // of what is stored
+    const ASTNode* section = nullptr; // the target, if it is one
     s::uint32_t target = NO_ARRAY;    // none: the loop's body uses the values
     s::uint32_t flags = NO_ARRAY;     // a temporary array with the mask's
                                       // values, made before the loop
@@ -167,9 +172,10 @@ protected:
   };
 
   // A reference to an intrinsic function whose value may be an array
-  // (ADR-060).
+  // (ADR-060), or an array section (ADR-061).
   struct Product {
-    s::uint32_t array = NO_ARRAY;     // a temporary one; none for a scalar
+    s::uint32_t array = NO_ARRAY;     // a temporary one or that of the
+                                      // section; none for a scalar
     // the operands of PRODUCE, for the code compiled last
     s::uint32_t native = 0;
     s::uint32_t bits = 0;
@@ -434,9 +440,11 @@ protected:
     s::uint32_t written;      // index into mWritten, or NO_VARIABLE when
                               // nothing needs the variable
     // index of its expressions in DataList::ends: first, last and step of a
-    // LOOP, the subscripts of an ELEMENT and then its substring bounds
+    // LOOP, the subscripts of an ELEMENT, of a section first, last and step
+    // of its triplets, and then its substring bounds
     s::uint32_t index;
-    s::uint32_t link;         // of a LOOP its NEXT and the other way round
+    s::uint32_t link;         // of a LOOP its NEXT and the other way round;
+                              // of a section its array in DataList::shapes
     DK kind;
   };
 
@@ -460,6 +468,7 @@ protected:
     s::vector<s::size_t> ends;        // of the expressions, in ops
     s::vector<DataLoop> loops;
     s::vector<DataCall> calls;
+    s::vector<s::vector<ArrayDim>> shapes;    // of the arrays with sections
     const DataCall* active = nullptr;         // that is computed
     // while the list is read, the variables and items of the implied DOs
     // around the next item
@@ -782,11 +791,16 @@ protected:
       const s::vector<ASTNode*>& dims,
       s::uint32_t ref);
   void place_inquired(s::string_view name);
+  static bool has_section(const ASTNode* node);
   bool is_constant(const ASTNode* bound) const;
   Int128 bound_value(const ASTNode* bound, s::string_view array);
   bool is_array(const ASTNode* node) const {
     auto* v = dynamic_cast<const Var*>(node);
     return v != nullptr and mUnit.symbols->is_array(v->name);
+  }
+  // the same, or a section of one
+  bool names_array(const ASTNode* node) const {
+    return is_array(node) or is_section(node);
   }
 
   // array expressions (compiler_array.cpp)
@@ -838,9 +852,9 @@ protected:
     return mUnit.arg_cells[mUnit.args++];
   }
   s::uint32_t add_temporary(FunType type, s::size_t rank);
-  s::uint32_t push_array(const ASTNode* node, FunType type);
+  s::uint32_t push_array(const ASTNode* node, FunType type, bool dense = true);
   void array_data(s::uint32_t index);
-  void assign_array(const Var& variable, const ASTNode* value);
+  void assign_array(const ASTNode* variable, const ASTNode* value);
   [[noreturn]] void no_array(const Call& node, s::size_t i);
   FunType reduction_type(IF f, const Call& node);
   void visit_reduction(IF f, const Call& node, FunType result);
@@ -874,6 +888,7 @@ protected:
       s::span<const s::uint64_t> extents,
       s::uint64_t dim);
   s::uint32_t describe(const Call& node, IF f);
+  void check_bounds(const Call& node, IF f);
   static s::vector<s::uint64_t> without_dimension(
       s::vector<s::uint64_t> extents,
       s::uint64_t dim);
@@ -891,6 +906,40 @@ protected:
       Product& product,
       s::array<s::uint32_t, 4>& arrays);
   void finish_product(const Call& node);
+
+  // array sections (compiler_section.cpp)
+  bool may_be_constant(const ASTNode* node) const;
+  s::optional<s::int64_t> constant_integer(const ASTNode* node);
+  s::uint32_t describe_section(const ASTNode* node);
+  void check_subscript(const ASTNode* node);
+  void push_section(const ASTNode* node);
+  void push_section_place(const ASTNode* node);
+  void finish_section(const ASTNode* node);
+  void finish_section_place(const ASTNode* node);
+  // Tasks that describe the array of the section node, and then copy its
+  // elements if they do not follow each other, or in any case; the array.
+  s::uint32_t push_gathered(const ASTNode* node, bool copies = false) {
+    s::uint32_t array = product_array(node);
+    if (copies or not simply_contiguous(node))
+      push_task(EK::GATHER, nullptr, FunType(copies ? TY::LOGICAL : TY::VOID),
+                array);
+    push_task(EK::PRODUCE, node);
+    return array;
+  }
+  // the array of the section node after the code that describes it
+  s::uint32_t compile_section(const ASTNode* node) {
+    s::size_t base = mTasks.size();
+    push_task(EK::PRODUCE, node);
+    run_tasks(base);
+    return product_array(node);
+  }
+  // The task that copies what push_gathered copied back, if node is a
+  // section: it goes before that of the use.
+  void push_scatter(const ASTNode* node) {
+    if (is_section(node) and not simply_contiguous(node))
+      push_task(EK::SCATTER, nullptr, FunType(TY::VOID), product_array(node));
+  }
+  bool simply_contiguous(const ASTNode* node);
 
   // intrinsic functions and subroutines (compiler_intrinsic.cpp)
   s::optional<s::reference_wrapper<const IntrinsicInfo>> intrinsic(
@@ -947,7 +996,7 @@ protected:
   void finish_target(const ASTNode* node, s::size_t form);
   void visit_inquiry(s::string_view name, const ASTNode* node, FunType result);
   void visit_len(const ASTNode* node, FunType result);
-  void push_array_text(const ASTNode* node);
+  void push_array_text(const ASTNode* node, bool dense = true);
   void visit_sizeof(const Call& node, FunType result);
   void visit_bound(IF f, const Call& node, s::size_t count, FunType result);
   void finish_bound(const Call& node, s::uint32_t what);
@@ -1016,6 +1065,13 @@ protected:
   s::int64_t index_value(s::size_t index);
   bool enter_loop(const DataItem& item, s::size_t at);
   void assign_element(const DataItem& item);
+  s::uint64_t subscript_offset(
+      const DataItem& item,
+      const ArrayDim& dim,
+      s::int64_t subscript) const;
+  void assign_section(const DataItem& item);
+  void assign_part(const DataItem& item, s::uint64_t offset, s::size_t index);
+  void count_steps(Int128 steps, s::string_view what);
   void assign(
       const DataItem& item,
       s::uint64_t offset,
@@ -1129,6 +1185,7 @@ protected:
     push_constant(value, type);
   }
   void visit(const ASTNode* node);
+  [[noreturn]] void no_scalar(const ASTNode* section);
   void visit_binary(const BinaryOp& node);
   void visit_concat(const BinaryOp& node);
   Operand literal(const Lit& node);
@@ -1180,11 +1237,14 @@ protected:
   void push_subscripts(const Indexing& node) {
     const s::vector<ASTNode*>& indexes = node.indexes->indexes;
     for (s::size_t i = indexes.size(); i-- > 0;) {
-      require(indexes[i], {TY::INTEGER, TY::REAL, TY::DOUBLE}, "a subscript");
-      if (element_array(indexes[i]) != NO_ARRAY)
-        unsupported("an array as a subscript");
+      check_subscript(indexes[i]);
       push_visit_as(indexes[i], FunType(TY::INTEGER, 8));
     }
+  }
+  s::uint32_t subscripted_array(const Indexing& node, const Cell& array) const;
+  s::uint32_t subscripted_array(const Indexing& node) {
+    return subscripted_array(
+        node, cell(node.variable->name, node.variable->rtype));
   }
   Place element_place(const Indexing& node);
   void push_loaded(const Place& place, s::size_t code, s::size_t depth);

@@ -666,6 +666,8 @@ void Compiler::visit_call(const Call& node) {
                                      : mSources[callee.index].room});
     mTemps = true;
   }
+  for (const ASTNode* argument : node.arguments)
+    push_scatter(argument);
   push_task(EK::CALL, &node);
   for (s::size_t i = node.arguments.size(); i-- > 0;)
     if (not is_alternate(node.arguments[i]))
@@ -757,6 +759,17 @@ void Compiler::return_statement(const ASTNode* index) {
 
 void Compiler::argument(const ASTNode* node) {
   if (auto* n = dynamic_cast<const Var*>(node)) return variable_argument(*n);
+  // the elements after a section that needs no copy may be used, too; one in
+  // parentheses is always copied, and not back
+  auto* paren = dynamic_cast<const UnaryOp*>(node);
+  bool copies = paren != nullptr and paren->op == UOP::PAREN and
+                is_section(paren->expr);
+  if (copies or is_section(node)) {
+    push_task(EK::ARRAY_REF, node);
+    s::size_t task = mTasks.size() - 1;
+    mTasks[task].count = push_gathered(copies ? paren->expr : node, copies);
+    return;
+  }
   if (auto* n = dynamic_cast<const Indexing*>(node)) {
     push_task(EK::ARG_ELEMENT, n);
     return push_subscripts(*n);

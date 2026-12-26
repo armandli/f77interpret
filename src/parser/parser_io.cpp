@@ -296,6 +296,7 @@ void Parser::parse_spec(IoStmt& node, IOK stmt, IOS kind, const Token& at) {
              v != nullptr and resolve(v->name).is_array) {
     error(start, what + " must be scalar, not the array " + quoted(v->name));
   }
+  check_no_section(value.node.get(), start, what);
   TY type = value.type.type;
   // gfortran types a Hollerith constant as one of no type
   bool hollerith =
@@ -316,7 +317,10 @@ s::unique_ptr<ASTNode> Parser::parse_unit(IOK stmt) {
   if (rw and accept(TT::STAR)) return s::make_unique<Star>();
   Expr unit = parse_expr();
   TY type = unit.type.type;
-  if (type == TY::INTEGER or type == TY::UNKNOWN) return s::move(unit.node);
+  if (type == TY::INTEGER or type == TY::UNKNOWN) {
+    check_no_section(unit.node.get(), t, "UNIT");
+    return s::move(unit.node);
+  }
   if (type == TY::CHARACTER and rw) {
     const ASTNode* root = unit.node.get();
     if (auto* sub = dynamic_cast<const Substring*>(root)) root = sub->target;
@@ -335,7 +339,8 @@ s::unique_ptr<ASTNode> Parser::parse_unit(IOK stmt) {
 // A format: a FORMAT label, * (list-directed), a CHARACTER expression
 // (parsed now when it is constant), an array of any type or an array
 // element (formats stored by DATA, gfortran), or a scalar INTEGER variable
-// that an ASSIGN gives a FORMAT label (checked at END).
+// that an ASSIGN gives a FORMAT label (checked at END). A section must be
+// CHARACTER.
 void Parser::parse_format_id(IoStmt& node) {
   const Token& t = peek();
   if (accept(TT::STAR)) {
@@ -354,7 +359,8 @@ void Parser::parse_format_id(IoStmt& node) {
   const ASTNode* value = fmt.node.get();
   TY type = fmt.type.type;
   bool ok = type == TY::CHARACTER or type == TY::UNKNOWN or
-            dynamic_cast<const Indexing*>(value) != nullptr;
+            (dynamic_cast<const Indexing*>(value) != nullptr and
+             not is_section(value));
   if (auto* v = dynamic_cast<const Var*>(value);
       v != nullptr and type != TY::CHARACTER) {
     NameInfo info = resolve(v->name);

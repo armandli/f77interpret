@@ -757,7 +757,8 @@ Expr Parser::parse_designator(bool data) {
   check_storage_name(name_tok, data ? "DATA" : "EQUIVALENCE");
   NameInfo info = resolve(name);
   Expr target = make_var(name, info.type);
-  if (at(TT::LPAREN) and not group_has_colon(mPos)) {
+  if (at(TT::LPAREN) and
+      ((data and info.is_array) or not group_has_colon(mPos))) {
     if (data and not info.is_array)
       error(name_tok, quoted(name) + " is not an array");
     target = parse_array_element(name, info.type);

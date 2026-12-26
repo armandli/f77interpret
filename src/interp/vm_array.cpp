@@ -31,28 +31,29 @@ void VM::check_shapes(
 }
 
 void VM::fill_array(const s::uint32_t* ip) const {
-  Slot data[2];
-  put_array(ip, ip[0], data);
   const Array& array = mArrays[ip[0]];
-  auto bytes = static_cast<s::size_t>(array.count * array.size);
-  if (bytes == 0) return;
   const unsigned char* value = mStorage.get() + ip[1];
   if (array.text) value = bytes_at(load_as<Slot>(value));
-  unsigned char* to = bytes_at(data[0]);
+  if (array.strided) return fill_section(array, value);
+  check_extent(ip, ip[0]);
+  auto bytes = static_cast<s::size_t>(array.count * array.size);
+  if (bytes == 0) return;
+  unsigned char* to = bytes_at(array.address);
   s::memcpy(to, value, array.size);
   // the elements that have it are copied to as many after them
   for (s::size_t done = array.size; done < bytes; done *= 2)
     s::memcpy(to + done, to, s::min(done, bytes - done));
 }
 
-void VM::copy_array(const s::uint32_t* ip) const {
-  Slot to[2];
-  Slot from[2];
-  put_array(ip, ip[0], to);
-  put_array(ip, ip[1], from);
+void VM::copy_array(const s::uint32_t* ip) {
+  const Array& target = mArrays[ip[0]];
+  const Array& source = mArrays[ip[1]];
+  if (target.strided or source.strided) return copy_section(ip);
+  check_extent(ip, ip[0]);
+  check_extent(ip, ip[1]);
   check_shapes(ip, ip[0], ip[1]);
-  s::memmove(bytes_at(to[0]), bytes_at(from[0]),
-             static_cast<s::size_t>(to[1] * mArrays[ip[0]].size));
+  s::memmove(bytes_at(target.address), bytes_at(source.address),
+             static_cast<s::size_t>(target.count * target.size));
 }
 
 char* VM::temp_array(const s::uint32_t* ip, s::uint64_t bytes) {
@@ -94,6 +95,8 @@ void VM::make_temporary(
 }
 
 bool VM::open_elements(const s::uint32_t* ip) {
+  mRows.close();
+  mLanded = 0;
   s::uint32_t target = ip[2];
   const s::uint32_t* arrays = ip + 4;
   s::uint32_t count = ip[0] - 3;
@@ -116,41 +119,48 @@ bool VM::open_elements(const s::uint32_t* ip) {
     return false;
   }
   s::uint32_t like = to != nullptr and not temporary ? target : arrays[0];
-  Slot destination[2] = {0, 0};
-  if (like == target) put_array(ip, target, destination);
+  const Array& shape = mArrays[like];
+  Slot destination = 0;
+  if (like == target) {
+    check_extent(ip, target);
+    destination = shape.address;
+  }
   // Values that an element stored before them would change. With elements of
   // one size those of an array that begins at or after the target are safe:
-  // both go up in the same steps.
+  // both go up in the same steps. Of sections stores_apart() tells.
   bool overlaps = false;
-  s::uint64_t end = destination[0] + destination[1] * mArrays[like].size;
+  bool strided = shape.strided;
+  s::uint64_t elements = shape.count;
+  s::uint64_t end = destination + elements * shape.size;
   for (s::uint32_t i = 0; i < count; ++i) {
-    Slot data[2];
-    put_array(ip, arrays[i], data);
-    if (arrays[i] != like) check_shapes(ip, like, arrays[i]);
     const Array& array = mArrays[arrays[i]];
-    set_cursor(i + 1, data[0], array.size);
-    if (like == target)
-      overlaps = overlaps or
-                 (data[0] < end and
-                  destination[0] < data[0] + data[1] * array.size and
-                  (data[0] < destination[0] or
-                   array.size != mArrays[like].size));
+    check_extent(ip, arrays[i]);
+    Slot address = array.address;
+    if (arrays[i] != like) check_shapes(ip, like, arrays[i]);
+    strided = strided or array.strided;
+    set_cursor(i + 1, address, array.size);
+    if (like != target or overlaps or elements == 0) continue;
+    if (shape.strided or array.strided)
+      overlaps = not may_store(target, arrays[i]);
+    else
+      overlaps = address < end and
+                 destination < address + elements * array.size and
+                 (address < destination or array.size != shape.size);
   }
-  s::uint64_t elements = mArrays[like].count;
   if (temporary) {
     s::uint64_t extents[MAX_RANK];
-    const Array& shape = mArrays[like];
     for (s::uint32_t i = 0; i < shape.rank; ++i)
       extents[i] = shape.dims[i].declared();
     make_temporary(ip, target, s::span(extents, shape.rank), elements, size);
-    destination[0] = mArrays[target].address;
+    destination = mArrays[target].address;
   } else if (overlaps) {
-    destination[0] = reinterpret_cast<s::uintptr_t>(
-        temp_array(ip, elements * mArrays[like].size));
+    destination = mLanded = reinterpret_cast<s::uintptr_t>(
+        temp_array(ip, elements * shape.size));
   }
-  if (to != nullptr) set_cursor(0, destination[0], mArrays[target].size);
+  if (to != nullptr) set_cursor(0, destination, mArrays[target].size);
   store_as(cells, elements - 1);
   mElementTemps = mTemps.top;
+  if (strided and elements != 0) open_rows(ip, destination);
   return elements != 0;
 }
 
@@ -158,15 +168,15 @@ bool VM::open_elements(const s::uint32_t* ip) {
 // were, those that overlap what they were computed of go to their array now.
 void VM::close_elements(const s::uint32_t* ip) {
   Array& array = mArrays[ip[0]];
-  auto end = load_as<Slot>(mStorage.get() + ip[1]);
   if (mChunk.arrays[ip[0]].temporary) {
+    auto end = load_as<Slot>(mStorage.get() + ip[1]);
     if (array.size != 0) array.count = (end - array.address) / array.size;
     return;
   }
-  s::uint64_t bytes = array.count * array.size;
-  if (end != array.address + bytes)
-    s::memcpy(bytes_at(array.address), bytes_at(end - bytes),
-              static_cast<s::size_t>(bytes));
+  if (mLanded == 0) return;
+  if (array.strided) return scatter(ip[0], mLanded);
+  s::memcpy(bytes_at(array.address), bytes_at(mLanded),
+            static_cast<s::size_t>(array.count * array.size));
 }
 
 } // namespace f77i
