@@ -49,7 +49,7 @@ s::optional<IF> Compiler::array_function(const ASTNode* node) const {
 
 // The temporary array for the value of node, or that of a section; NO_ARRAY
 // for a scalar and if node is neither. Those in the arguments of a reference
-// are looked at before it.
+// and in the items of an array constructor are looked at before it.
 s::uint32_t Compiler::product_array(const ASTNode* node) {
   if (auto it = mProducts.find(node); it != mProducts.end())
     return it->second.array;
@@ -58,18 +58,23 @@ s::uint32_t Compiler::product_array(const ASTNode* node) {
     mProducts.emplace(node, Product{.array = array});
     return array;
   }
-  if (not array_function(node)) return NO_ARRAY;
+  if (node != nullptr and node->indexes_constructor())
+    check_subscripts(indexing_of(node));
+  if (not is_product(node)) return NO_ARRAY;
   s::vector<const ASTNode*> open{node};
   while (not open.empty()) {
     const ASTNode* next = open.back();
     s::size_t size = open.size();
     s::vector<const ASTNode*> below;
-    for (const ASTNode* argument : static_cast<const Call*>(next)->arguments)
-      if (argument != nullptr) below.push_back(argument);
+    if (next->is_constructor()) below = operands(next);
+    else
+      for (const ASTNode* argument :
+           static_cast<const Call*>(next)->arguments)
+        if (argument != nullptr) below.push_back(argument);
     while (not below.empty()) {
       const ASTNode* part = below.back();
       below.pop_back();
-      if (array_function(part)) {
+      if (is_product(part)) {
         if (not mProducts.contains(part)) open.push_back(part);
         continue;
       }
@@ -79,8 +84,9 @@ s::uint32_t Compiler::product_array(const ASTNode* node) {
     if (open.size() != size) continue;
     open.pop_back();
     Product product;
-    product.array = describe(static_cast<const Call&>(*next),
-                             *array_function(next));
+    product.array = next->is_constructor()
+        ? describe_constructor(constructor_of(next))
+        : describe(static_cast<const Call&>(*next), *array_function(next));
     mProducts.emplace(next, product);
   }
   return mProducts.at(node).array;

@@ -60,7 +60,8 @@ functions whose value is an array (`MATMUL`, `TRANSPOSE`, `RESHAPE`, `SPREAD`,
 `PACK`, `UNPACK`, `CSHIFT`, `EOSHIFT`, `SHAPE`, `MAXLOC` and the like,
 reductions with `DIM=`, `TRANSFER` to an array), array sections (`A(9:1:-2)`,
 `M(I,:) = 0`, `C(:)(2:3)`) in expressions, assignments, arguments, input and
-output lists, internal files and `DATA`,
+output lists, internal files and `DATA`, array constructors
+(`[1,2,3]`, `(/ (I*I, I=1,N) /)`, `[REAL :: 1,X]`),
 GNU Fortran's intrinsic subroutines (files, processes, time, environment,
 random numbers, `FSEEK`), `COMMON`, `EQUIVALENCE` (with the storage layout of
 gfortran), `SAVE`, `DATA`, `BLOCK DATA`, `ENTRY`, alternate returns, formatted
@@ -71,7 +72,8 @@ sequential and direct access files, formatted and unformatted (`OPEN`,
 `IOSTAT=`, `ERR=`, `END=`), with the values and bytes of gfortran; unformatted
 files can be exchanged with its programs.
 Not implemented yet, and reported with their line before anything runs:
-vector subscripts (`A(IX)` with an array `IX`).
+vector subscripts (`A(IX)` with an array `IX`), array constructors in constant
+expressions (`PARAMETER (N=SUM([1,2]))`) and arrays as `PARAMETER`s.
 
 The exit status is the `STOP` code (0 without one), 1 for syntax errors and
 unsupported features, and 70 for run-time errors, which name the line and,

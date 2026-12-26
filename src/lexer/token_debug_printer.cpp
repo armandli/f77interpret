@@ -81,6 +81,8 @@ const char* tt_name(TT type) {
     case TT::FALSE:      return "FALSE";
     case TT::LPAREN:     return "LPAREN";
     case TT::RPAREN:     return "RPAREN";
+    case TT::LBRACKET:   return "LBRACKET";
+    case TT::RBRACKET:   return "RBRACKET";
     case TT::COMMA:      return "COMMA";
     case TT::COLON:      return "COLON";
     case TT::SEMICOLON:  return "SEMICOLON";

@@ -37,7 +37,7 @@ classDiagram
             EQ NE LT LE GT GE
             AND OR NOT EQV NEQV
             TRUE FALSE
-            LPAREN RPAREN COMMA COLON SEMICOLON SQUOTE DQUOTE
+            LPAREN RPAREN LBRACKET RBRACKET COMMA COLON SEMICOLON SQUOTE DQUOTE
             INT_LITERAL DBL_LITERAL RL_LITERAL CMPX_LITERAL CHR_LITERAL
             HOLLERITH BOZ_LITERAL FORMAT_SPEC
             LABEL IDENTIFIER NEWLINE END_OF_FILE UNKNOWN
@@ -176,6 +176,8 @@ classDiagram
             +~ASTNode() virtual
             +take_children(out vector~ASTNode*~) void virtual
             +is_triplet() bool virtual
+            +is_constructor() bool virtual
+            +indexes_constructor() bool virtual
             #delete_children() void
             #take(out vector~ASTNode*~, child T*)$ void
             #take_all(out vector~ASTNode*~, list vector~ASTNode*~)$ void
@@ -536,8 +538,10 @@ classDiagram
             +Var* variable
             +IndexList* indexes
             +FunType rtype
+            +bool constructs
             +Indexing(variable Var*, indexes IndexList*, rtype FunType, label int)
             +~Indexing() override
+            +indexes_constructor() bool override
         }
         class Decl {
             +FunType type
@@ -559,6 +563,15 @@ classDiagram
             +Triplet(first ASTNode*, last ASTNode*, step ASTNode*, label int)
             +~Triplet() override
             +is_triplet() bool override
+        }
+        class ArrayConstructor {
+            +vector~ASTNode*~ items
+            +ASTNode* length
+            +FunType rtype
+            +bool typed
+            +ArrayConstructor()
+            +~ArrayConstructor() override
+            +is_constructor() bool override
         }
         class TransUnit {
             +vector~ASTNode*~ units
@@ -1064,7 +1077,18 @@ classDiagram
             #parse_data_values(variables vector~unique_ptr~ASTNode~~, start Token, label int) unique_ptr~ASTNode~
             #parse_data_object() unique_ptr~ASTNode~
             #parse_data_constant() unique_ptr~ASTNode~
-            #parse_implied_do(item member-fn, io bool) unique_ptr~ASTNode~
+            #parse_implied_do(item member-fn, list LL) unique_ptr~ASTNode~
+            #parse_constructor() Expr
+            #empty_constructor(open Token) void
+            #at_constructor_end(slashes bool) bool
+            #keyword_ahead(name string_view) bool
+            #constructor_type_ahead() bool
+            #parse_constructor_type(node ArrayConstructor) void
+            #parse_constructor_kind() size_t
+            #parse_constructor_length(node ArrayConstructor) void
+            #parse_constructor_item() unique_ptr~ASTNode~
+            #check_loop_var(var Token, first size_t) void
+            #check_constructor_items(node ArrayConstructor, at Token) void
             #parse_designator(data bool) Expr
             #parse_implicit() unique_ptr~ASTNode~
             #parse_external() unique_ptr~ASTNode~
@@ -1072,6 +1096,7 @@ classDiagram
             #parse_save() unique_ptr~ASTNode~
             #non_constant(node ASTNode*, env ConstEnv) ASTNode*
             #non_constant_reason(node ASTNode*) string
+            #constructor_reason(expr ASTNode*)$ string
             #not_constant(node ASTNode*, at Token, env ConstEnv) ASTNode*
             #uses_arrays(expr ASTNode) bool
             #find_value(call Call, loops ConstEnv) bool
@@ -1213,6 +1238,7 @@ classDiagram
             #print_node(out ostream, node ASTNode*, depth int) Tasks
             #print_cmpstmt(out ostream, stmt CmpStmt, depth int) Tasks
             #print_triplet(out ostream, node Triplet, depth int) Tasks
+            #print_constructor(out ostream, node ArrayConstructor, depth int) Tasks
             #node_task(node ASTNode*, depth int)$ Task
             #block_task(block CmpStmt, depth int)$ Task
             #line_task(text string, depth int)$ Task
@@ -1719,6 +1745,21 @@ classDiagram
         #constant_integer(node ASTNode*) optional~int64_t~
         #describe_section(node ASTNode*) uint32_t
         #check_subscript(node ASTNode*) void
+        #check_subscripts(node Indexing) void
+        #is_product(node ASTNode*) bool
+        #describe_constructor(node ArrayConstructor) uint32_t
+        #item_count(node ArrayConstructor, type FunType) uint64_t
+        #trip_count(loop ImpliedDo) uint64_t
+        #check_item(node ArrayConstructor, type FunType, item ASTNode*) void
+        #push_constructor(node ArrayConstructor) void
+        #push_items(items vector~ASTNode*~) void
+        #begin_build(node ArrayConstructor) void
+        #finish_build() void
+        #append_item(item ASTNode*) void
+        #append_scalar() void
+        #append_array(source uint32_t) void
+        #open_trips(loop ImpliedDo) void
+        #close_trips(loop ImpliedDo) void
         #push_section(node ASTNode*) void
         #push_section_place(node ASTNode*) void
         #finish_section(node ASTNode*) void
@@ -1760,6 +1801,8 @@ classDiagram
         -KeyMap~uint32_t~ mIntrinsicUnits
         -umap~const ASTNode*, FunType~ mTypes
         -umap~const ASTNode*, Product~ mProducts
+        -vector~Build~ mBuilds
+        -vector~Trips~ mTrips
         -UnitState mUnit
         -vector~Source~ mFile
         -KeyMap~Procedure~ mProcedures
@@ -1798,6 +1841,18 @@ classDiagram
         +uint32_t native
         +uint32_t bits
         +array~uint32_t~ arguments
+    }
+    class Build {
+        +const ArrayConstructor* node
+        +uint32_t array
+    }
+    class Trips {
+        +string name
+        +optional~Cell~ hidden
+        +size_t exit
+        +uint32_t start
+        +uint32_t cells
+        +bool temps
     }
     class Part {
         +const ASTNode* node
@@ -2400,6 +2455,15 @@ classDiagram
         #place_section(ip uint32_t*, at Slot*) void
         #settle_section(ip uint32_t*) void
         #gather(ip uint32_t*) void
+        #begin_build(ip uint32_t*) void
+        #grow_build(ip uint32_t*, index uint32_t, count uint64_t) void
+        #set_build_length(ip uint32_t*, index uint32_t, length uint64_t, fits bool) void
+        #append_text(ip uint32_t*, text string_view) void
+        #append_array(ip uint32_t*) void
+        #finish_build(ip uint32_t*) void
+        #too_large(ip uint32_t*, count uint64_t) void
+        #mark_trip(ip uint32_t*) void
+        #free_trip(ip uint32_t*) void
         #fill_section(array Array, value unsigned char*) void
         #copy_section(ip uint32_t*) void
         #open_rows(ip uint32_t*, destination Slot) void
@@ -2559,6 +2623,8 @@ classDiagram
     Compiler --> Elements : loops over array elements
     Compiler ..> Part : nodes of an array expression
     Compiler --> Product : functions whose value is an array
+    Compiler --> Build : open array constructors
+    Compiler --> Trips : open implied DOs in them
     VM ..> Fused : MATMUL, NORM2 and COMPLEX PRODUCT
     VM ..> View : arguments of PRODUCE
     VM --> Rows : loops over sections
@@ -2796,6 +2862,10 @@ classDiagram
     Entry --> FunType : rtype
     IndexList --|> ASTNode : extends
     Triplet --|> ASTNode : extends
+    ArrayConstructor --|> ASTNode : extends
+    ArrayConstructor --> ASTNode : items, length
+    ArrayConstructor --> FunType : rtype
+    ArrayConstructor ..> ImpliedDo : loops among the items
     IndexList ..> Triplet : subscripts of a section
     Function --|> ASTNode : extends
     Function --> CmpStmt : owns

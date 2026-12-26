@@ -173,6 +173,8 @@ void Compiler::undo_block() {
   mOperands.clear();
   mDecisions.clear();
   mElements.clear();
+  mBuilds.clear();
+  mTrips.clear();
   mWork.clear();
   mLoops.clear();
   mBranches.clear();
@@ -502,6 +504,7 @@ s::uint32_t Compiler::compile_main(const Prog& main) {
   mUnit.references.clear();
   mUnit.arg_cells.clear();
   mUnit.args = 0;
+  mUnit.trip_cells.clear();
   mUnit.terminals.clear();
   mUnit.loop_cells.clear();
   mUnit.label_refs.clear();

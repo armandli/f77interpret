@@ -63,19 +63,6 @@ s::size_t sign_index(Real v) {
   return v == 0 ? 1 : 2;
 }
 
-// Iterations of a DO loop after the first one.
-s::uint64_t iterations(s::int64_t first, s::int64_t last, s::int64_t step) {
-  auto from = static_cast<s::uint64_t>(first);
-  auto to = static_cast<s::uint64_t>(last);
-  auto by = static_cast<s::uint64_t>(step);
-  return step > 0 ? (to - from) / by : (from - to) / (0 - by);
-}
-
-template <typename Number>
-bool no_iterations(Number first, Number last, Number step) {
-  return step > 0 ? last < first : last > first;
-}
-
 // what the shell gives a program that SIGABRT ends
 constexpr int ABORT_STATUS = 134;
 
@@ -1174,6 +1161,44 @@ int VM::execute(Slot* top) {
     top -= product_slots(static_cast<IF>(*ip));
     produce(ip, top);
     ip += 8;
+
+  F77I_NEXT(); on_BUILD:
+    begin_build(ip);
+    ip += 2;
+
+  F77I_NEXT(); on_APPEND: {
+    Array& array = mArrays[*ip];
+    s::uint64_t used = array.count * array.size;
+    if (array.extent - used < array.size) grow_build(ip, *ip, 1);
+    ++array.count;
+    ++ip;
+    unsigned char* to = bytes_at(array.address) + used;
+    if (array.size == 16) store_as(to + 8, *--top);
+    --top;
+    if (array.size == 16) store_as(to, *top);
+    else store_int(to, array.size, slot_int(*top));
+  }
+
+  F77I_NEXT(); on_APPEND_S:
+    top -= 2;
+    append_text(ip, text_at(top));
+    ip += 2;
+
+  F77I_NEXT(); on_APPEND_ARRAY:
+    append_array(ip);
+    ip += 3;
+
+  F77I_NEXT(); on_BUILT:
+    finish_build(ip);
+    ++ip;
+
+  F77I_NEXT(); on_MARK:
+    mark_trip(ip);
+    ip += 2;
+
+  F77I_NEXT(); on_FREE_TRIP:
+    free_trip(ip);
+    ip += 2;
 
   F77I_NEXT(); on_NEXT_ELEMENTS: {
     unsigned char* cursor = storage + ip[1];

@@ -927,6 +927,30 @@ TEST(SessionTest, InterruptOfALoopWithoutPolls) {
               "");
 }
 
+// Array constructors in blocks, after ones that failed in the parser, in the
+// compiler and when they ran, and in units when storage moves.
+TEST(SessionTest, ArrayConstructors) {
+  EXPECT_EQ(output("INTEGER K(3)\nK = [(I*I, I=1,3)]\n\nPRINT *, K, I\n\n"
+                   "DO 10 J = 1, 2\n"
+                   "10 PRINT *, (/ [(I, I=1,J)], 9 /)\n\n"
+                   "SUBROUTINE S(N)\nCOMMON /C/ L(2)\n"
+                   "L = [N,N]\nPRINT *, [((I*J, I=1,J), J=1,N), L]\n"
+                   "END\n\nCALL S(2)\n\n"
+                   "SUBROUTINE T\nCOMMON /C/ L(3000)\n"
+                   "L = [(I, I=1,3000)]\nEND\n\nCALL T\nCALL S(2)\n\n"
+                   "PRINT *, [CHARACTER(2) :: 'a', 'bcd']\n"),
+            "1 4 9 0 1 9 1 2 9 1 2 4 2 2 1 2 4 2 2 a bc");
+  Session s = run("PRINT *, [1,\n\nPRINT *, [(I, I=1,2),2.5]\n\n"
+                  "I = 5\n\nPRINT *, [(7/(I-2), I=1,3)]\n\n"
+                  "PRINT *, I, [(I, I=I,I+1)], (/8/)\n");
+  EXPECT_EQ(s.out, "5 5 6 8");
+  EXPECT_NE(s.err.find("line 1: "), std::string::npos) << s.err;
+  EXPECT_NE(s.err.find("line 3: an item of type REAL"), std::string::npos)
+      << s.err;
+  EXPECT_NE(s.err.find("line 7: integer division by zero"), std::string::npos)
+      << s.err;
+}
+
 // ------------------------------------------------------------------
 // options
 // ------------------------------------------------------------------

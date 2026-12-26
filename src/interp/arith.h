@@ -55,6 +55,23 @@ inline s::int64_t wrap_pow(s::int64_t a, s::int64_t n) {
   return result;
 }
 
+// Iterations of a DO loop after the first one.
+inline s::uint64_t iterations(
+    s::int64_t first,
+    s::int64_t last,
+    s::int64_t step)
+{
+  auto from = static_cast<s::uint64_t>(first);
+  auto to = static_cast<s::uint64_t>(last);
+  auto by = static_cast<s::uint64_t>(step);
+  return step > 0 ? (to - from) / by : (from - to) / (0 - by);
+}
+
+template <typename Number>
+bool no_iterations(Number first, Number last, Number step) {
+  return step > 0 ? last < first : last > first;
+}
+
 // v truncated toward zero; saturated when it does not fit, 0 for a NaN, as
 // the ARM64 conversion instructions gfortran uses do.
 template <typename Int, typename Real>

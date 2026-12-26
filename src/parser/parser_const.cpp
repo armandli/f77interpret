@@ -513,7 +513,26 @@ bool Parser::find_value(const Call& call, const ConstEnv& loops) const {
   return true;
 }
 
+// Why an expression with an array constructor in it has no constant value;
+// empty for one without.
+s::string Parser::constructor_reason(const ASTNode* expr) {
+  s::vector<const ASTNode*> todo{expr};
+  while (not todo.empty()) {
+    const ASTNode* node = todo.back();
+    todo.pop_back();
+    if (node == nullptr) continue;
+    if (node->is_constructor())
+      return "an array constructor in a constant expression is not supported "
+             "yet";
+    for (const ASTNode* part : operands(node))
+      todo.push_back(part);
+  }
+  return {};
+}
+
 s::string Parser::non_constant_reason(const ASTNode* node) const {
+  if (s::string reason = constructor_reason(node); not reason.empty())
+    return reason;
   if (auto* v = dynamic_cast<const Var*>(node))
     return quoted(v->name) + " is not a constant";
   if (auto* c = dynamic_cast<const Call*>(node)) {
@@ -1111,7 +1130,10 @@ void Parser::check_constants(
           push(part);
         ++readers;
       } else {
-        open(task.node, 0, false);
+        // of an array constructor
+        s::vector<const ASTNode*> parts = operands(task.node);
+        open(task.node, parts.size(), false);
+        for (s::size_t i = parts.size(); i-- > 0;) push(parts[i]);
       }
       continue;
     }

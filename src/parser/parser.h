@@ -125,6 +125,8 @@ protected:
   // kind of statement label reference: a branch (GO TO, arithmetic IF,
   // alternate return), ERR=, END=, FMT=, ASSIGN or DO terminal
   enum class LR : int { BRANCH, ERR, END, FMT, ASSIGN, DO };
+  // what an implied DO is in: DATA, an I/O list or an array constructor
+  enum class LL : int { DATA, IO, ARRAY };
   // kind of labelled statement; only TARGET statements are branch targets
   enum class LK : int { TARGET, FORMAT, ELSE, ELSE_IF, ENTRY, NOT_EXECUTABLE };
 
@@ -357,25 +359,39 @@ protected:
     }
     return mEnd;
   }
-  bool group_has_colon(s::size_t lparen) const {
+  // whether the group opened at lparen has a token of type outside the
+  // parentheses and brackets in it
+  bool group_has(TT type, s::size_t lparen) const {
     int depth = 0;
     for (s::size_t i = lparen; i < mEnd; ++i) {
-      TT type = tok(i).type;
-      if (type == TT::LPAREN) ++depth;
-      else if (type == TT::RPAREN and --depth == 0) return false;
-      else if (type == TT::COLON and depth == 1) return true;
+      TT t = tok(i).type;
+      if (t == TT::LPAREN or t == TT::LBRACKET) ++depth;
+      else if (t == TT::RPAREN or t == TT::RBRACKET) {
+        if (--depth == 0) return false;
+      } else if (t == type and depth == 1) return true;
     }
     return false;
+  }
+  bool group_has_colon(s::size_t lparen) const {
+    return group_has(TT::COLON, lparen);
+  }
+  // an implied DO rather than an expression in parentheses
+  bool has_equals(s::size_t lparen) const {
+    return group_has(TT::EQUALS, lparen);
   }
   bool has_top_level(TT type, s::size_t from) const {
     int depth = 0;
     for (s::size_t i = from; i < mEnd; ++i) {
       TT t = tok(i).type;
-      if (t == TT::LPAREN) ++depth;
-      else if (t == TT::RPAREN) --depth;
+      if (t == TT::LPAREN or t == TT::LBRACKET) ++depth;
+      else if (t == TT::RPAREN or t == TT::RBRACKET) --depth;
       else if (t == type and depth == 0) return true;
     }
     return false;
+  }
+  // the end of (/ ... /)
+  bool at_slash_end() const {
+    return at(TT::SLASH) and tok(mPos + 1).type == TT::RPAREN;
   }
   // "line N" for the 1-based physical line N, or where an include put it
   s::string where(int line) const {
@@ -638,11 +654,11 @@ protected:
       int label);
   s::unique_ptr<ASTNode> parse_data_object();
   s::unique_ptr<ASTNode> parse_data_constant();
-  // io: an I/O list implied DO, whose variable may be REAL or DOUBLE
-  // PRECISION and whose limits need not be constant
+  // The variable of one in an I/O list may be REAL or DOUBLE PRECISION, and
+  // only in DATA the limits must be constant.
   s::unique_ptr<ASTNode> parse_implied_do(
       s::unique_ptr<ASTNode> (Parser::*item)(),
-      bool io);
+      LL list);
   Expr parse_designator(bool data);
   s::unique_ptr<ASTNode> parse_implicit();
   s::unique_ptr<ASTNode> parse_external();
@@ -661,6 +677,7 @@ protected:
       const ConstEnv& env = {}) const;
   bool uses_arrays(const ASTNode& expr) const;
   bool find_value(const Call& call, const ConstEnv& loops) const;
+  static s::string constructor_reason(const ASTNode* expr);
   s::string non_constant_reason(const ASTNode* node) const;
   s::optional<long long> const_int(
       const ASTNode* node,
@@ -902,6 +919,21 @@ protected:
     return s::make_unique<Continue>(mLabel);
   }
 
+  // array constructors (parser_constructor.cpp)
+  Expr parse_constructor();
+  [[noreturn]] void empty_constructor(const Token& open) const;
+  bool at_constructor_end(bool slashes) const;
+  bool constructor_type_ahead() const;
+  void parse_constructor_type(ArrayConstructor& node);
+  s::size_t parse_constructor_kind();
+  bool keyword_ahead(s::string_view name) const;
+  void parse_constructor_length(ArrayConstructor& node);
+  s::unique_ptr<ASTNode> parse_constructor_item();
+  void check_loop_var(const Token& var, s::size_t first);
+  void check_constructor_items(
+      const ArrayConstructor& node,
+      const Token& at) const;
+
   // I/O statements and FORMAT (parser_io.cpp)
   s::unique_ptr<ASTNode> parse_io_statement();
   s::unique_ptr<ASTNode> parse_format_stmt();
@@ -1074,6 +1106,9 @@ private:
   // index of the matching RPAREN of each LPAREN in the I/O list being
   // parsed, by token index minus mMatchBase (implied DO detection)
   s::vector<s::size_t> mMatch;
+  // the variables of the implied DOs in the array constructor being parsed
+  // that a loop around them must not have
+  s::vector<s::string_view> mLoopVars;
   // the operators of the nested expressions being parsed, innermost last
   s::vector<Pending> mPending;
   s::vector<GlobalRef> mGlobalRefs;  // checked when the file is parsed
@@ -1114,6 +1149,11 @@ private:
   mutable const Token* mConstantAt = nullptr;
   mutable bool mAnyKind = false;  // kind_free_int found a value
   int mNesting = 0;       // NestingGuard levels and exponents open
+  int mOpenConstructors = 0;
+  int mSlashLists = 0;    // those with (/ ... /), ended by a '/' before a ')'
+  // the largest Expr::depth of the items of the array constructor so far
+  int mItemDepth = 0;
+  s::size_t mConstructors = 0;      // array constructors parsed so far
   bool mInterface;        // parsing the bodies of an INTERFACE block
   // interactive session: mBounds is good for the next block; a failed block
   // may have freed the nodes that are its keys

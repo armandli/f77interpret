@@ -635,7 +635,7 @@ s::unique_ptr<ASTNode> Parser::parse_input_item() {
   const Token& t = peek();
   if (at(TT::LPAREN)) {
     if (implied_do_ahead())
-      return parse_implied_do(&Parser::parse_input_item, true);
+      return parse_implied_do(&Parser::parse_input_item, LL::IO);
     error(t, "READ item must be a variable, array element, substring, array "
           "or implied DO list");
   }
@@ -648,7 +648,7 @@ s::unique_ptr<ASTNode> Parser::parse_input_item() {
 s::unique_ptr<ASTNode> Parser::parse_output_item() {
   const Token& t = peek();
   if (at(TT::LPAREN) and implied_do_ahead())
-    return parse_implied_do(&Parser::parse_output_item, true);
+    return parse_implied_do(&Parser::parse_output_item, LL::IO);
   Expr item = parse_expr();
   if (auto* v = dynamic_cast<const Var*>(item.node.get());
       v != nullptr and assumed_size(v->name))

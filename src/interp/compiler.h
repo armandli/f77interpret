@@ -120,6 +120,11 @@ protected:
     // strides, or the rest; the elements one after the other in memory, in a
     // copy in any case if the type is not VOID, and back
     SECTION, SECTION_AT, GATHER, SCATTER,
+    // array constructors (compiler_constructor.cpp): one begins, the operand
+    // being its length if that is not constant; an item, whose value is the
+    // operand or an array; it ends. The operands are the first and last value
+    // and the step of an implied DO, whose items follow; its loop ends.
+    BUILD, ITEM, APPEND, APPEND_ARRAY, BUILT, TRIPS, NEXT_TRIP,
   };
   // what is known of an operand: nothing, its value, or, of a CHARACTER
   // variable or part of one, its place in storage
@@ -151,8 +156,8 @@ protected:
     s::size_t count;          // CONCAT, FUNCTION, REF_FUNCTION: the number of
                               // operands; DEFAULT: the value; BOUND: BOUND_*;
                               // TARGET: see Target; REDUCE: the index of the
-                              // native; MAKE_ARRAY and ARRAY_*: that of the
-                              // array
+                              // native; MAKE_ARRAY, ARRAY_* and
+                              // APPEND_ARRAY: that of the array
     EK kind;
     IF function;              // FUNCTION, EXTREME, REF_FUNCTION, REDUCE;
                               // MAKE_ARRAY: the one that node refers to and
@@ -199,10 +204,23 @@ protected:
     s::uint32_t start = 0;    // of the body
   };
 
+  // An array constructor whose items are being compiled (ADR-063).
+  struct Build {
+    const ArrayConstructor* node;
+    s::uint32_t array;        // the temporary one that gets them
+  };
+
+  // the hidden cells of an implied DO in one, by their offsets
+  struct TripCells {
+    static constexpr s::uint32_t COUNT = 8;   // after the variable; and step
+    static constexpr s::uint32_t MARK = 24;   // block, bytes used, address
+    static constexpr s::uint32_t SIZE = 48;
+  };
+
   // A reference to an intrinsic function whose value may be an array
-  // (ADR-060), or an array section (ADR-061).
+  // (ADR-060), an array section (ADR-061) or an array constructor (ADR-063).
   struct Product {
-    s::uint32_t array = NO_ARRAY;     // a temporary one or that of the
+    s::uint32_t array = NO_ARRAY;     // a temporary one, or that of the
                                       // section; none for a scalar
     // the operands of PRODUCE, for the code compiled last
     s::uint32_t native = 0;
@@ -295,6 +313,18 @@ protected:
   };
   static constexpr s::uint32_t SCALAR = UINT32_MAX;
   static constexpr s::uint32_t NO_CELLS = UINT32_MAX;
+
+  // An open implied DO of an array constructor.
+  struct Trips {
+    s::string name;           // of its variable
+    // what mFunctionCells had for the name: the variable of a loop around it
+    // or a dummy argument of the statement function
+    s::optional<Cell> hidden;
+    s::size_t exit;           // word to patch with the end
+    s::uint32_t start;        // of the items
+    s::uint32_t cells;        // TripCells
+    bool temps;               // mTemps outside it
+  };
 
   struct ParamValue {
     Constant value;
@@ -582,6 +612,8 @@ protected:
     // arguments of another are after the other's
     s::vector<s::uint32_t> arg_cells;
     s::size_t args = 0;               // of them in use
+    // cells of the implied DOs in array constructors, by nesting depth
+    s::vector<s::uint32_t> trip_cells;
     umap<int, Terminal> terminals;    // by label
     // hidden cells of the DO loops by nesting depth: loops at the same depth
     // are never active together
@@ -897,6 +929,10 @@ protected:
 
   // functions whose value is an array (compiler_product.cpp)
   s::optional<IF> array_function(const ASTNode* node) const;
+  bool is_product(const ASTNode* node) const {
+    return (node != nullptr and node->is_constructor()) or
+           array_function(node);
+  }
   s::uint32_t product_array(const ASTNode* node);
   s::vector<s::uint64_t> extents(s::initializer_list<const ASTNode*> nodes);
   s::uint32_t add_product(
@@ -937,11 +973,31 @@ protected:
       s::array<s::uint32_t, 4>& arrays);
   void finish_product(const Call& node);
 
+  // array constructors (compiler_constructor.cpp)
+  static const ArrayConstructor& constructor_of(const ASTNode* node);
+  s::uint32_t describe_constructor(const ArrayConstructor& node);
+  s::uint64_t item_count(const ArrayConstructor& node, FunType type);
+  s::uint64_t trip_count(const ImpliedDo& loop);
+  void check_item(
+      const ArrayConstructor& node,
+      FunType type,
+      const ASTNode* item);
+  void push_constructor(const ArrayConstructor& node);
+  void push_items(const s::vector<ASTNode*>& items);
+  void begin_build(const ArrayConstructor& node);
+  void finish_build();
+  void append_item(const ASTNode* item);
+  void append_scalar();
+  void append_array(s::uint32_t source);
+  void open_trips(const ImpliedDo& loop);
+  void close_trips(const ImpliedDo& loop);
+
   // array sections (compiler_section.cpp)
   bool may_be_constant(const ASTNode* node) const;
   s::optional<s::int64_t> constant_integer(const ASTNode* node);
   s::uint32_t describe_section(const ASTNode* node);
   void check_subscript(const ASTNode* node);
+  void check_subscripts(const Indexing& node);
   void push_section(const ASTNode* node);
   void push_section_place(const ASTNode* node);
   void finish_section(const ASTNode* node);
@@ -1438,6 +1494,8 @@ private:
   s::vector<ExprTask> mTasks;
   s::vector<Operand> mOperands;
   s::vector<Elements> mElements;    // open ones
+  s::vector<Build> mBuilds;         // open ones
+  s::vector<Trips> mTrips;          // open ones
   s::vector<s::size_t> mDecisions;  // AND and OR targets to patch
   s::vector<StmtTask> mWork;
   s::vector<Loop> mLoops;

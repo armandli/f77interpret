@@ -74,6 +74,7 @@ s::uint32_t Compiler::describe_section(const ASTNode* node) {
   const Var& variable = *whole.variable;
   const s::vector<ASTNode*>& indexes = whole.indexes->indexes;
   const ArrayDesc array = mChunk.arrays[subscripted_array(whole)];
+  check_subscripts(whole);
   s::string name = "a section of " + array_text(array);
   ArrayDesc section{name, {}, 0, type_of(node), 0, 0, add_ref(name), 0, false,
                     false, false, false, true};
@@ -124,6 +125,15 @@ void Compiler::check_subscript(const ASTNode* node) {
   if (node == nullptr) return;
   require(node, {TY::INTEGER, TY::REAL, TY::DOUBLE}, "a subscript");
   if (element_array(node) != NO_ARRAY) unsupported("an array as a subscript");
+}
+
+// The subscripts of an element or section, if there is an array constructor in
+// them: none may be an array, whoever asks.
+void Compiler::check_subscripts(const Indexing& node) {
+  if (not node.constructs) return;
+  for (const ASTNode* index : node.indexes->indexes)
+    if (not is_triplet(index) and first_array(index) != NO_ARRAY)
+      unsupported("an array as a subscript");
 }
 
 // The code that computes the bounds and strides of the section node, and the

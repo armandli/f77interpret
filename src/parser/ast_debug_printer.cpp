@@ -205,6 +205,8 @@ ASTPrinter::Tasks ASTPrinter::print_node(
     return print_indexlist(out, *n, depth);
   if (const auto* n = dynamic_cast<const Triplet*>(node))
     return print_triplet(out, *n, depth);
+  if (const auto* n = dynamic_cast<const ArrayConstructor*>(node))
+    return print_constructor(out, *n, depth);
   indent(out, depth) << "<unknown ASTNode>\n";
   return {};
 }
@@ -958,6 +960,25 @@ ASTPrinter::Tasks ASTPrinter::print_triplet(
   part("first:", node.first);
   part("last:", node.last);
   part("step:", node.step);
+  return todo;
+}
+
+ASTPrinter::Tasks ASTPrinter::print_constructor(
+    s::ostream& out,
+    const ArrayConstructor& node,
+    int depth) const
+{
+  Tasks todo;
+  indent(out, depth) << "ArrayConstructor { type=";
+  print_type(out, node.rtype) << ", typed="
+      << (node.typed ? "true" : "false") << " }\n";
+  if (node.length != nullptr) {
+    todo.push_back(line_task("length:", depth + 1));
+    todo.push_back(node_task(node.length, depth + 2));
+  }
+  todo.push_back(line_task("items:", depth + 1));
+  for (const ASTNode* item : node.items)
+    todo.push_back(node_task(item, depth + 2));
   return todo;
 }
 

@@ -217,7 +217,8 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
   case Op::IN_ARRAY:
   case Op::INTERNAL_ARRAY: case Op::FORMAT_ARRAY:
   case Op::ARG_ELEM: case Op::SHAPE: case Op::BIND: case Op::ARRAY_DATA:
-  case Op::GATHER: case Op::SCATTER:
+  case Op::GATHER: case Op::SCATTER: case Op::BUILD: case Op::APPEND:
+  case Op::APPEND_S: case Op::BUILT:
     out << " " << args[0] << " ; " << mChunk.arrays[args[0]].name;
 
   break; case Op::SUBSTR: case Op::ARG_SUBSTR:
@@ -294,6 +295,14 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
         << function_name(static_cast<IF>(args[0]));
     for (s::uint32_t i = 4; i < 8; ++i)
       out << " " << (args[i] == NO_ARRAY ? "-" : mChunk.arrays[args[i]].name);
+
+  break; case Op::APPEND_ARRAY:
+    out << " " << args[0] << " " << args[1] << " ; "
+        << mChunk.arrays[args[0]].name << " += "
+        << mChunk.arrays[args[1]].name;
+
+  break; case Op::MARK: case Op::FREE_TRIP:
+    out << " " << args[0] << " " << args[1] << " ; " << storage_name(args[0]);
 
   break; case Op::NEXT_ELEMENTS:
     out << " " << args[0] << " " << args[1] << " " << args[2]

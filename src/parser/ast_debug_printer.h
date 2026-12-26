@@ -91,6 +91,10 @@ protected:
   Tasks print_lit(s::ostream& out, const Lit& node, int depth) const;
   Tasks print_indexing(s::ostream& out, const Indexing& node, int depth) const;
   Tasks print_triplet(s::ostream& out, const Triplet& node, int depth) const;
+  Tasks print_constructor(
+      s::ostream& out,
+      const ArrayConstructor& node,
+      int depth) const;
   Tasks print_decl(s::ostream& out, const Decl& node, int depth) const;
   Tasks print_indexlist(
       s::ostream& out,

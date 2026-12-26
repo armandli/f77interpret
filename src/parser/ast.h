@@ -48,6 +48,10 @@ struct ASTNode {
   // Whether this is a Triplet: every subscript is asked, and a dynamic_cast
   // that fails takes much longer.
   virtual bool is_triplet() const { return false; }
+  // The same for an ArrayConstructor, and for an array element or section, or
+  // a substring of one, with such a node in its subscripts.
+  virtual bool is_constructor() const { return false; }
+  virtual bool indexes_constructor() const { return false; }
 
   int label;
   // 1-based physical line a statement starts at, 0 in other nodes; a
@@ -399,8 +403,8 @@ struct Repeat : ASTNode {
   }
 };
 
-// (items, variable = first, last [, step]) in a DATA or I/O list; step is
-// nullptr when omitted.
+// (items, variable = first, last [, step]) in a DATA or I/O list or an array
+// constructor; step is nullptr when omitted.
 struct ImpliedDo : ASTNode {
   s::vector<ASTNode*> items;
   ASTNode* variable;
@@ -776,13 +780,35 @@ struct Indexing : ASTNode {
   Var* variable;
   IndexList* indexes;
   FunType rtype;
+  bool constructs = false;    // there is an array constructor in indexes
 
   Indexing(Var* variable, IndexList* indexes, FunType rtype, int label = kInvalidLabel)
     : ASTNode(label), variable(variable), indexes(indexes), rtype(rtype) {}
   ~Indexing() override { delete_children(); }
+  bool indexes_constructor() const override { return constructs; }
   void take_children(s::vector<ASTNode*>& out) override {
     take(out, variable);
     take(out, indexes);
+  }
+};
+
+// (/ items /) or [items], Fortran 90: an array with one dimension of their
+// values and, for arrays among them, those of their elements; an ImpliedDo is
+// a loop over its items. With a type, [REAL :: 1, 2], typed is set and the
+// values are converted, else they have the type of the first one. length is
+// that of [CHARACTER(expr) :: ...] if it is not constant, else nullptr.
+struct ArrayConstructor : ASTNode {
+  s::vector<ASTNode*> items;
+  ASTNode* length = nullptr;
+  FunType rtype;
+  bool typed = false;
+
+  ArrayConstructor() : rtype(TY::UNKNOWN) {}
+  ~ArrayConstructor() override { delete_children(); }
+  bool is_constructor() const override { return true; }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take_all(out, items);
+    take(out, length);
   }
 };
 
@@ -845,6 +871,9 @@ struct Substring : ASTNode {
       int label = kInvalidLabel)
     : ASTNode(label), target(target), first(first), last(last), rtype(rtype) {}
   ~Substring() override { delete_children(); }
+  bool indexes_constructor() const override {
+    return target->indexes_constructor();
+  }
   void take_children(s::vector<ASTNode*>& out) override {
     take(out, target);
     take(out, first);

@@ -500,6 +500,10 @@ void Parser::begin_statement() {
   // a syntax_error may have left an interactive session's counts
   mExprDepth = 0;
   mNesting = 0;
+  mOpenConstructors = 0;
+  mSlashLists = 0;
+  mItemDepth = 0;
+  mLoopVars.clear();
   mPending.clear();
   mFolded.clear();
   mBoundChain = 0;
@@ -1832,6 +1836,7 @@ Expr Parser::parse_expr() {
     value = parse_primary();
     check_depth(value, start);
     Level next = mPos < mEnd ? binary_operator(peek().type).level : NONE;
+    if (mSlashLists > 0 and next == MUL and at_slash_end()) next = NONE;
     while (mPending.size() > base and next < mPending.back().level)
       value = apply_operator(s::move(value));
     if (next == NONE) break;
@@ -1987,8 +1992,11 @@ Expr Parser::parse_primary() {
     return literal;
   }
 
+  case TT::LBRACKET:
+    return parse_constructor();
+
   case TT::LPAREN: {
-    if (tok(mPos + 1).type == TT::SLASH) no_operand();
+    if (tok(mPos + 1).type == TT::SLASH) return parse_constructor();
     ++mPos;
     Expr inner = parse_expr();
     close_paren();
@@ -2009,8 +2017,9 @@ void Parser::no_operand() const {
   if (t.type == TT::BOZ_LITERAL)
     error(t, "BOZ constant " + s::string(t.value) + " is allowed "
           "only as a DATA value or an argument of INT, REAL, DBLE or CMPLX");
-  if (t.type == TT::LPAREN)
-    error(t, "Fortran 90 array constructors (/ ... /) are not supported");
+  // (//)
+  if (t.type == TT::DSLASH and mPos > 0 and tok(mPos - 1).type == TT::LPAREN)
+    empty_constructor(t);
   unexpected(t);
 }
 
@@ -2537,8 +2546,12 @@ FunType Parser::kind_result(
   if (kind.type.type != TY::INTEGER and kind.type.type != TY::UNKNOWN)
     error(name, "KIND argument of " + intrinsic + " must be INTEGER, not " +
           type_text(kind.type));
-  if (not_constant(kind.node.get(), name) != nullptr)
+  if (not_constant(kind.node.get(), name) != nullptr) {
+    if (s::string reason = constructor_reason(kind.node.get());
+        not reason.empty())
+      error(name, "KIND argument of " + intrinsic + ": " + reason);
     error(name, "KIND argument of " + intrinsic + " must be a constant");
+  }
   s::optional<long long> k = const_int(kind.node.get(), name);
   if (not k) return FunType(TY::UNKNOWN);
   // CHAR(65, 1), and gfortran's CHARACTER(KIND=4), here CHARACTER*1 too
@@ -2560,6 +2573,7 @@ Expr Parser::parse_array_element(s::string_view name, FunType type) {
   expect(TT::LPAREN, "'('");
   s::vector<s::unique_ptr<ASTNode>> indexes;
   int depth = 0;
+  s::size_t constructors = mConstructors;
   do {
     Expr index = parse_subscript();
     depth = s::max(depth, index.depth + 1);
@@ -2569,6 +2583,7 @@ Expr Parser::parse_array_element(s::string_view name, FunType type) {
   auto var = s::make_unique<Var>(name, type);
   auto list = s::make_unique<IndexList>(release_all(s::move(indexes)));
   auto node = s::make_unique<Indexing>(var.get(), list.get(), type);
+  node->constructs = mConstructors != constructors;
   var.release();
   list.release();
   return Expr{s::move(node), type, depth};

@@ -29,11 +29,15 @@ Not part of this item: array constructors and vector subscripts, now items of th
 
 ## interp-array-constructors
 
-`(/1,2,3/)` and `[1,2,3]`, with implied DOs, array items and a type (`[REAL :: 1,2]`), wherever ADR-059 allows an array expression. Today an error with its line. Slice A of the [plan](../plans/array-constructors-and-vector-subscripts.md)
+Done (ADR-063). `(/1,2,3/)` and `[1,2,3]`, with implied DOs, array items and a type (`[REAL :: 1,2]`), wherever ADR-059 to ADR-062 allow an array expression: operands, arguments of functions and procedures, output lists, formats, right sides of assignments. Slice A of the [plan](../plans/array-constructors-and-vector-subscripts.md), which has what differs from it
+
+Left, errors with their line: constructors in constant expressions and PARAMETER arrays (interp-constant-arrays); an array as a subscript (interp-vector-subscripts), `SHAPE(M([1,2],:))` included, while `SHAPE(M(IB,:))` with a variable IB is still wrong
+
+Left, no error: `SIZE` and `LEN` of a constructor compute the items if the number of elements, or the length of the texts, is not constant. gfortran does so in most cases, too, but not for `SIZE([NF(1),IA(K+1:K)])` and `LEN([C(1:K),F(1)])`, so a function with side effects is called here and not there. DOT_PRODUCT computes its first argument first, gfortran the second; that is so for all arrays since ADR-059 and shows only if functions with side effects are in both
 
 ## interp-constant-arrays
 
-constructors in constant expressions (`PARAMETER (N=SUM([4,5,6]))`, bounds) and PARAMETER arrays (`PARAMETER (NP=[4,5,6])`, then `NP(2)` as a constant). Today errors. Slice B of the [plan](../plans/array-constructors-and-vector-subscripts.md); needs interp-array-constructors
+constructors in constant expressions (`PARAMETER (N=SUM([4,5,6]))`, bounds) and PARAMETER arrays (`PARAMETER (NP=[4,5,6])`, then `NP(2)` as a constant). Today errors with a message of their own. Slice B of the [plan](../plans/array-constructors-and-vector-subscripts.md); needs interp-array-constructors
 
 ## interp-vector-subscripts
 

@@ -13,6 +13,7 @@ add_library(f77interpret_lib STATIC
     interp/compiler_call.cpp
     interp/compiler_check.cpp
     interp/compiler_constant.cpp
+    interp/compiler_constructor.cpp
     interp/compiler_data.cpp
     interp/compiler_intrinsic.cpp
     interp/compiler_io.cpp
@@ -46,6 +47,7 @@ add_library(f77interpret_lib STATIC
     interp/vm.cpp
     interp/vm_array.cpp
     interp/vm_call.cpp
+    interp/vm_constructor.cpp
     interp/vm_io.cpp
     interp/vm_product.cpp
     interp/vm_section.cpp
@@ -60,6 +62,7 @@ add_library(f77interpret_lib STATIC
     parser/parser.cpp
     parser/parser_control.cpp
     parser/parser_const.cpp
+    parser/parser_constructor.cpp
     parser/parser_io.cpp
     parser/parser_spec.cpp
     parser/storage_layout.cpp

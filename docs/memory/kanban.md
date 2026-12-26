@@ -3,11 +3,11 @@
 ```mermaid
 kanban
     open[Open]
-        interp-array-constructors["interp-array-constructors: Array constructors as run-time values"]
         interp-constant-arrays["interp-constant-arrays: Constructors in constant expressions and PARAMETER arrays"]
         interp-vector-subscripts["interp-vector-subscripts: Arrays as subscripts, read and assigned"]
     inprogress[In Progress]
     complete[Complete]
+        interp-array-constructors["interp-array-constructors: Array constructors as run-time values"]
         interp-gnu-intrinsics["interp-gnu-intrinsics: Remaining GNU intrinsic functions and subroutines"]
         interp-const-followups["interp-const-followups: Fix constant COMPLEX quotients and unfoldable KIND arguments"]
         parser-size-chains["parser-size-chains: Fold chains of SIZE in array bounds in linear time"]

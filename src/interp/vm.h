@@ -406,6 +406,27 @@ protected:
   void settle_section(const s::uint32_t* ip);
   void gather(const s::uint32_t* ip);
 
+  // array constructors (vm_constructor.cpp); ip is at the operands of BUILD,
+  // APPEND_S, APPEND_ARRAY, BUILT, MARK or FREE_TRIP
+  void begin_build(const s::uint32_t* ip);
+  [[noreturn]] void too_large(
+      const s::uint32_t* ip,
+      s::uint64_t count) const;
+  void grow_build(
+      const s::uint32_t* ip,
+      s::uint32_t index,
+      s::uint64_t count);
+  void set_build_length(
+      const s::uint32_t* ip,
+      s::uint32_t index,
+      s::uint64_t length,
+      bool fits);
+  void append_text(const s::uint32_t* ip, s::string_view text);
+  void append_array(const s::uint32_t* ip);
+  void finish_build(const s::uint32_t* ip);
+  void mark_trip(const s::uint32_t* ip);
+  void free_trip(const s::uint32_t* ip);
+
   // functions whose value is an array (vm_product.cpp): the operands of
   // PRODUCE at ip, its slots at at
   struct View;

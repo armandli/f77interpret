@@ -120,6 +120,7 @@ int codepointCount(s::string_view sv, Codepoint cp) {
 bool isUnknownStart(char c) {
   if (c == ' ' or c == '\t' or c == '\f' or c == '!' or
       c == '\'' or c == '"' or c == '(' or c == ')' or
+      c == '[' or c == ']' or
       c == ',' or c == ':' or c == ';' or c == '=' or
       c == '+' or c == '-' or c == '*' or c == '/')
     return false;
@@ -160,13 +161,14 @@ bool is_word(s::string_view value, s::string_view word) {
 
 // A '(' opens a complex constant only where an expression operand may
 // start; after an identifier, keyword, label or at statement start it is a
-// plain LPAREN (function call, array element, I/O control list, ...).
+// plain LPAREN (function call, array element, I/O control list, ...). A ':'
+// ends the type of an array constructor, [COMPLEX :: (1.0, 2.0)].
 bool complex_literal_allowed(const s::vector<Token>& tokens) {
   if (tokens.empty()) return false;
   switch (tokens.back().type) {
     case TT::EQUALS: case TT::LPAREN: case TT::COMMA: case TT::RPAREN:
     case TT::SLASH:  case TT::PLUS:   case TT::MINUS: case TT::STAR:
-    case TT::DSTAR:  case TT::DSLASH:
+    case TT::DSTAR:  case TT::DSLASH: case TT::LBRACKET: case TT::COLON:
     case TT::EQ: case TT::NE: case TT::LT: case TT::LE: case TT::GT:
     case TT::GE:
     case TT::AND: case TT::OR: case TT::NOT: case TT::EQV: case TT::NEQV:
@@ -308,8 +310,8 @@ bool is_do_loop(const s::vector<Token>& tokens, s::size_t i) {
   bool equals = false;
   for (s::size_t j = i + 1; j < tokens.size(); j++) {
     TT type = tokens[j].type;
-    if (type == TT::LPAREN) depth++;
-    if (type == TT::RPAREN) depth--;
+    if (type == TT::LPAREN or type == TT::LBRACKET) depth++;
+    if (type == TT::RPAREN or type == TT::RBRACKET) depth--;
     if (depth != 0) continue;
     if (type == TT::EQUALS) {
       if (equals) return false;
@@ -985,7 +987,8 @@ void Lexer::scan(
     TT single = c == ')' ? TT::RPAREN : c == ',' ? TT::COMMA
               : c == ':' ? TT::COLON : c == ';' ? TT::SEMICOLON
               : c == '=' ? TT::EQUALS : c == '+' ? TT::PLUS
-              : c == '-' ? TT::MINUS : TT::UNKNOWN;
+              : c == '-' ? TT::MINUS : c == '[' ? TT::LBRACKET
+              : c == ']' ? TT::RBRACKET : TT::UNKNOWN;
     if (single != TT::UNKNOWN) {
       tokens.push_back(Token{single, lno, llno, text.substr(i, 1)});
       i++;
