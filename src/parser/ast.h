@@ -730,6 +730,28 @@ struct IndexList : ASTNode {
   }
 };
 
+// first:last:step among the subscripts of an array: elements of a section
+// (Fortran 90). What is omitted is nullptr.
+struct Triplet : ASTNode {
+  ASTNode* first;
+  ASTNode* last;
+  ASTNode* step;
+
+  Triplet(
+      ASTNode* first,
+      ASTNode* last,
+      ASTNode* step,
+      int label = kInvalidLabel)
+    : ASTNode(label), first(first), last(last), step(step) {}
+  ~Triplet() override { delete_children(); }
+  void take_children(s::vector<ASTNode*>& out) override {
+    take(out, first);
+    take(out, last);
+    take(out, step);
+  }
+};
+
+// An array element or, with a Triplet among the indexes, an array section.
 struct Indexing : ASTNode {
   Var* variable;
   IndexList* indexes;
@@ -785,7 +807,8 @@ struct BlockData : ASTNode {
   ~BlockData() override = default;
 };
 
-// variable(first:last); target is a Var, an Indexing or a character
+// variable(first:last), of each element if target is an array section; target
+// is a Var, an Indexing or a character
 // constant Lit ('(I5)X'(1:4), Fortran 90, accepted by gfortran -std=legacy);
 // first and last are nullptr when omitted.
 struct Substring : ASTNode {

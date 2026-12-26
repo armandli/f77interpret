@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdlib>
 
+#include <array>
 #include <istream>
 #include <memory>
 #include <optional>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include <alias.h>
+#include <array_layout.h>
 #include <chunk.h>
 #include <exception.h>
 #include <format_code.h>
@@ -164,6 +166,7 @@ protected:
     s::uint32_t size;       // of an element
     s::uint32_t rank;
     bool text;
+    bool strided;           // a section with gaps between its elements
   };
 
   // The storage of an automatic object: as large as it was at most, kept
@@ -189,6 +192,7 @@ protected:
     char* file = nullptr;     // an internal file
     s::size_t record = 0;     // bytes of a record of it
     s::uint64_t records = 0;
+    ElementPlaces places;     // of the records, if there are gaps between them
     s::int64_t rec = 0;       // REC=
     ErrorControl errors;
     bool array = false;       // the internal file is one
@@ -321,9 +325,12 @@ protected:
   // array expressions (vm_array.cpp); ip is at the operands of FILL, COPY,
   // ELEMENTS and END_ELEMENTS
   void fill_array(const s::uint32_t* ip) const;
-  void copy_array(const s::uint32_t* ip) const;
+  void copy_array(const s::uint32_t* ip);
   // false if the arrays have no elements
   bool open_elements(const s::uint32_t* ip);
+  // the cursors go to the next row of sections; ip is at the operands of
+  // NEXT_ELEMENTS. False if there is none.
+  bool next_row(const s::uint32_t* ip);
   void close_elements(const s::uint32_t* ip);
   void check_shapes(const s::uint32_t* ip, s::uint32_t a, s::uint32_t b) const;
   // gives the temporary array its shape, its elements, their size and memory
@@ -334,6 +341,24 @@ protected:
       s::uint64_t count,
       s::uint64_t size);
   char* temp_array(const s::uint32_t* ip, s::uint64_t bytes);
+  // the place of the elements of an array that need not follow each other
+  Layout layout(const s::uint32_t* ip, s::uint32_t index) const;
+  // whether values computed of the array from may be stored in to at once
+  bool may_store(s::uint32_t to, s::uint32_t from) const;
+  // the elements of an array one after the other from address on
+  Layout dense_layout(const Array& array, Slot address);
+  void scatter(s::uint32_t index, Slot from);
+
+  // whether the steps between the elements are those of a dense array
+  static bool is_contiguous(const Array& array);
+
+  // array sections (vm_section.cpp); ip is at the operands of SECTION and
+  // SECTION_AT, at at the values these take
+  void open_section(const s::uint32_t* ip, const Slot* at);
+  void place_section(const s::uint32_t* ip, const Slot* at);
+  // The section has its shape and address: sets the rest.
+  void settle_section(const s::uint32_t* ip);
+  void gather(const s::uint32_t* ip);
 
   // functions whose value is an array (vm_product.cpp): the operands of
   // PRODUCE at ip, its slots at at
@@ -407,8 +432,13 @@ protected:
       const IoControl& control,
       bool input,
       IoStatus& status);
-  // all bytes of an array, for unformatted I/O
-  s::span<unsigned char> array_bytes(const Array& array) const;
+  // Calls work(bytes, size) for the elements of an array, as many at once as
+  // lie one after the other, until it returns false.
+  template <typename Work>
+  void each_run(const Array& array, Work work) const;
+  // the same for one element after the other: work(element)
+  template <typename Work>
+  void each_element(const Array& array, Work work) const;
   // OPEN, CLOSE, INQUIRE, REWIND, BACKSPACE and ENDFILE
   void file_statement(const s::uint32_t* ip, Op op, s::uint32_t handled);
   // stores a result of the last INQUIRE in the variable of size bytes, or
@@ -455,6 +485,13 @@ private:
   const s::uint32_t* mNativeIp = nullptr;  // past the NATIVE that runs
   TempText mTemps;
   TempText::Mark mElementTemps;    // where those of an element begin
+  // of the loop over elements that runs: its rows and, if it has sections,
+  // the arrays in the order of its cursors
+  Rows mRows;
+  s::vector<Layout> mLayouts;
+  Slot mLanded = 0;                // where values wait that have to go to
+                                   // their array when it ends, or 0
+  s::array<ArrayDim, MAX_RANK> mDense;     // of dense_layout()
   Loaded mLoaded;
   s::fexcept_t mExceptions{};      // of the blocks of a session so far
   IoError mLastError = IoError::NONE;      // of the last I/O statement

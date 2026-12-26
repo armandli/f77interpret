@@ -141,7 +141,8 @@ void Compiler::conform(Elements& loop, s::uint32_t index) const {
   if (loop.shape.empty()) loop.shape.assign(array.dims.size(), index);
   const ArrayDesc& first = mChunk.arrays[loop.shape.front()];
   if (first.dims.size() != array.dims.size())
-    error("the arrays " + array_text(first) + " and " + array_text(array) +
+    error((first.section or array.section ? "" : "the arrays ") +
+          array_text(first) + " and " + array_text(array) +
           " in one expression have " + s::to_string(first.dims.size()) +
           " and " + s::to_string(array.dims.size()) + " dimensions");
   for (s::size_t i = 0; i < array.dims.size(); ++i) {
@@ -214,20 +215,27 @@ void Compiler::open_elements(Elements loop) {
   // they share is computed for it, as in gfortran; for other types nothing is.
   bool text = type_of(loop.values).type == TY::CHARACTER;
   mElements.push_back(s::move(loop));
+  const ASTNode* target = mElements.back().section;
   push_task(EK::LOOP, nullptr);
+  if (target != nullptr) push_section_place(target);
   if (scalar and text) {
     push_task(EK::WHEN, mask);
     push_task(EK::VISIT, mask);
   }
   if (flags != NO_ARRAY) push_task(EK::MAKE_ARRAY, mask, FLAG, flags);
   for (s::size_t i = shared.size(); i-- > 0;) {
-    if (product_array(shared[i]) != NO_ARRAY) {
+    if (is_section(shared[i])) {
+      push_section_place(shared[i]);
+    } else if (product_array(shared[i]) != NO_ARRAY) {
       push_task(EK::PRODUCE, shared[i]);
-      continue;
+    } else {
+      push_task(EK::SHARED, shared[i]);
+      push_task(EK::VISIT, shared[i]);
     }
-    push_task(EK::SHARED, shared[i]);
-    push_task(EK::VISIT, shared[i]);
   }
+  if (target != nullptr) push_section(target);
+  for (s::size_t i = shared.size(); i-- > 0;)
+    if (is_section(shared[i])) push_section(shared[i]);
   if (scalar and not text) {
     push_task(EK::WHEN, mask);
     push_task(EK::VISIT, mask);
@@ -538,14 +546,20 @@ s::uint32_t Compiler::add_temporary(FunType type, s::size_t rank) {
 }
 
 // The array that has the values of node converted to type: itself, or a
-// temporary one that the task pushed here fills.
-s::uint32_t Compiler::push_array(const ASTNode* node, FunType type) {
+// temporary one that the task pushed here fills. The elements of a section
+// are copied to follow each other if dense is set.
+s::uint32_t Compiler::push_array(
+    const ASTNode* node,
+    FunType type,
+    bool dense)
+{
   node = without_parens(node);
   if (s::uint32_t array = element_array(node); array != NO_ARRAY) {
     FunType own = type_of(node);
     if (own.type == type.type and
         (own.type == TY::CHARACTER or own.size == type.size)) {
       if (is_array(node)) return array_index(*node);
+      if (dense and is_section(node)) return push_gathered(node);
       push_task(EK::PRODUCE, node);
       return array;
     }
@@ -567,12 +581,15 @@ void Compiler::array_data(s::uint32_t index) {
   const ArrayDesc& array = mChunk.arrays[index];
   if (array.type.type != TY::CHARACTER) return;
   if (not array.type.varlen) return emit_value(array.type.size, Op::CONST_I);
-  emit(Op::LENGTH, {array.temporary ? array.ref
-                                    : length_ref(array.name, array.type)});
+  emit(Op::LENGTH, {array.temporary or array.section
+                        ? array.ref : length_ref(array.name, array.type)});
 }
 
-void Compiler::assign_array(const Var& variable, const ASTNode* value) {
-  s::uint32_t target = array_index(variable);
+// variable is an array or a section.
+void Compiler::assign_array(const ASTNode* variable, const ASTNode* value) {
+  bool section = is_section(variable);
+  s::uint32_t target = section ? product_array(variable)
+                               : array_index(*variable);
   FunType type = mChunk.arrays[target].type;
   check_type(type);
   const ASTNode* source = without_parens(value);
@@ -582,11 +599,13 @@ void Compiler::assign_array(const Var& variable, const ASTNode* value) {
     Elements shapes{.values = source};
     conform(shapes, target);
     conform(shapes, from);
-    if (not is_array(source)) {
-      s::size_t base = mTasks.size();
-      push_task(EK::PRODUCE, source);
-      run_tasks(base);
-    }
+    s::size_t base = mTasks.size();
+    if (section) push_section_place(variable);
+    if (is_section(source)) push_section_place(source);
+    else if (not is_array(source)) push_task(EK::PRODUCE, source);
+    if (section) push_section(variable);
+    if (is_section(source)) push_section(source);
+    run_tasks(base);
     emit(Op::COPY, {target, from});
     return free_temps();
   }
@@ -594,17 +613,26 @@ void Compiler::assign_array(const Var& variable, const ASTNode* value) {
     Elements loop{.values = value};
     loop.type = type;
     loop.target = target;
+    if (section) loop.section = variable;
     s::size_t base = mTasks.size();
     open_elements(s::move(loop));
     run_tasks(base);
     return free_temps();
   }
+  s::size_t base = mTasks.size();
+  if (section) push_section(variable);
+  run_tasks(base);
   s::size_t args = mUnit.args;
   s::uint32_t cell = shared_cell();
   mUnit.args = args;
   compile_as(value, type);
+  if (section) push_section_place(variable);
+  run_tasks(base);
   if (type.type == TY::CHARACTER) {
-    emit_length(variable.name, type);
+    if (section and type.varlen)
+      emit(Op::LENGTH, {mChunk.arrays[target].ref});
+    else
+      emit_length(mChunk.arrays[target].name, type);
     emit(Op::FIT_S);
     mTemps = true;
     emit(Op::STORE_16, {cell});
@@ -735,10 +763,10 @@ void Compiler::visit_reduction(IF f, const Call& node, FunType result) {
   if (locates) push_data(NO_ARRAY);
   push_data(0);
   const ASTNode* values = without_parens(args[0]);
-  if (locates and masked and is_array(values)) {
+  if (locates and masked and names_array(values)) {
     // the native skips what the mask does not select
-    mTasks[slot + 1].count = array_index(*values);
     mTasks[slot].count = push_array(mask, FLAG);
+    mTasks[slot + 1].count = push_array(values, type);
     return;
   }
   if (mask == nullptr and f != IF::FINDLOC) {

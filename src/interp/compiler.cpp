@@ -522,6 +522,19 @@ void Compiler::place_inquired(s::string_view name) {
   }
 }
 
+// Whether there is an array section in node.
+bool Compiler::has_section(const ASTNode* node) {
+  s::vector<const ASTNode*> nodes{node};
+  while (not nodes.empty()) {
+    const ASTNode* next = nodes.back();
+    nodes.pop_back();
+    if (is_section(next)) return true;
+    s::vector<const ASTNode*> parts = operands(next);
+    nodes.insert(nodes.end(), parts.begin(), parts.end());
+  }
+  return false;
+}
+
 // Whether a bound has the same value on every entry to the unit: it names no
 // variable, but for inquiries that do not depend on its value. An assumed
 // one counts as constant.
@@ -537,9 +550,12 @@ bool Compiler::is_constant(const ASTNode* bound) const {
         if (type.varlen) return false;
         nodes.insert(nodes.end(), call->arguments.begin() + 1,
                      call->arguments.end());
-        if (not is_shape_inquiry(call->name) or
-            not is_array(call->arguments[0]))
+        if (not is_shape_inquiry(call->name)) continue;
+        if (not is_array(call->arguments[0])) {
+          // the bounds of a section may be variables
+          if (has_section(call->arguments[0])) return false;
           continue;
+        }
         // placed before by place_inquired
         auto* var = static_cast<const Var*>(call->arguments[0]);
         const Cell& cell = mUnit.cells.at(SymbolTable::key(var->name));
@@ -725,10 +741,29 @@ void Compiler::run_tasks(s::size_t base) {
     }
 
     break; case EK::PRODUCE:
-      visit_product(static_cast<const Call&>(*task.node));
+      if (is_section(task.node)) {
+        push_section_place(task.node);
+        push_section(task.node);
+      } else {
+        visit_product(static_cast<const Call&>(*task.node));
+      }
 
     break; case EK::PRODUCED:
       finish_product(static_cast<const Call&>(*task.node));
+
+    break; case EK::SECTION:
+      finish_section(task.node);
+
+    break; case EK::SECTION_AT:
+      finish_section_place(task.node);
+
+    break; case EK::GATHER:
+      emit(Op::GATHER, {static_cast<s::uint32_t>(task.count),
+                        task.type.type == TY::VOID ? 0U : 1U});
+      mTemps = true;
+
+    break; case EK::SCATTER:
+      emit(Op::SCATTER, {static_cast<s::uint32_t>(task.count)});
 
     break; default:
       assert(false); // should never get here
@@ -755,6 +790,9 @@ void Compiler::push_loaded(
 
 void Compiler::visit(const ASTNode* node) {
   if (not mElements.empty() and visit_element(node)) return;
+  if (is_section(node))
+    error(array_text(mChunk.arrays[product_array(node)]) +
+          " where a scalar is needed");
   if (auto* n = dynamic_cast<const BinaryOp*>(node)) return visit_binary(*n);
   if (auto* n = dynamic_cast<const Var*>(node)) return visit_variable(*n);
   if (auto* n = dynamic_cast<const Lit*>(node)) return visit_literal(*n);
@@ -1213,17 +1251,24 @@ s::uint32_t Compiler::substring_name(const Substring& node) {
                                       : SymbolTable::key(variable->name));
 }
 
-// Where the element is whose subscripts are the top operands. Constant
-// subscripts within the bounds need no code.
-Compiler::Place Compiler::element_place(const Indexing& node) {
-  Cell array = cell(node.variable->name, node.variable->rtype);
-  if (array.array == SCALAR)
+// The array that node has a part of.
+s::uint32_t Compiler::subscripted_array(const Indexing& node) {
+  s::uint32_t index = cell(node.variable->name, node.variable->rtype).array;
+  if (index == SCALAR)
     unsupported(quoted(node.variable->name) + " with subscripts");
-  const ArrayDesc& desc = mChunk.arrays[array.array];
-  s::size_t rank = desc.dims.size();
+  s::size_t rank = mChunk.arrays[index].dims.size();
   if (node.indexes->indexes.size() != rank)
     error("the array " + quoted(node.variable->name) + " has " +
           s::to_string(rank) + " dimensions");
+  return index;
+}
+
+// Where the element is whose subscripts are the top operands. Constant
+// subscripts within the bounds need no code.
+Compiler::Place Compiler::element_place(const Indexing& node) {
+  const ArrayDesc& desc = mChunk.arrays[subscripted_array(node)];
+  Cell array = cell(node.variable->name, node.variable->rtype);
+  s::size_t rank = desc.dims.size();
   auto first = mOperands.end() - static_cast<s::ptrdiff_t>(rank);
   s::uint64_t offset = desc.base;
   bool constant = array.ref == NO_REF;
@@ -1472,8 +1517,8 @@ void Compiler::statement(const ASTNode* node) {
 }
 
 void Compiler::assign(const Assign& node) {
-  if (is_array(node.variable))
-    return assign_array(static_cast<const Var&>(*node.variable), node.expr);
+  if (names_array(node.variable))
+    return assign_array(node.variable, node.expr);
   FunType type = node_type(node.variable);
   if (type.type == TY::CHARACTER) {
     compile_as(node.expr, type);

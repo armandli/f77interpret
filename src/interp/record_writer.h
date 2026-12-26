@@ -11,6 +11,7 @@
 #include <utility>
 
 #include <alias.h>
+#include <array_layout.h>
 #include <byte_stream.h>
 #include <io_error.h>
 
@@ -148,12 +149,18 @@ private:
 // The records of an internal file: a CHARACTER variable, or the elements of
 // an array, written in place. Used again for each statement.
 struct InternalWriter final : RecordWriter {
-  // count records of size bytes from data on; none if the array is empty
-  void open(char* data, s::size_t size, s::uint64_t count) {
-    mPos = mStart = mEnd = data;
-    mLimit = count == 0 ? data : data + size;
+  // count records of size bytes from data on; none if the array is empty.
+  // Those of a section with gaps between them are at places.
+  void open(
+      char* data,
+      s::size_t size,
+      s::uint64_t count,
+      const ElementPlaces& places = {})
+  {
+    mPlaces = places;
     mSize = size;
-    mLeft = count;
+    mLeft = mCount = count;
+    start(data, count == 0 ? 0 : size);
   }
   bool next_record() override;
   void end_statement() override;
@@ -163,7 +170,13 @@ struct InternalWriter final : RecordWriter {
 
 private:
   bool make_room(s::size_t) override { return false; }
+  void start(char* record, s::size_t size) {
+    mPos = mStart = mEnd = record;
+    mLimit = record + size;
+  }
 
+  ElementPlaces mPlaces;
+  s::uint64_t mCount = 0;       // of all records
   s::size_t mSize = 0;          // of a record
   s::uint64_t mLeft = 0;        // records from the open one on
 };

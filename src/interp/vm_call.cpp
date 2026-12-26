@@ -120,7 +120,7 @@ void VM::load_arrays(s::size_t first) {
                        desc.count, mDims.data() + mDims.size(),
                        static_cast<s::uint32_t>(desc.type.size),
                        static_cast<s::uint32_t>(desc.dims.size()),
-                       desc.type.type == TY::CHARACTER};
+                       desc.type.type == TY::CHARACTER, false};
     mDims.insert(mDims.end(), desc.dims.begin(), desc.dims.end());
   }
 }
@@ -220,10 +220,7 @@ void VM::bad_index(
   const ArrayDim& d = mArrays[array].dims[dim];
   bool open = desc.assumed and dim + 1 == desc.dims.size();
   if (index >= d.lower and (open or index <= d.upper)) bad_element(ip, array);
-  fail(ip, "subscript " + s::to_string(index) + " of dimension " +
-       s::to_string(dim + 1) + " of the array " + quoted(desc.name) +
-       " is outside its bounds " + s::to_string(d.lower) + ":" +
-       (open ? "*" : s::to_string(d.upper)));
+  fail(ip, outside_bounds(desc, dim, d, index));
 }
 
 void VM::bad_element(const s::uint32_t* ip, s::uint32_t array) const {
@@ -412,15 +409,14 @@ s::int64_t VM::array_bound(
   const ArrayDesc& desc = mChunk.arrays[index];
   const Array& array = mArrays[index];
   // CLEAR took the bounds of one that is not in the list of the ENTRY
-  if (desc.ref != NO_REF and not desc.temporary and
+  if (desc.ref != NO_REF and not desc.temporary and not desc.section and
       mChunk.units[mUnit->owner - mUnits.data()].dummy_count != 0)
     check_data(ip, desc.name, mRefs[desc.ref]);
   if (dim == 0 and what == BOUND_SIZE)
     return static_cast<s::int64_t>(array.count);
+  if (what == BOUND_CONTIGUOUS) return is_contiguous(array) ? 1 : 0;
   if (dim < 1 or dim > array.rank)
-    fail(ip, (desc.temporary ? "" : "the array ") + array_text(desc) +
-             " has no dimension " +
-         s::to_string(dim));
+    fail(ip, array_title(desc) + " has no dimension " + s::to_string(dim));
   if (what == BOUND_ONE) return 1;
   const ArrayDim& d = array.dims[dim - 1];
   if (desc.open and dim == array.rank and what != BOUND_LOWER)

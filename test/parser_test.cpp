@@ -1127,6 +1127,26 @@ TEST_F(ParserTest, SubstringForms) {
   EXPECT_EQ(sexpr(dynamic_cast<Assign*>(b.stmts[3])->variable), "T[1]{_:2}");
 }
 
+TEST_F(ParserTest, ArraySections) {
+  const std::initializer_list<std::string> decls = {
+    "CHARACTER*8 S, T(5)", "REAL A(9), M(3,4)",
+  };
+  const std::string chr = "CHARACTER*64";
+  EXPECT_EQ(sexpr(parse_expr("A(:)", decls)), "A[_:_:_]");
+  EXPECT_EQ(sexpr(parse_expr("A(2:)", decls)), "A[2:_:_]");
+  EXPECT_EQ(sexpr(parse_expr("A(:I+1)", decls)), "A[_:(+ I 1):_]");
+  EXPECT_EQ(sexpr(parse_expr("A(::2)", decls)), "A[_:_:2]");
+  EXPECT_EQ(sexpr(parse_expr("A(9:1:-1)", decls)), "A[9:1:(neg 1)]");
+  EXPECT_EQ(sexpr(parse_expr("M(I, :3)", decls)), "M[I,_:3:_]");
+  EXPECT_EQ(sexpr(parse_expr("M(A(1):, ::K)*2", decls)),
+            "(* M[A[1]:_:_,_:_:K] 2)");
+  EXPECT_EQ(sexpr(parse_expr("T(:)", decls, chr)), "T[_:_:_]");
+  EXPECT_EQ(sexpr(parse_expr("T(2:4)(1:4)", decls, chr)), "T[2:4:_]{1:4}");
+  // of a scalar or an element they stay substrings
+  EXPECT_EQ(sexpr(parse_expr("S(:)", decls, chr)), "S{_:_}");
+  EXPECT_EQ(sexpr(parse_expr("T(2)(:)", decls, chr)), "T[2]{_:_}");
+}
+
 TEST_F(ParserTest, SubstringOfNonCharacterThrows) {
   EXPECT_EQ(error_of(source({"X = Y(1:2)", "END"})),
             "line 1: substring of a non-CHARACTER value");
@@ -1175,6 +1195,20 @@ TEST_F(ParserTest, DebugPrinterShowsTree) {
             std::string::npos);
   EXPECT_NE(text.find("Substring { rtype=CHARACTER*2 }"),
             std::string::npos);
+}
+
+TEST_F(ParserTest, DebugPrinterShowsSections) {
+  auto tu = parse(source({"REAL M(3,4)", "M(2,1::K) = M(1,:)", "END"}));
+  std::ostringstream out;
+  ASTPrinter().print(out, tu.get());
+  std::string text = out.str();
+  std::string words;
+  std::istringstream in(text.substr(text.find("Assign")));
+  for (std::string word; in >> word;) words += word + " ";
+  EXPECT_NE(words.find("IndexList Lit { type=INTEGER, value=\"2\" } Triplet "
+                       "first: Lit { type=INTEGER, value=\"1\" } step: Var { "
+                       "name=\"K\", type=INTEGER }"),
+            std::string::npos) << text;
 }
 
 // ============================================================
@@ -1641,6 +1675,18 @@ TEST_F(ParserTest, HugeExpressionDoesNotSlowLaterOnes) {
     return out + "      END\n";
   };
   expect_linear_parse(text, 1000);
+}
+
+TEST_F(ParserTest, ManySections) {
+  expect_linear_parse([](int n) {
+    return "      REAL A(9)\n" +
+           continued("A(1:3) = A(2:4)" + repeated("+A(3:1:-1)", 10 * n)) +
+           "      END\n";
+  }, 1000);
+  EXPECT_EQ(error_of("      REAL A(9)\n" +
+                     continued("X = SIN(A(" + repeated("(", 100000) + "1" +
+                               repeated(")", 100000) + ":2))") + "      END\n"),
+            "line 10: expression nested too deeply (limit 512)");
 }
 
 // A logical IF chained 50000 times was split by a recursion per IF in the

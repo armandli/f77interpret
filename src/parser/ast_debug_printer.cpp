@@ -197,6 +197,8 @@ ASTPrinter::Tasks ASTPrinter::print_node(
     return print_call(out, *n, depth);
   if (const auto* n = dynamic_cast<const Lit*>(node))
     return print_lit(out, *n, depth);
+  if (const auto* n = dynamic_cast<const Triplet*>(node))
+    return print_triplet(out, *n, depth);
   if (const auto* n = dynamic_cast<const Indexing*>(node))
     return print_indexing(out, *n, depth);
   if (const auto* n = dynamic_cast<const Decl*>(node))
@@ -938,6 +940,24 @@ ASTPrinter::Tasks ASTPrinter::print_indexing(
     todo.push_back(line_task("indexes:", depth + 1));
     todo.push_back(node_task(node.indexes, depth + 2));
   }
+  return todo;
+}
+
+ASTPrinter::Tasks ASTPrinter::print_triplet(
+    s::ostream& out,
+    const Triplet& node,
+    int depth) const
+{
+  Tasks todo;
+  indent(out, depth) << "Triplet\n";
+  auto part = [&](const char* name, const ASTNode* expr) {
+    if (expr == nullptr) return;
+    todo.push_back(line_task(name, depth + 1));
+    todo.push_back(node_task(expr, depth + 2));
+  };
+  part("first:", node.first);
+  part("last:", node.last);
+  part("step:", node.step);
   return todo;
 }
 

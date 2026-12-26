@@ -9,6 +9,7 @@
 #include <utility>
 
 #include <arith.h>
+#include <array_layout.h>
 #include <typing.h>
 
 // COMMON blocks and the values that DATA gives before the program starts
@@ -550,6 +551,24 @@ void Compiler::add_item(const ASTNode* node) {
     needed = area.stored ? mUnit.compares
                          : mUnit.runs or area.offset != NO_CELLS;
   }
+  // the number of elements of a section is that of the values it takes
+  bool section = is_section(node);
+  if (section) {
+    item.link = static_cast<s::uint32_t>(mData.shapes.size());
+    mData.shapes.push_back(array_shape(key, type, *sym->get().dims).dims);
+    const s::vector<ASTNode*>& indexes = element->indexes->indexes;
+    for (s::size_t i = 0; i < indexes.size(); ++i) {
+      auto* triplet = dynamic_cast<const Triplet*>(indexes[i]);
+      if (triplet == nullptr) {
+        add_index(indexes[i], 0);
+        continue;
+      }
+      const ArrayDim dim = mData.shapes.back()[i];
+      add_index(triplet->first, dim.lower);
+      add_index(triplet->last, dim.upper);
+      add_index(triplet->step, 1);
+    }
+  }
   if (needed) {
     item.cell = cell(key, type);
     auto [it, inserted] = mWrittenNames.try_emplace(
@@ -560,7 +579,7 @@ void Compiler::add_item(const ASTNode* node) {
                                  member ? member->area : NO_AREA});
     item.written = it->second;
     if (array) item.count = mChunk.arrays[item.cell.array].count;
-    if (element != nullptr)
+    if (element != nullptr and not section)
       for (const ASTNode* index : element->indexes->indexes)
         add_index(index, 0);
     if (part != nullptr) {
@@ -576,6 +595,14 @@ void Compiler::add_item(const ASTNode* node) {
 // Adds an INTEGER expression, or the constant missing for an omitted one.
 void Compiler::add_index(const ASTNode* node, s::int64_t missing) {
   auto start = static_cast<s::ptrdiff_t>(mData.ops.size());
+  // a REAL subscript is truncated
+  if (node != nullptr and type_of(node).type != TY::INTEGER) {
+    s::optional<s::int64_t> value = constant_integer(node);
+    if (not value)
+      unsupported("a REAL subscript that is not constant in a DATA list");
+    missing = *value;
+    node = nullptr;
+  }
   if (node == nullptr)
     mData.ops.push_back(IndexOp{missing, IK::CONSTANT});
   // from the root to the last operand: postfix order backwards
@@ -733,34 +760,124 @@ bool Compiler::enter_loop(const DataItem& item, s::size_t at) {
   if (step == 0) error("implied DO step must not be zero");
   Int128 trips = (Int128{last} - first + step) / step;
   if (trips <= 0) return false;
-  if (trips > MAX_DATA_STEPS or
-      trips * (item.link - at) > MAX_DATA_STEPS - mDataSteps)
-    error("the implied DOs in DATA take more than " +
-          s::to_string(MAX_DATA_STEPS) + " steps");
-  mDataSteps += static_cast<s::uint64_t>(trips) * (item.link - at);
+  count_steps(s::min<Int128>(trips, MAX_DATA_STEPS + 1) * (item.link - at),
+              "implied DOs");
   mData.loops.push_back(
       DataLoop{first, step, static_cast<s::uint64_t>(trips - 1)});
   return true;
 }
 
+void Compiler::count_steps(Int128 steps, s::string_view what) {
+  if (steps > MAX_DATA_STEPS - mDataSteps)
+    error("the " + s::string(what) + " in DATA take more than " +
+          s::to_string(MAX_DATA_STEPS) + " steps");
+  mDataSteps += static_cast<s::uint64_t>(steps);
+}
+
+// The bytes from the start of the array to where the subscript of dimension
+// dim is.
+s::uint64_t Compiler::subscript_offset(
+    const DataItem& item,
+    const ArrayDim& dim,
+    s::int64_t subscript) const
+{
+  Slot steps = static_cast<Slot>(subscript) - static_cast<Slot>(dim.lower);
+  if (steps >= dim.extent)
+    error("the subscript " + s::to_string(subscript) + " of " +
+          quoted(item_variable(item.node).name) +
+          " in a DATA list is outside " + s::to_string(dim.lower) + ":" +
+          s::to_string(dim.upper));
+  return steps * dim.stride;
+}
+
 void Compiler::assign_element(const DataItem& item) {
-  FunType type = item.cell.type;
-  if (item.written == NO_VARIABLE) return assign(item, 0, type, 1);
+  if (is_section(item.node)) return assign_section(item);
+  if (item.written == NO_VARIABLE)
+    return assign(item, 0, item.cell.type, 1);
   s::uint64_t offset = item.cell.offset;
   s::size_t index = item.index;
   if (item.cell.array != SCALAR) {
     const ArrayDesc& array = mChunk.arrays[item.cell.array];
-    for (const ArrayDim& dim : array.dims) {
-      s::int64_t subscript = index_value(index++);
-      Slot steps = static_cast<Slot>(subscript) -
-                   static_cast<Slot>(dim.lower);
-      if (steps >= dim.extent)
-        error("the subscript " + s::to_string(subscript) + " of " +
-              quoted(array.name) + " in a DATA list is outside " +
-              s::to_string(dim.lower) + ":" + s::to_string(dim.upper));
-      offset += steps * dim.stride;
+    for (const ArrayDim& dim : array.dims)
+      offset += subscript_offset(item, dim, index_value(index++));
+  }
+  assign_part(item, offset, index);
+}
+
+void Compiler::assign_section(const DataItem& item) {
+  // the dimensions along which the section goes
+  struct Line {
+    s::uint64_t count;
+    s::uint64_t stride;
+    s::uint64_t next = 0;     // element of it, from 0
+  };
+  s::vector<Line> lines;
+  const s::vector<ArrayDim>& dims = mData.shapes[item.link];
+  const Indexing& element = indexing_of(item.node);
+  s::uint64_t start = item.cell.offset;
+  s::size_t index = item.index;
+  bool empty = false;
+  for (s::size_t i = 0; i < dims.size() and not empty; ++i) {
+    if (is_triplet(element.indexes->indexes[i])) {
+      s::int64_t step = index_value(index + 2);
+      if (step == 0) error("the stride of a section in a DATA list is zero");
+      s::uint64_t count =
+          subscript_count(index_value(index), index_value(index + 1), step);
+      empty = count == 0;
+      index += 3;
+      lines.push_back(
+          Line{count, dims[i].stride * static_cast<s::uint64_t>(step)});
+    } else {
+      ++index;
     }
   }
+  if (empty) return;
+  // no more elements than the array has, if both ends are in it
+  index = item.index;
+  s::size_t line = 0;
+  for (s::size_t i = 0; i < dims.size(); ++i) {
+    s::int64_t first = index_value(index);
+    start += subscript_offset(item, dims[i], first);
+    if (is_triplet(element.indexes->indexes[i])) {
+      auto step = static_cast<s::uint64_t>(index_value(index + 2));
+      subscript_offset(
+          item, dims[i],
+          static_cast<s::int64_t>(static_cast<s::uint64_t>(first) +
+                                  (lines[line++].count - 1) * step));
+      index += 3;
+    } else {
+      ++index;
+    }
+  }
+  // elements that follow each other take their values at once
+  FunType type = item.cell.type;
+  s::uint64_t dense = 1;
+  if (lines.front().stride == type.size and
+      dynamic_cast<const Substring*>(item.node) == nullptr)
+    dense = s::exchange(lines.front().count, 1);
+  while (true) {
+    count_steps(1, "sections");
+    s::uint64_t offset = start;
+    for (const Line& along : lines)
+      offset += along.next * along.stride;
+    if (dense != 1) assign(item, offset, type, dense);
+    else assign_part(item, offset, index);
+    s::size_t next = 0;
+    while (next < lines.size() and ++lines[next].next == lines[next].count)
+      lines[next++].next = 0;
+    if (next == lines.size()) return;
+  }
+}
+
+// Gives a value to the element at offset, or, if the item has a substring,
+// whose bounds are the expressions from index on, to a part of it.
+void Compiler::assign_part(
+    const DataItem& item,
+    s::uint64_t offset,
+    s::size_t index)
+{
+  FunType type = item.cell.type;
+  if (item.written == NO_VARIABLE) return assign(item, 0, type, 1);
   if (dynamic_cast<const Substring*>(item.node) != nullptr) {
     s::int64_t first = index_value(index);
     s::int64_t last = index_value(index + 1);

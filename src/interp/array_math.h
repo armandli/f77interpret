@@ -23,12 +23,13 @@ namespace f77i {
 struct Factor {
   template <typename T>
   T at(s::size_t i, s::size_t j) const {
-    return load_as<T>(data + i * row + j * column);
+    return load_as<T>(data + static_cast<s::ptrdiff_t>(i) * row +
+                      static_cast<s::ptrdiff_t>(j) * column);
   }
 
   const unsigned char* data;
-  s::size_t row;              // to the next row
-  s::size_t column;
+  s::ptrdiff_t row;           // to the next row
+  s::ptrdiff_t column;
   bool vector;
 };
 
@@ -174,9 +175,10 @@ struct Fused {
   {
     constexpr s::size_t BLOCK = 256;
     constexpr bool WIDE = sizeof(T) == (s::is_floating_point_v<T> ? 8 : 16);
-    bool dense_a = a.vector or a.row == sizeof(T);
-    bool dense_b = b.row == sizeof(T);
-    bool dense_rows = a.vector or a.column == sizeof(T);
+    constexpr auto SIZE = static_cast<s::ptrdiff_t>(sizeof(T));
+    bool dense_a = a.vector or a.row == SIZE;
+    bool dense_b = b.row == SIZE;
+    bool dense_rows = a.vector or a.column == SIZE;
     for (s::size_t j = 0; j < n; ++j)
       for (s::size_t i = 0; i < m; ++i) {
         T sum{};

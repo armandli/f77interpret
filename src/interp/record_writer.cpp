@@ -131,8 +131,11 @@ bool InternalWriter::next_record() {
   end_statement();
   if (mLeft <= 1) return false;
   --mLeft;
-  mPos = mStart = mEnd = mLimit;
-  mLimit += mSize;
+  start(mPlaces.dims == nullptr
+            ? mLimit
+            : reinterpret_cast<char*>(
+                  static_cast<s::uintptr_t>(mPlaces.at(mCount - mLeft))),
+        mSize);
   return true;
 }
 

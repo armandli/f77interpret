@@ -4,6 +4,7 @@
 
 #include <algorithm>
 
+#include <arith.h>
 #include <product_errors.h>
 #include <typing.h>
 
@@ -46,11 +47,17 @@ s::optional<IF> Compiler::array_function(const ASTNode* node) const {
   return f;
 }
 
-// The temporary array for the value of node, NO_ARRAY if that is a scalar or
-// node no such reference. Those in its arguments are looked at before it.
+// The temporary array for the value of node, or that of a section; NO_ARRAY
+// for a scalar and if node is neither. Those in the arguments of a reference
+// are looked at before it.
 s::uint32_t Compiler::product_array(const ASTNode* node) {
   if (auto it = mProducts.find(node); it != mProducts.end())
     return it->second.array;
+  if (is_section(node)) {
+    s::uint32_t array = describe_section(node);
+    mProducts.emplace(node, Product{.array = array});
+    return array;
+  }
   if (not array_function(node)) return NO_ARRAY;
   s::vector<const ASTNode*> open{node};
   while (not open.empty()) {
@@ -117,8 +124,8 @@ s::uint32_t Compiler::add_product(
 }
 
 // An array with the shape of argument i of node, which has one. If it is the
-// value of a function whose shape is not constant, the task that computes it is
-// pushed here if runs is set.
+// value of a function or a section whose shape is not constant, the task that
+// computes it is pushed here if runs is set.
 s::uint32_t Compiler::shape_array(const Call& node, s::size_t i, bool runs) {
   const ASTNode* argument = node.arguments[i];
   if (is_array(argument)) return first_array(argument);
@@ -126,7 +133,9 @@ s::uint32_t Compiler::shape_array(const Call& node, s::size_t i, bool runs) {
   s::vector<const ASTNode*> shared;
   if (not add_operands(shapes, argument, shared)) no_array(node, i);
   for (s::uint32_t index : shapes.arrays)
-    if (not mChunk.arrays[index].temporary) return index;
+    if (not mChunk.arrays[index].temporary and
+        not mChunk.arrays[index].section)
+      return index;
   for (s::uint32_t index : shapes.arrays)
     if (mChunk.arrays[index].adjustable == 0) return index;
   if (runs)
@@ -163,35 +172,7 @@ s::optional<s::int64_t> Compiler::scalar_argument(
   const ASTNode* argument = node.arguments[i];
   require(argument, {TY::INTEGER}, argument_text(node, i));
   check_rank(node, i, 0);
-  // only what is constant is compiled here
-  s::vector<const ASTNode*> open{argument};
-  while (not open.empty()) {
-    const ASTNode* next = open.back();
-    open.pop_back();
-    if (auto* var = dynamic_cast<const Var*>(next)) {
-      auto sym = mUnit.symbols->find(var->name);
-      if (not sym or not sym->get().is_param() or
-          is_function_dummy(var->name))
-        return s::nullopt;
-    } else if (auto* call = dynamic_cast<const Call*>(next)) {
-      auto info = intrinsic(call->name);
-      if (not info or not info->get().constant or
-          mUnit.functions.contains(SymbolTable::key(call->name)))
-        return s::nullopt;
-    } else if (dynamic_cast<const Lit*>(next) == nullptr and
-               dynamic_cast<const UnaryOp*>(next) == nullptr and
-               dynamic_cast<const BinaryOp*>(next) == nullptr) {
-      return s::nullopt;
-    }
-    for (const ASTNode* part : operands(next))
-      if (part != nullptr) open.push_back(part);
-  }
-  bool temps = mTemps;
-  Operand value = compile_expr(argument);
-  drop(value);
-  mTemps = temps;
-  if (value.kind != OK::CONSTANT) return s::nullopt;
-  return static_cast<s::int64_t>(value.value.integer);
+  return constant_integer(argument);
 }
 
 // DIM, argument i of node, is one of rank dimensions: from 0, UNKNOWN if it
@@ -259,6 +240,7 @@ s::uint32_t Compiler::describe(const Call& node, IF f) {
     s::size_t rank = rank_of(args[0]);
     if (rank == 0 or argument_at(node, 1) != nullptr) return NO_ARRAY;
     if (f == IF::UBOUND or not is_array(args[0])) extents({args[0]});
+    check_bounds(node, f);
     s::uint64_t extent = rank;
     return add_product(node, s::span(&extent, 1));
   }
@@ -283,6 +265,25 @@ s::uint32_t Compiler::describe(const Call& node, IF f) {
     return NO_ARRAY;
   check_arguments(node, intrinsic(node.name)->get());
   return add_product(node, value_extents(node, f));
+}
+
+// gfortran: "Result of SHAPE overflows its kind"; f is this, LBOUND or
+// UBOUND. Bounds that are not constant wrap around at run time.
+void Compiler::check_bounds(const Call& node, IF f) {
+  const ASTNode* argument = node.arguments[0];
+  const ArrayDesc& array = mChunk.arrays[first_array(argument)];
+  if (array.adjustable != 0 or array.open) return;
+  FunType type = type_of(&node);
+  for (const ArrayDim& dim : array.dims) {
+    auto value = static_cast<s::int64_t>(dim.declared());
+    if (is_array(argument) and value != 0)
+      value = f == IF::LBOUND ? dim.lower : f == IF::UBOUND ? dim.upper : value;
+    else if (f == IF::LBOUND)
+      value = 1;
+    if (value != wrap_int(value, type.size))
+      bad_constant("the value of " + s::string(node.name) +
+                   " exceeds the range of " + type_text(type));
+  }
 }
 
 s::vector<s::uint64_t> Compiler::without_dimension(
@@ -414,7 +415,10 @@ s::vector<s::uint64_t> Compiler::value_extents(const Call& node, IF f) {
   }
 
   case IF::SHAPE:
-    return {rank_of(args[0]) == 0 ? 0 : extents({args[0]}).size()};
+    if (rank_of(args[0]) == 0) return {0};
+    extents({args[0]});
+    check_bounds(node, f);
+    return {rank_of(args[0])};
 
   case IF::TRANSFER: {
     s::uint64_t source = 1;
@@ -502,7 +506,7 @@ void Compiler::visit_product(const Call& node) {
         factor = matrix;
         product.bits |= i == 0 ? PRODUCE_TRANSPOSED_A : PRODUCE_TRANSPOSED_B;
       }
-      arrays[i] = push_array(factor, type);
+      arrays[i] = push_array(factor, type, false);
     }
   }
 
@@ -547,7 +551,9 @@ void Compiler::visit_product(const Call& node) {
   break; case IF::SHAPE: case IF::LBOUND: case IF::UBOUND:
     if (is_scalar(0)) break;
     product.bits = is_array(args[0]) ? 0 : PRODUCE_EXPRESSION;
-    arrays[0] = shape_array(node, 0, true);
+    // the lower bounds of a section are 1
+    arrays[0] = shape_array(node, 0,
+                            f != IF::LBOUND or not is_section(args[0]));
 
   break; case IF::TRANSFER:
     product.bits = given(2) != nullptr ? PRODUCE_SIZED : 0;
@@ -579,7 +585,7 @@ const ASTNode* Compiler::transposed(const ASTNode* node, FunType type) {
   if (own.type != type.type or own.size != type.size or
       own.type == TY::INTEGER or own.type == TY::LOGICAL)
     return nullptr;
-  if (is_array(matrix)) return matrix;
+  if (names_array(matrix)) return matrix;
   // those that gfortran calls its library for
   auto inner = array_function(matrix);
   if (not inner or *inner == IF::TRANSPOSE or

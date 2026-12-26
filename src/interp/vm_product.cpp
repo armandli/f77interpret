@@ -10,10 +10,10 @@
 #include <product_errors.h>
 #include <typing.h>
 
-// Intrinsic functions whose value is an array (ADR-060). Every array has its
-// elements one after the other, so that a line along a dimension is a run of
-// blocks: what is before the dimension makes a block, what is after it
-// repeats the run.
+// Intrinsic functions whose value is an array (ADR-060). Every array but the
+// arguments of MATMUL has its elements one after the other, so that a line
+// along a dimension is a run of blocks: what is before the dimension makes a
+// block, what is after it repeats the run.
 
 namespace f77i {
 
@@ -262,14 +262,22 @@ void VM::produce(const s::uint32_t* ip, const Slot* at) {
 
 void VM::multiply(const s::uint32_t* ip) {
   auto factor = [&](s::uint32_t index, bool transposed, bool column) {
-    View array = view(ip, index);
-    s::size_t size = array.size;
-    if (array.rank == 1)
-      return column ? Factor{array.data, size, 0, true}
-                    : Factor{array.data, 0, size, true};
-    auto next = static_cast<s::size_t>(array.dims[0].declared()) * size;
-    return transposed ? Factor{array.data, next, size, false}
-                      : Factor{array.data, size, next, false};
+    // sections need not be dense here
+    Layout array = layout(ip, index);
+    const unsigned char* data = bytes_at(array.address);
+    s::ptrdiff_t steps[2] = {static_cast<s::ptrdiff_t>(mArrays[index].size)};
+    if (mArrays[index].strided) {
+      for (s::uint32_t i = 0; i < mArrays[index].rank; ++i)
+        steps[i] = slot_int(array.dims[i].stride);
+    } else if (mArrays[index].rank == 2) {
+      steps[1] = steps[0] *
+                 static_cast<s::ptrdiff_t>(array.dims[0].declared());
+    }
+    if (mArrays[index].rank == 1)
+      return column ? Factor{data, steps[0], 0, true}
+                    : Factor{data, 0, steps[0], true};
+    if (transposed) s::swap(steps[0], steps[1]);
+    return Factor{data, steps[0], steps[1], false};
   };
   // the extent of an argument in direction i, 0 for that of the rows
   auto extent = [&](s::uint32_t index, bool transposed, s::uint32_t i) {

@@ -722,6 +722,21 @@ protected:
       const ASTNode* item,
       const ConstEnv& active,
       const Token& at) const;
+  // see data_subscripts
+  struct DataSubscripts {
+    long long first;
+    long long last;
+    long long count;
+  };
+  s::optional<DataSubscripts> data_subscripts(
+      const ASTNode* index,
+      const Bound& bound,
+      const ConstEnv& env,
+      const Token& at) const;
+  s::optional<long long> data_count(
+      const Indexing& element,
+      const ConstEnv& env,
+      const Token& at) const;
   void check_data_element(
       const Indexing& element,
       const ConstEnv& env,
@@ -947,6 +962,7 @@ protected:
       s::optional<s::reference_wrapper<const IntrinsicInfo>> intrinsic,
       s::vector<Expr> args);
   Expr parse_array_element(s::string_view name, FunType type);
+  Expr parse_subscript();
   // unchecked: retype_equivalenced checks the bounds, when the target's
   // type is final
   Expr parse_substring(Expr target, bool unchecked = false);
@@ -1011,6 +1027,10 @@ protected:
       const s::vector<Expr>& args,
       s::size_t typed) const;
   bool known_scalar(const ASTNode* node) const;
+  void check_no_section(
+      const ASTNode* node,
+      const Token& at,
+      s::string_view what) const;
   FunType kind_result(
       const Token& name,
       const Expr& kind,

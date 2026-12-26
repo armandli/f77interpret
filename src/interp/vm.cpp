@@ -147,12 +147,18 @@ s::uint32_t VM::label_target(const s::uint32_t* ip, s::int64_t label) const {
   return (after - 1)->target;
 }
 
-// The address and the number of elements of a whole array.
+// The address and the number of the elements of an array, which follow each
+// other from there on.
 void VM::put_array(const s::uint32_t* ip, s::uint32_t index, Slot* at) const {
   const Array& array = mArrays[index];
-  if (array.size != 0 and array.count > array.extent / array.size)
-    bad_element(ip, index);
-  at[0] = array.address;
+  if (array.strided) {
+    // GATHER has copied them
+    at[0] = mRefs[mChunk.arrays[index].ref].address;
+  } else {
+    if (array.size != 0 and array.count > array.extent / array.size)
+      bad_element(ip, index);
+    at[0] = array.address;
+  }
   at[1] = array.count;
 }
 
@@ -810,10 +816,14 @@ int VM::execute() {
     mControl.records = 1;
 
   F77I_NEXT(); on_INTERNAL_ARRAY: {
+    const Array& array = arrays[*ip];
     Slot at[2];
     put_array(ip, *ip, at);
+    ++ip;
+    if (array.strided)
+      mControl.places = ElementPlaces{array.address, array.dims, array.rank};
     mControl.file = reinterpret_cast<char*>(data_at(at[0]));
-    mControl.record = arrays[*ip++].size;
+    mControl.record = array.size;
     mControl.records = at[1];
     mControl.array = true;
   }
@@ -1103,6 +1113,25 @@ int VM::execute() {
   F77I_NEXT(); on_ELEMENTS:
     ip = open_elements(ip) ? ip + 1 + ip[0] : code + ip[3];
 
+  F77I_NEXT(); on_SECTION:
+    top -= s::popcount(ip[3]) + s::popcount(ip[4]) + s::popcount(ip[5]);
+    open_section(ip, top);
+    ip += 6;
+
+  F77I_NEXT(); on_SECTION_AT:
+    top -= arrays[ip[1]].rank - s::popcount(ip[2]) + s::popcount(ip[3]);
+    place_section(ip, top);
+    ip += 5;
+
+  F77I_NEXT(); on_GATHER:
+    gather(ip);
+    ip += 2;
+
+  F77I_NEXT(); on_SCATTER:
+    if (arrays[*ip].strided)
+      scatter(*ip, refs[mChunk.arrays[*ip].ref].address);
+    ++ip;
+
   F77I_NEXT(); on_PRODUCE:
     top -= product_slots(static_cast<IF>(*ip));
     produce(ip, top);
@@ -1116,7 +1145,7 @@ int VM::execute() {
     if (ip[3] != 0) mTemps.release(mElementTemps);
     auto left = load_as<s::uint64_t>(storage + ip[0]);
     if (left != 0) store_as(storage + ip[0], left - 1);
-    ip = left != 0 ? code + ip[4] : ip + 5;
+    ip = left != 0 or next_row(ip) ? code + ip[4] : ip + 5;
   }
 
   F77I_NEXT(); on_STEP: {

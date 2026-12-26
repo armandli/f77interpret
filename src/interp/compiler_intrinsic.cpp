@@ -269,7 +269,11 @@ void Compiler::visit_intrinsic(const Call& node, const IntrinsicInfo& info) {
 
   case IF::IS_CONTIGUOUS:
     if (rank_of(args[0]) == 0) no_array(node, 0);
-    return push_constant(Constant{.integer = 1}, result);
+    if (not is_section(args[0]) or simply_contiguous(args[0]))
+      return push_constant(Constant{.integer = 1}, result);
+    push_task(EK::BOUND, &node, result, BOUND_CONTIGUOUS);
+    push_task(EK::DEFAULT, nullptr, WIDE);
+    return push_task(EK::PRODUCE, args[0]);
 
   case IF::CONVERT:
     return push_argument(args[0], result);
@@ -291,8 +295,12 @@ void Compiler::visit_intrinsic(const Call& node, const IntrinsicInfo& info) {
 
   // their argument is a Ref
   case IF::LOC: case IF::ELAPSED: case IF::DTIME:
+    if (f != IF::LOC) push_scatter(args[0]);
     push_ref_function(f, result, 0);
-    return push_task(EK::ARGUMENT, args[0]);
+    if (f != IF::LOC or not is_section(args[0]))
+      return push_task(EK::ARGUMENT, args[0]);
+    push_task(EK::ARRAY_REF, args[0], result, product_array(args[0]));
+    return push_task(EK::PRODUCE, args[0]);
 
   case IF::ATAN: case IF::ATAND: case IF::ATANPI:
     if (count == 2) f = f == IF::ATAN ? IF::ATAN2
@@ -574,6 +582,7 @@ void Compiler::visit_system(
   for (s::size_t i = 0; i < args.size(); ++i) {
     if (i < dummies.size()) check_dummy_argument(node, i, dummies[i]);
     if (not is_variable(i)) ++values;
+    else push_scatter(args[i]);
   }
   push_ref_function(f, result, values);
   for (s::size_t i = args.size(); i-- > 0;) {
@@ -602,8 +611,10 @@ void Compiler::push_target(const ASTNode* node, const DummyInfo& dummy) {
         not mChunk.arrays[cell(var.name, var.rtype).array].assumed)
       form += Target::COUNTED;
   }
+  if (is_section(node)) form += Target::COUNTED;
   push_task(EK::TARGET, node, type, static_cast<s::size_t>(form));
-  if ((form & Target::COUNTED) == 0) push_task(EK::ARGUMENT, node);
+  if (is_section(node)) push_gathered(node);
+  else if ((form & Target::COUNTED) == 0) push_task(EK::ARGUMENT, node);
 }
 
 void Compiler::finish_target(const ASTNode* node, s::size_t form) {
@@ -611,8 +622,7 @@ void Compiler::finish_target(const ASTNode* node, s::size_t form) {
     for (int i = 0; i < 2; ++i)
       emit_value(0, Op::CONST_I);
   } else if ((form & Target::COUNTED) != 0) {
-    auto& var = static_cast<const Var&>(*node);
-    emit(Op::ARRAY_DATA, {cell(var.name, var.rtype).array});
+    emit(Op::ARRAY_DATA, {element_array(node)});
   }
   emit_value(form, Op::CONST_I);
 }
@@ -641,10 +651,10 @@ void Compiler::visit_inquiry(
     value = type.type == TY::CHARACTER ? 1
           : type.type == TY::COMPLEX ? type.size / 2 : type.size;
   } else if (name == "RANK") {
-    if (var == nullptr and first_array(node) != NO_ARRAY)
+    if (var == nullptr and not is_section(node) and
+        first_array(node) != NO_ARRAY)
       error("the argument of RANK must be a variable");
-    value = is_array(node)
-        ? mUnit.symbols->find(var->name)->get().dims->size() : 0;
+    value = rank_of(node);
   } else if (name == "STORAGE_SIZE" and not type.varlen) {
     value = 8 * type.size;
   }
@@ -675,7 +685,7 @@ void Compiler::visit_len(const ASTNode* node, FunType result) {
   if (first_array(node) != NO_ARRAY) {
     push_task(EK::ARRAY_LENGTH, node);
     s::size_t task = mTasks.size() - 1;
-    mTasks[task].count = push_array(node, type);
+    mTasks[task].count = push_array(node, type, false);
     return;
   }
   push_function(EK::FUNCTION, IF::LEN, result, 1);
@@ -683,10 +693,10 @@ void Compiler::visit_len(const ASTNode* node, FunType result) {
 }
 
 // Tasks that leave the bytes of all elements of node.
-void Compiler::push_array_text(const ASTNode* node) {
+void Compiler::push_array_text(const ASTNode* node, bool dense) {
   push_task(EK::ARRAY_TEXT, node);
   s::size_t task = mTasks.size() - 1;
-  mTasks[task].count = push_array(node, type_of(node));
+  mTasks[task].count = push_array(node, type_of(node), dense);
 }
 
 void Compiler::visit_sizeof(const Call& node, FunType result) {
@@ -700,11 +710,12 @@ void Compiler::visit_sizeof(const Call& node, FunType result) {
                        : push_constant(size, result);
   const ArrayDesc& array = mChunk.arrays[shape_array(node, 0)];
   if (not is_array(node.arguments[0]) and
-      (type.varlen or (array.temporary and array.adjustable != 0))) {
+      (type.varlen or ((array.temporary or array.section) and
+                       array.adjustable != 0))) {
     // the array must be there
     push_task(EK::CONVERT, nullptr, result);
     push_function(EK::FUNCTION, IF::LEN, result, 1);
-    return push_array_text(node.arguments[0]);
+    return push_array_text(node.arguments[0], false);
   }
   if (array.open)
     error("SIZEOF of the assumed-size array " + quoted(array.name));
@@ -744,21 +755,25 @@ void Compiler::visit_bound(
     if (what == BOUND_SIZE) what = BOUND_EXTENT;
   }
   push_task(EK::CONVERT, nullptr, result);
+  push_task(EK::RANGE, nullptr, result);
   push_task(EK::BOUND, &node, WIDE, what);
   push_argument(count < 2 ? nullptr : node.arguments[1], WIDE);
-  shape_array(node, 0, true);
+  shape_array(node, 0, f != IF::LBOUND or not is_section(node.arguments[0]));
 }
 
 void Compiler::finish_bound(const Call& node, s::uint32_t what) {
   s::uint32_t index = shape_array(node, 0);
   const ArrayDesc& array = mChunk.arrays[index];
   Operand dim = pop_operand();
+  if (what == BOUND_CONTIGUOUS) {
+    emit(Op::BOUND, {index, what});
+    return push_operand(FunType(TY::LOGICAL), dim.code, dim.depth);
+  }
   auto rank = static_cast<Int128>(array.dims.size());
   Int128 k = dim.value.integer;
   if (dim.kind == OK::CONSTANT and
       (k < (what == BOUND_SIZE ? 0 : 1) or k > rank))
-    error((array.temporary ? "" : "the array ") + array_text(array) +
-          " has no dimension " +
+    error(array_title(array) + " has no dimension " +
           s::to_string(static_cast<long long>(k)));
   if (dim.kind == OK::CONSTANT and k == rank and array.open and
       what != BOUND_LOWER)
@@ -770,10 +785,15 @@ void Compiler::finish_bound(const Call& node, s::uint32_t what) {
     };
     Constant value;
     if (k == 0) {
-      value.integer = 1;
+      // more than INT64_MAX is an error, whatever it is
+      constexpr Int128 LIMIT = Int128{1} << 63;
+      bool empty = s::ranges::any_of(array.dims, [](const ArrayDim& d) {
+        return d.upper < d.lower;
+      });
+      value.integer = empty ? 0 : 1;
       for (const ArrayDim& d : array.dims)
-        value.integer = wrap_int(
-            static_cast<s::int64_t>(value.integer * extent(d)), 8);
+        value.integer = s::min(value.integer * s::min(extent(d), LIMIT),
+                               LIMIT);
     } else {
       const ArrayDim& d = array.dims[static_cast<s::size_t>(k - 1)];
       bool empty = d.upper < d.lower;
@@ -954,6 +974,7 @@ bool Compiler::intrinsic_call(const Call& node) {
     store_result(node, 0, FunType(TY::REAL));
   } else if (name == "ETIME" or name == "DTIME") {
     s::size_t base = mTasks.size();
+    push_scatter(args[0]);
     push_ref_function(name == "ETIME" ? IF::ELAPSED : IF::DTIME,
                       FunType(TY::REAL), 0);
     push_task(EK::ARGUMENT, args[0]);
@@ -1040,10 +1061,10 @@ void Compiler::check_dummy_argument(
     return;
   }
   if (dummy.elements == 0) {
-    if (is_array(arg)) error(what + " must not be an array");
+    if (names_array(arg)) error(what + " must not be an array");
     return;
   }
-  if (not is_array(arg)) error(what + " must be an array");
+  if (not names_array(arg)) error(what + " must be an array");
   const ArrayDesc& array = mChunk.arrays[shape_array(node, i)];
   if (array.dims.size() != 1) error(what + " must have one dimension");
   // others: when the program runs (target_at)
@@ -1074,6 +1095,8 @@ void Compiler::system_call(
     }
   }
   s::size_t base = mTasks.size();
+  for (s::size_t i = 0; i < dummies.size(); ++i)
+    if (dummies[i].use == DU::VARIABLE) push_scatter(args[i]);
   auto values = s::ranges::count(dummies, DU::VALUE, &DummyInfo::use);
   push_ref_function(f, FunType(TY::VOID), static_cast<s::size_t>(values));
   s::optional<s::size_t> result;
@@ -1117,7 +1140,7 @@ void Compiler::store_result(const Call& node, s::size_t i, FunType type) {
   auto sym = var != nullptr ? mUnit.symbols->find(var->name) : s::nullopt;
   bool same = to.type == type.type or
               (type.type == TY::REAL and to.type == TY::DOUBLE);
-  if (not is_variable_node(variable) or is_array(variable) or not same or
+  if (not is_variable_node(variable) or names_array(variable) or not same or
       (sym and sym->get().is_param()))
     error("argument " + s::to_string(i + 1) + " of " + quoted(node.name) +
           " must be " + (type.type == TY::REAL ? "a REAL" : "an INTEGER") +
