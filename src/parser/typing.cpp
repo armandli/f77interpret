@@ -586,9 +586,10 @@ constexpr DummyInfo array(
     s::string_view name,
     s::uint8_t domain,
     s::uint8_t kinds,
-    s::uint8_t elements)
+    s::uint8_t elements,
+    DU use = DU::VARIABLE)
 {
-  return {name, domain, kinds, elements, DU::VARIABLE, false, false, 0};
+  return {name, domain, kinds, elements, use, false, false, 0};
 }
 
 constexpr DummyInfo result(
@@ -791,7 +792,8 @@ constexpr SubroutineInfo SUBROUTINES[] = {
   {"RANDOM_NUMBER",
    {{"HARVEST", REAL_ONLY, 4 + 8, 0, DU::VARIABLE, false, true, 0}}},
   {"RANDOM_SEED",
-   {optional(result("SIZE", INT, 4)), optional(array("PUT", INT, 4, 8)),
+   {optional(result("SIZE", INT, 4)),
+    optional(array("PUT", INT, 4, 8, DU::INPUT)),
     optional(array("GET", INT, 4, 8))}},
   {"RENAME", {value("PATH1", CHR), value("PATH2", CHR), STATUS}},
   {"SECOND", {result("TIME", REAL_ONLY)}},

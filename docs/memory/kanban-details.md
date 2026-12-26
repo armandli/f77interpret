@@ -33,6 +33,8 @@ Done (ADR-063). `(/1,2,3/)` and `[1,2,3]`, with implied DOs, array items and a t
 
 Left, errors with their line: constructors in constant expressions and PARAMETER arrays (interp-constant-arrays); an array as a subscript (interp-vector-subscripts), `SHAPE(M([1,2],:))` included, while `SHAPE(M(IB,:))` with a variable IB is still wrong
 
+`RANDOM_SEED(PUT=...)`, the only argument of an intrinsic subroutine that is an array and only read, takes any INTEGER*4 array expression with one dimension (`PUT=S+1`, `PUT=[(I,I=1,8)]`), as in gfortran. The other array arguments get values and must be variables
+
 Left, no error: `SIZE` and `LEN` of a constructor compute the items if the number of elements, or the length of the texts, is not constant. gfortran does so in most cases, too, but not for `SIZE([NF(1),IA(K+1:K)])` and `LEN([C(1:K),F(1)])`, so a function with side effects is called here and not there. DOT_PRODUCT computes its first argument first, gfortran the second; that is so for all arrays since ADR-059 and shows only if functions with side effects are in both
 
 ## interp-constant-arrays

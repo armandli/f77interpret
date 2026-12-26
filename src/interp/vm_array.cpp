@@ -56,9 +56,10 @@ void VM::copy_array(const s::uint32_t* ip) {
              static_cast<s::size_t>(target.count * target.size));
 }
 
-char* VM::temp_array(const s::uint32_t* ip, s::uint64_t bytes) {
+char* VM::temp_array(const s::uint32_t* ip, s::uint64_t bytes, bool own) {
   try {
-    if (bytes <= UINT32_MAX) return mTemps.allocate(bytes);
+    if (bytes <= UINT32_MAX)
+      return own ? mTemps.allocate_own(bytes) : mTemps.allocate(bytes);
   } catch (const s::bad_alloc&) {
   }
   fail(ip, "no memory for the " + s::to_string(bytes) +

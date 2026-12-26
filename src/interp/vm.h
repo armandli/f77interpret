@@ -101,37 +101,59 @@ protected:
 
   // Memory for the texts that expressions make, given back at the end of the
   // statement: up to the mark of the unit's call, since the texts of the
-  // statements that wait for it are below.
+  // statements that wait for it are below. An array that grows (ADR-063) can
+  // have a block of its own, which is freed when the array has moved.
   struct TempText {
+    // Of a block: from new, or size bytes from mmap.
+    struct FreeBlock {
+      void operator()(char* p) const;
+
+      s::size_t size = 0;
+    };
     struct Mark {
       s::size_t block = 0;
       s::size_t used = 0;
     };
     struct Block {
-      s::unique_ptr<char[]> data;
-      s::size_t size;
+      s::unique_ptr<char[], FreeBlock> data;
+      s::size_t size;         // 0 after free_own
+      bool own = false;       // has nothing but one growing array
     };
+    static constexpr s::size_t FIRST = 4096;
+    // blocks of their own with more come from mmap, since malloc may keep what
+    // is freed (macOS); not smaller ones, whose pages would be new each time a
+    // statement runs
+    static constexpr s::size_t LARGE = 1 << 26;
 
-    TempText() : blocks() { add_block(4096); }
+    TempText() : blocks() { add_block(FIRST); }
     char* allocate(s::size_t bytes) {
-      if (bytes > blocks[top.block].size - top.used) next_block(bytes);
+      if (top.used + bytes > blocks[top.block].size) next_block(bytes);
       char* p = blocks[top.block].data.get() + top.used;
       top.used += bytes;
       return p;
     }
+    // the same, in a block of its own if this one has no room
+    char* allocate_own(s::size_t bytes);
+    // frees the block that has nothing but the array at p, if there is one
+    void free_own(const char* p);
     // keeps one block more than needed, for the next statement
     void release(Mark mark) {
       top = mark;
-      if (blocks.size() > mark.block + 2) blocks.resize(mark.block + 2);
+      if (mark.block < trimmed) trim();
     }
+    // frees the blocks after the one that follows top, and that one, too, if
+    // it comes from mmap
+    void trim();
     void add_block(s::size_t size) {
-      blocks.push_back(Block{s::make_unique_for_overwrite<char[]>(size),
-                             size});
+      blocks.push_back(Block{{new char[size], FreeBlock{}}, size});
+      trimmed = SIZE_MAX;
     }
     void next_block(s::size_t bytes);
 
     s::vector<Block> blocks;
     Mark top;               // of the free memory
+    // trim() has nothing to free with top in this block or a later one
+    s::size_t trimmed = SIZE_MAX;
   };
   struct Free {
     void operator()(void* p) const { s::free(p); }
@@ -386,7 +408,11 @@ protected:
       s::span<const s::uint64_t> extents,
       s::uint64_t count,
       s::uint64_t size);
-  char* temp_array(const s::uint32_t* ip, s::uint64_t bytes);
+  // own: see TempText::allocate_own
+  char* temp_array(
+      const s::uint32_t* ip,
+      s::uint64_t bytes,
+      bool own = false);
   // the place of the elements of an array that need not follow each other
   Layout layout(const s::uint32_t* ip, s::uint32_t index) const;
   // whether values computed of the array from may be stored in to at once
@@ -424,6 +450,7 @@ protected:
   void append_text(const s::uint32_t* ip, s::string_view text);
   void append_array(const s::uint32_t* ip);
   void finish_build(const s::uint32_t* ip);
+  void reserve_trips(const s::uint32_t* ip, const Slot* limits);
   void mark_trip(const s::uint32_t* ip);
   void free_trip(const s::uint32_t* ip);
 

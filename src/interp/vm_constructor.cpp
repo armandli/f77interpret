@@ -9,7 +9,7 @@
 
 // The values of array constructors (ADR-063). While one is built, its array
 // has count elements so far and memory for extent bytes, among the temporary
-// texts; the memory doubles as needed.
+// texts; the memory doubles as needed, and what it had before is freed.
 
 namespace f77i {
 
@@ -73,8 +73,11 @@ void VM::grow_build(
     size = s::max(needed, all);
   }
   size = s::min(size, s::uint64_t{UINT32_MAX});
-  char* to = temp_array(ip, size);
-  if (used != 0) s::memcpy(to, bytes_at(array.address), used);
+  char* to = temp_array(ip, size, true);
+  if (array.address != 0) {
+    s::memcpy(to, bytes_at(array.address), used);
+    mTemps.free_own(reinterpret_cast<const char*>(bytes_at(array.address)));
+  }
   array.address = reinterpret_cast<s::uintptr_t>(to);
   array.extent = size;
 }
@@ -151,19 +154,38 @@ void VM::finish_build(const s::uint32_t* ip) {
 // the trips of an implied DO
 // ------------------------------------------------------------------
 
-// Remembers which memory is used, and where the elements are.
+// Memory for the elements of all trips, before the first one, if each has as
+// many. limits are the first and the last value of the variable and the step.
+void VM::reserve_trips(const s::uint32_t* ip, const Slot* limits) {
+  const Array& array = mArrays[ip[1]];
+  s::int64_t first = slot_int(limits[0]);
+  s::int64_t last = slot_int(limits[1]);
+  s::int64_t step = slot_int(limits[2]);
+  // DO_I has an error for a step of 0
+  if (ip[2] == 0 or step == 0 or no_iterations(first, last, step) or
+      array.size == NO_LENGTH)
+    return;
+  s::uint64_t count = 0;
+  if (__builtin_add_overflow(iterations(first, last, step), 1, &count) or
+      __builtin_mul_overflow(count, s::uint64_t{ip[2]}, &count))
+    count = UINT64_MAX;
+  grow_build(ip, ip[1], count);
+}
+
+// Remembers which memory is used, and how much the elements have.
 void VM::mark_trip(const s::uint32_t* ip) {
   unsigned char* cells = mStorage.get() + ip[0];
   store_as(cells, mTemps.top.block);
   store_as(cells + 8, mTemps.top.used);
-  store_as(cells + 16, mArrays[ip[1]].address);
+  store_as(cells + 16, mArrays[ip[1]].extent);
 }
 
 // Gives back what the trip used, unless the elements have moved in it: that
-// happens for a few trips only, since their memory doubles.
+// happens for a few trips only, since their memory doubles. The memory after
+// a move is larger, but it can be at the place of a block freed before.
 void VM::free_trip(const s::uint32_t* ip) {
   const unsigned char* cells = mStorage.get() + ip[0];
-  if (load_as<Slot>(cells + 16) != mArrays[ip[1]].address)
+  if (load_as<s::uint64_t>(cells + 16) != mArrays[ip[1]].extent)
     return mark_trip(ip);
   mTemps.release(TempText::Mark{load_as<s::size_t>(cells),
                                 load_as<s::size_t>(cells + 8)});

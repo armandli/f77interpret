@@ -378,13 +378,15 @@ using Slot = s::uint64_t;
      to whose length texts are cut or padded; else all must have that of the  \
      first one. The loop of an implied DO: MARK notes in hidden cells which   \
      temporary texts there are, FREE_TRIP gives back those after them; both   \
-     name the array, too */                                                   \
+     name the array, too. The last operand of MARK: the elements of each trip \
+     if they are as many, else 0; it reserves memory for those of all trips,  \
+     whose limits are on the stack for the DO_I after it */                   \
   F77I_OP(BUILD, 2, 0, 0)                                                     \
   F77I_OP(APPEND, 1, VARIES, 0)                                               \
   F77I_OP(APPEND_S, 2, 2, 0)                                                  \
   F77I_OP(APPEND_ARRAY, 3, 0, 0)                                              \
   F77I_OP(BUILT, 1, 0, 0)                                                     \
-  F77I_OP(MARK, 2, 0, 0)                                                      \
+  F77I_OP(MARK, 3, 0, 0)                                                      \
   F77I_OP(FREE_TRIP, 2, 0, 0)                                                 \
   /* CALL FLUSH (pops the unit, negative: all), EXIT (the status), ABORT;     \
      END and STOP; SUSPEND ends an input block of a session */                \

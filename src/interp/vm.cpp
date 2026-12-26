@@ -1193,8 +1193,9 @@ int VM::execute(Slot* top) {
     ++ip;
 
   F77I_NEXT(); on_MARK:
+    reserve_trips(ip, top - 3);
     mark_trip(ip);
-    ip += 2;
+    ip += 3;
 
   F77I_NEXT(); on_FREE_TRIP:
     free_trip(ip);
