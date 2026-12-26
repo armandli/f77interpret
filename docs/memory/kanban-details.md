@@ -25,7 +25,19 @@ Slice D, done (ADR-061): array sections `A(1:9:2)`, `M(I,:)`, `C(:)(2:3)` of arr
 
 Slice E, done (ADR-062): what the others left open. Functions of arrays in constant expressions: PARAMETER, bounds, CHARACTER lengths, KIND arguments, DATA, EQUIVALENCE (`PARAMETER (N=SUM(SHAPE(A)))`, `SIZE(TRANSPOSE(A),1)`, `SIZE(A(1:3))`, `COUNT(SHAPE(A).GT.3)`, `IS_CONTIGUOUS(A)`), computed by the compiler and the VM for the parser, also as bounds of adjustable arrays; chains of them are linear. A CHARACTER array expression as a format (`PRINT CSHIFT(F,1),X`, `WRITE(*,FMT=...)`, READ). REAL subscripts and section bounds in DATA that depend on implied DO variables. Subroutines, functions and dummy procedures as handlers of SIGNAL and ALARM: they run before the next statement, during SLEEP and a READ that waits; only programs with such a handler have the polls. Keywords for the arguments of all intrinsic functions, in any order
 
-Not planned in this item: WHERE, array constructors, vector subscripts, ALLOCATABLE, arrays as arguments of statement functions
+Not part of this item: array constructors and vector subscripts, now items of their own (interp-array-constructors, interp-constant-arrays, interp-vector-subscripts). Not planned: WHERE, ALLOCATABLE, arrays as arguments of statement functions
+
+## interp-array-constructors
+
+`(/1,2,3/)` and `[1,2,3]`, with implied DOs, array items and a type (`[REAL :: 1,2]`), wherever ADR-059 allows an array expression. Today an error with its line. Slice A of the [plan](../plans/array-constructors-and-vector-subscripts.md)
+
+## interp-constant-arrays
+
+constructors in constant expressions (`PARAMETER (N=SUM([4,5,6]))`, bounds) and PARAMETER arrays (`PARAMETER (NP=[4,5,6])`, then `NP(2)` as a constant). Today errors. Slice B of the [plan](../plans/array-constructors-and-vector-subscripts.md); needs interp-array-constructors
+
+## interp-vector-subscripts
+
+`A(IS)` and `M(IS,2:3)` with an array `IS`, as a value, a target, an argument, an item of READ and in DATA. Today an error, but for inquiries, which give wrong values: `SHAPE(M(IS,:))` is 4 instead of 3 4, `SIZEOF(A(IS))` the size of one element. Slice C of the [plan](../plans/array-constructors-and-vector-subscripts.md); only its tests need interp-array-constructors
 
 ## interp-const-followups
 
