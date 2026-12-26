@@ -260,6 +260,31 @@ void VM::produce(const s::uint32_t* ip, const Slot* at) {
   }
 }
 
+// Each element of a MATMUL of INTEGERs in a constant expression fits.
+void VM::check_products(
+    const s::uint32_t* ip,
+    const Factor& a,
+    const Factor& b,
+    s::size_t m,
+    s::size_t k,
+    s::size_t n,
+    s::size_t size) const
+{
+  auto at = [size](const Factor& factor, s::size_t i, s::size_t j) {
+    return Int128{load_int(
+        factor.data + static_cast<s::ptrdiff_t>(i) * factor.row +
+            static_cast<s::ptrdiff_t>(j) * factor.column,
+        size)};
+  };
+  for (s::size_t j = 0; j < n; ++j)
+    for (s::size_t i = 0; i < m; ++i) {
+      ExactSum sum;
+      for (s::size_t l = 0; l < k; ++l)
+        sum.add(at(a, i, l) * at(b, l, j));
+      if (not fits_integer(sum.value(), size)) fail(ip, range_error(size));
+    }
+}
+
 void VM::multiply(const s::uint32_t* ip) {
   auto factor = [&](s::uint32_t index, bool transposed, bool column) {
     // sections need not be dense here
@@ -311,6 +336,8 @@ void VM::multiply(const s::uint32_t* ip) {
       }
     return;
   }
+  if (mExact and type.type == TY::INTEGER)
+    check_products(ip, a, b, m, k, n, type.size);
   auto run = [&]<typename T>(T) { multiply_as<T>(a, b, m, k, n, to); };
   if (type.type == TY::REAL) return run(float{});
   if (type.type == TY::DOUBLE) return run(double{});
@@ -549,9 +576,12 @@ void VM::put_bounds(const s::uint32_t* ip) {
   s::uint64_t rank = ip[4] == NO_ARRAY ? 0 : mArrays[ip[4]].rank;
   s::size_t size = mArrays[ip[1]].size;
   unsigned char* to = open_product(ip, s::span(&rank, 1), size);
-  for (s::uint64_t i = 0; i < rank; ++i)
-    store_int(to + i * size, size,
-              array_bound(ip, ip[4], what, static_cast<s::int64_t>(i + 1)));
+  for (s::uint64_t i = 0; i < rank; ++i) {
+    s::int64_t bound =
+        array_bound(ip, ip[4], what, static_cast<s::int64_t>(i + 1));
+    check_stored(ip, bound, size);
+    store_int(to + i * size, size, bound);
+  }
 }
 
 void VM::transfer(const s::uint32_t* ip, const Slot* at) {
@@ -597,6 +627,7 @@ void VM::locate(const s::uint32_t* ip, const Slot* at) {
     s::int64_t position =
         found == 0 ? 0 : static_cast<s::int64_t>(left % extent) + 1;
     if (found != 0) left /= extent;
+    check_stored(ip, position, size);
     store_int(to + i * size, size, position);
   }
 }
@@ -647,7 +678,10 @@ void VM::reduce(const s::uint32_t* ip, const Slot* at) {
       } else {
         put_values(slots, f, Values{line, count, step, flags,
                                     is_location(f) ? at[2] : 0, text});
+        if (mExact) check_exact(ip, native, slots);
         native.call(*this, slots);
+        if (type.type == TY::INTEGER)
+          check_stored(ip, slot_int(slots[0]), size);
       }
       put_value(to, size, type, slots);
     }

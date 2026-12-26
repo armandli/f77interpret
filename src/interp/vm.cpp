@@ -95,17 +95,19 @@ VM::VM(
     mErr(err),
     mMap(map),
     mFiles(in, out, err, options.flush_records, options.session),
-    mSystem(mFiles, err, s::move(options.arguments)),
+    mSystem(mFiles, err, s::move(options.arguments), options.session),
+    mMaxElements(options.max_elements),
     mTrace(options.trace)
 {
   system = &mSystem;
+  mSystem.signals.run = [this] { return run_handlers(); };
 }
 
 int VM::run() {
   set_up();
   s::feclearexcept(FE_ALL_EXCEPT);
   try {
-    int status = mTrace ? execute<true>() : execute<false>();
+    int status = execute_main();
     const IoStatus& files = mFiles.finish();
     if (files.failed()) throw execution_error(files.message);
     return status;
@@ -115,7 +117,40 @@ int VM::run() {
   }
 }
 
+int VM::execute_main() {
+  mRunning = true;
+  try {
+    int status = execute(mStack.data());
+    mRunning = false;
+    return status;
+  } catch (const ProgramEnd& end) {
+    mRunning = false;
+    return end.status;
+  } catch (...) {
+    mRunning = false;
+    throw;
+  }
+}
+
+const Slot* VM::evaluate() {
+  set_up();
+  mExact = true;
+  execute<true>(mStack.data());
+  return mStack.data();
+}
+
+void VM::check_exact(const s::uint32_t* ip, const Slot* top) const {
+  auto op = static_cast<Op>(*ip);
+  if (op == Op::NATIVE) {
+    const Native& native = mNatives[ip[1]];
+    check_exact(ip, native, top - native.pops);
+  } else if (s::size_t size = exceeded_size(op, top); size != 0) {
+    fail(ip, range_error(size));
+  }
+}
+
 void VM::trace(const s::uint32_t* ip, const Slot* top) const {
+  if (mExact) return check_exact(ip, top);
   mErr << "          [";
   for (const Slot* p = mStack.data(); p != top; ++p)
     mErr << " " << slot_int(*p);
@@ -205,14 +240,13 @@ bool VM::resumed(s::string_view code) {
 }
 
 template <bool TRACE>
-int VM::execute() {
+int VM::execute(Slot* top) {
   const s::uint32_t* const code = mChunk.code.data();
   const Slot* const constants = mChunk.constants.data();
   unsigned char* const storage = mStorage.get();
   const Array* const arrays = mArrays.data();
   Ref* const refs = mRefs.data();
   const s::uint32_t* ip = mUnit->entry;
-  Slot* top = mStack.data();        // one past the top
 
   // Every handler ends with a jump of its own to the next one's (direct
   // threading, an extension of GCC and Clang): up to twice as fast as a
@@ -1079,6 +1113,14 @@ int VM::execute() {
 
   F77I_NEXT(); on_SUSPEND:
     return SUSPENDED;
+
+  F77I_NEXT(); on_POLL:
+    mPollIp = ip++;
+    if (signals_pending != 0) run_handlers();
+
+  F77I_NEXT(); on_HANDLER:
+    top[-2] = to_slot(handler_unit(ip, top - 2));
+    --top;
 
   F77I_NEXT(); on_STOP:
     return stop({}, 0, false);

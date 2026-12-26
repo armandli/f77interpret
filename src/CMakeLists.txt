@@ -12,6 +12,7 @@ add_library(f77interpret_lib STATIC
     interp/compiler_array.cpp
     interp/compiler_call.cpp
     interp/compiler_check.cpp
+    interp/compiler_constant.cpp
     interp/compiler_data.cpp
     interp/compiler_intrinsic.cpp
     interp/compiler_io.cpp
@@ -22,6 +23,7 @@ add_library(f77interpret_lib STATIC
     interp/const_math.cpp
     interp/direct_unit.cpp
     interp/disassembler.cpp
+    interp/exact.cpp
     interp/file_buffer.cpp
     interp/format_code.cpp
     interp/format_input.cpp
@@ -36,6 +38,7 @@ add_library(f77interpret_lib STATIC
     interp/real_text.cpp
     interp/record_reader.cpp
     interp/record_writer.cpp
+    interp/signal_queue.cpp
     interp/special_functions.cpp
     interp/system_calls.cpp
     interp/text_unit.cpp

@@ -78,6 +78,9 @@ void VM::make_temporary(
       bytes > UINT32_MAX)
     fail(ip, "an array expression has more than " + s::to_string(UINT32_MAX) +
          " bytes");
+  if (count > mMaxElements)
+    fail(ip, "an array in a constant expression has more than " +
+         s::to_string(mMaxElements) + " elements");
   array.size = static_cast<s::uint32_t>(size);
   array.count = count;
   s::uint64_t stride = size;

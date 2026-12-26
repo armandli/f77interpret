@@ -69,6 +69,8 @@ struct Parser {
   // levels of the array bounds that follow from a later array's and are
   // folded in one recursion (Parser::bound_value)
   static constexpr int MAX_BOUND_CHAIN = 256;
+  // what a reference that constant_value computes counts for among them
+  static constexpr int VALUE_LEVELS = 32;
 
   // buckets of mFolded kept for the next expression
   static constexpr s::size_t MAX_FOLDED_BUCKETS = 1024;
@@ -294,6 +296,19 @@ protected:
     const Token* at;      // the operator
     const Token* start;   // of left
     int level;            // the loosest operator its right operand may hold
+  };
+
+  // What the arguments of a procedure may be. Those of an intrinsic one have
+  // keywords: those of dummies, if there are any (an intrinsic subroutine or a
+  // function of an array), or of argument_place, or, of MAX and its like
+  // (many), A1, A2 and so on.
+  struct ArgRules {
+    s::span<const DummyInfo> dummies;
+    s::size_t boz = 0;      // leading arguments that may be a BOZ constant
+    BareArg bare = BareArg::PROCEDURE;
+    bool intrinsic = false;
+    bool many = false;
+    bool alt_returns = false;
   };
 
   // One level of the parser's recursion into an expression or implied DO
@@ -638,6 +653,14 @@ protected:
   const ASTNode* non_constant(
       const ASTNode* node,
       const ConstEnv& env = {}) const;
+  // The same where a constant must be: finds the values of the references to
+  // functions of arrays in node.
+  const ASTNode* not_constant(
+      const ASTNode* node,
+      const Token& at,
+      const ConstEnv& env = {}) const;
+  bool uses_arrays(const ASTNode& expr) const;
+  bool find_value(const Call& call, const ConstEnv& loops) const;
   s::string non_constant_reason(const ASTNode* node) const;
   s::optional<long long> const_int(
       const ASTNode* node,
@@ -716,6 +739,7 @@ protected:
   void keep_bound(const ASTNode* bound, s::optional<long long> value) const;
   int scan_bound(const ASTNode* bound) const;
   void forget_bounds(s::string_view name);
+  static void forget_values(const ASTNode* bound);
   void forget_hidden_bounds();
   s::optional<long long> array_size(const Symbol& sym, const Token& at) const;
   void check_data_item(
@@ -986,13 +1010,7 @@ protected:
       FunType whole,
       const Token& at,
       bool equivalence) const;
-  s::vector<Expr> parse_arg_list(
-      const Token& name,
-      bool alt_returns,
-      s::size_t boz = 0,
-      s::size_t kind = 0,
-      BareArg bare = BareArg::PROCEDURE,
-      s::span<const DummyInfo> dummies = {});
+  s::vector<Expr> parse_arg_list(const Token& name, const ArgRules& rules);
   void place_mask(
       s::vector<Expr>& args,
       s::size_t positional,
@@ -1001,11 +1019,10 @@ protected:
       const Token& name,
       s::vector<Expr>& args,
       s::span<const DummyInfo> dummies);
-  void begin_kind_arg(
+  void check_extreme_keywords(
       const Token& name,
-      s::vector<Expr>& args,
-      s::size_t kind,
-      bool seen);
+      s::size_t positional,
+      const s::vector<const Token*>& keywords) const;
   Expr parse_alternate_return(bool allowed);
   void check_stmt_func_args(
       const Token& name,
@@ -1093,6 +1110,8 @@ private:
   Token mEof;
   int mLabel;             // label of the current statement
   mutable int mBoundChain = 0;  // levels of the bounds being folded
+  // where a constant must be, for errors in one with arrays; else nullptr
+  mutable const Token* mConstantAt = nullptr;
   mutable bool mAnyKind = false;  // kind_free_int found a value
   int mNesting = 0;       // NestingGuard levels and exponents open
   bool mInterface;        // parsing the bodies of an INTERFACE block

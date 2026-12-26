@@ -1084,6 +1084,12 @@ Int difference(Int a, Int b) {
   auto d = static_cast<Int>(wrap_sub(a, b));
   return d < 0 ? 0 : d;
 }
+// DIM in constants: DIM(-2147483647, 5) is 0, and not what is left when the
+// difference has wrapped around, which gfortran's code gives at run time.
+template <typename Int>
+Int exact_difference(Int a, Int b) {
+  return a > b ? static_cast<Int>(wrap_sub(a, b)) : Int{0};
+}
 template <typename Int>
 Int bit_set(Int a, s::int64_t n) {
   return static_cast<Int>(a | single_bit<Int>(n));
@@ -1575,6 +1581,7 @@ constexpr Native NATIVES[] = {
   native<+set_file_mask>(IF::UMASK, NONE, I4),
   env_native<+unlink_file>(IF::UNLINK, NONE, I4),
   env_native<+remainder>(IF::MOD, INT, INT, Op::MOD_I),
+  F77I_INTS(DIFFERENCE, exact_difference)
 };
 
 constexpr s::size_t COUNT = s::size(NATIVES);
@@ -1657,7 +1664,8 @@ s::optional<IF> intrinsic_function(s::string_view name) {
       all.emplace(FUNCTION_NAMES[i], static_cast<IF>(i));
     // names of the implementation, not of functions
     for (s::string_view own : {"ARGUMENT_COUNT", "CONVERT", "INQUIRY",
-                               "ELAPSED", "DIMENSION", "ROTATE"})
+                               "DIFFERENCE", "ELAPSED", "DIMENSION",
+                               "ROTATE"})
       all.erase(own);
     for (const Names& entry : NAMES)
       for (s::string_view rest = entry.names; not rest.empty();) {

@@ -22,6 +22,8 @@
 #include <ast.h>
 #include <chunk.h>
 #include <const_fold.h>
+#include <constant_value.h>
+#include <exact.h>
 #include <exception.h>
 #include <intrinsics.h>
 #include <parser_util.h>
@@ -68,11 +70,37 @@ struct Compiler {
   // the block after it.
   void pass_over();
 
+  // f77i::constant_value
+  static s::optional<ConstantValue> constant_value(
+      const ASTNode& node,
+      const ConstantEnv& env);
+
 protected:
+  // thrown where the value of a constant expression needs one that is none
+  struct not_constant {};
+  // thrown where the first procedure becomes the handler of a signal: what
+  // was compiled lacks the polls
+  struct needs_polls {};
+  Chunk compile_file(const TransUnit& file);
+  // What the compilers for one constant expression share: that for the
+  // expression, those for constants its shapes depend on.
+  struct Evaluation {
+    // most of them that wait for each other
+    static constexpr int MAX_DEPTH = 16;
+
+    const ConstantEnv& env;
+    // the INTEGER values of such nodes; nullopt for what is no constant
+    umap<const ASTNode*, s::optional<s::vector<s::int64_t>>> values{};
+    int depth = 0;
+  };
+
+  // for constant_value: only the values of constants are there
+  explicit Compiler(Evaluation& evaluation);
+
   // kind of expression task
   enum class EK : int {
     VISIT, CONVERT, BINARY, UNARY, DECIDE, LOGICAL, CONCAT, ELEMENT, SUBSTR,
-    ARGUMENT, ARG_ELEMENT, ARG_SUBSTR, REF_TEXT, ARG_VALUE, CALL,
+    ARGUMENT, ARG_ELEMENT, ARG_SUBSTR, REF_TEXT, ARG_VALUE, HANDLER, CALL,
     CALL_FUNCTION, FUNCTION, EXTREME, REF_FUNCTION, TARGET, DEFAULT, BOZ,
     COMPLEX, BOUND, TRANSFER, RANGE,
     // array expressions (compiler_array.cpp): the statement's code makes the
@@ -454,10 +482,11 @@ protected:
     s::uint64_t left;         // trips after this one
   };
 
-  // A reference to an intrinsic in a subscript or bound, computed again for
-  // each trip of the implied DOs with the variables loops.
+  // A reference to an intrinsic in a subscript or bound, or all of one that is
+  // REAL, computed again for each trip of the implied DOs with the variables
+  // loops.
   struct DataCall {
-    const Call* call;
+    const ASTNode* node;
     s::vector<s::string_view> loops;
   };
 
@@ -791,7 +820,8 @@ protected:
       const s::vector<ASTNode*>& dims,
       s::uint32_t ref);
   void place_inquired(s::string_view name);
-  static bool has_section(const ASTNode* node);
+  s::vector<const Var*> arrays_in(const ASTNode* node) const;
+  bool makes_shape(const ASTNode* node) const;
   bool is_constant(const ASTNode* bound) const;
   Int128 bound_value(const ASTNode* bound, s::string_view array);
   bool is_array(const ASTNode* node) const {
@@ -1000,6 +1030,7 @@ protected:
   void visit_sizeof(const Call& node, FunType result);
   void visit_bound(IF f, const Call& node, s::size_t count, FunType result);
   void finish_bound(const Call& node, s::uint32_t what);
+  static Int128 bound_of(const ArrayDesc& array, s::uint32_t what, Int128 k);
   void visit_out_of_range(
       const Call& node,
       s::size_t count,
@@ -1056,9 +1087,10 @@ protected:
   void open_list(const Data& node);
   void add_item(const ASTNode* node);
   void add_index(const ASTNode* node, s::int64_t missing);
-  bool uses_loop(const Call& call) const;
+  bool uses_loop(const ASTNode* root) const;
+  void add_call(const ASTNode* node);
   s::int64_t call_value(const DataCall& call);
-  s::int64_t data_integer(const Call& call, const Operand& operand);
+  s::int64_t data_integer(const ASTNode* node);
   // of the variable name of an implied DO of mData.active
   s::optional<Constant> loop_value(s::string_view name) const;
   IndexOp index_leaf(const ASTNode* node);
@@ -1129,6 +1161,37 @@ protected:
   void replace_unit(s::uint32_t index, s::size_t from);
   // whether the name, a key, or its area has storage from an earlier block
   bool is_placed_before(s::string_view name);
+
+  // constant expressions with arrays (compiler_constant.cpp)
+  // the value of a variable is needed
+  void need_value() const {
+    if (mEvaluation != nullptr) throw not_constant{};
+  }
+  // the bounds of an array that is no temporary one
+  void need_bounds(const ArrayDesc& array) const {
+    if (array.adjustable != 0 or array.open) need_value();
+  }
+  // A constant goes into code that computes one: it must not wrap around.
+  void need_range(const Constant& value, FunType type) const {
+    if (mEvaluation != nullptr and type.type == TY::INTEGER and
+        not fits_integer(value.integer, type.size))
+      bad_constant(range_error(type.size));
+  }
+  Cell inquired_cell(s::string_view name, FunType type);
+  Constant run_constant(FunType type);
+  ConstantValue value_of(const ASTNode* node);
+  static ConstantValue value_of(const Param& param, Evaluation& evaluation);
+  void define_known(s::string_view name);
+  s::vector<s::int64_t> integers_of(const ASTNode* node);
+  s::optional<s::vector<s::int64_t>> known_integers(const ASTNode* node);
+  Constant known_constant(const ConstantValue& value) {
+    Constant constant{.integer = value.integer, .re = value.re,
+                      .im = value.im};
+    if (value.type.type != TY::CHARACTER) return constant;
+    constant.text = add_text(value.text);
+    constant.length = static_cast<s::uint32_t>(value.text.size());
+    return constant;
+  }
 
   // expressions
   Operand compile_expr(const ASTNode* node);
@@ -1259,6 +1322,11 @@ protected:
 
   // statements
   static bool is_executable(const ASTNode* node);
+  bool is_procedure_name(const ASTNode* node) const;
+  void use_polls();
+  void emit_poll() {
+    if (mPolls) emit(Op::POLL, {static_cast<s::uint32_t>(Op::HALT)});
+  }
   void compile_body(const s::vector<ASTNode*>& body, s::size_t first = 0);
   void push_stmt(
       SK kind,
@@ -1337,6 +1405,7 @@ protected:
 
 private:
   const SourceMap* mMap;  // nullptr: no included lines
+  Evaluation* mEvaluation = nullptr;        // see constant_value
   s::unique_ptr<Session> mSession;  // nullptr: a file
   s::uint64_t mStorageLimit = MAX_STORAGE;
   Chunk mChunk;
@@ -1383,6 +1452,7 @@ private:
   int mClock = 0;                   // next Block::enter or Block::exit
   s::uint32_t mTransferCell = NO_CELLS;
   bool mTemps = false;              // the statement makes temporary strings
+  bool mPolls = false;              // a procedure handles signals
 };
 
 } // namespace f77i

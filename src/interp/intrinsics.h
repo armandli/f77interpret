@@ -18,7 +18,9 @@ namespace f77i {
 
 // The intrinsic functions as the interpreter tells them apart: one for all
 // names that do the same (SIN: DSIN, CSIN, CDSIN, ZSIN). ETIME, a macro of
-// errno.h, is ELAPSED here; DIMENSION checks that DIM is 1. The last ones are
+// errno.h, is ELAPSED here; DIMENSION checks that DIM is 1, DIFFERENCE is DIM
+// in constants. A native whose INTEGER result can wrap around needs a case in
+// exceeded_size (exact.h), as test/exact_test.cpp checks. The last ones are
 // no plain functions of values: first those that use files, processes, the
 // clock or other state of the running program (ADR-058), also as a subroutine,
 // then those of which the compiler makes other code.
@@ -38,7 +40,8 @@ namespace f77i {
   F77I_FUNCTION(COMPLEX) F77I_FUNCTION(CONJG) F77I_FUNCTION(COS)              \
   F77I_FUNCTION(COSD) F77I_FUNCTION(COSH) F77I_FUNCTION(COSPI)                \
   F77I_FUNCTION(COTAN) F77I_FUNCTION(COTAND) F77I_FUNCTION(COUNT)             \
-  F77I_FUNCTION(CPU_TIME) F77I_FUNCTION(DIM) F77I_FUNCTION(DIMENSION)         \
+  F77I_FUNCTION(CPU_TIME) F77I_FUNCTION(DIFFERENCE) F77I_FUNCTION(DIM)        \
+  F77I_FUNCTION(DIMENSION)                                                    \
   F77I_FUNCTION(DOT_PRODUCT) F77I_FUNCTION(DPROD) F77I_FUNCTION(DSHIFTL)      \
   F77I_FUNCTION(DSHIFTR) F77I_FUNCTION(DTIME) F77I_FUNCTION(ELAPSED)          \
   F77I_FUNCTION(ERF) F77I_FUNCTION(ERFC) F77I_FUNCTION(ERFC_SCALED)           \

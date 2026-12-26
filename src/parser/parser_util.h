@@ -317,13 +317,16 @@ auto fold_left_chain(
 }
 
 // The operands of an expression node, in source order: walks over a
-// long sum, a deep tree, take them from a stack rather than recursing.
+// long sum, a deep tree, take them from a stack rather than recursing. A
+// reference whose value is known has none.
 inline s::vector<const ASTNode*> operands(const ASTNode* node) {
   if (auto* b = dynamic_cast<const BinaryOp*>(node))
     return {b->left, b->right};
   if (auto* u = dynamic_cast<const UnaryOp*>(node)) return {u->expr};
-  if (auto* c = dynamic_cast<const Call*>(node))
+  if (auto* c = dynamic_cast<const Call*>(node)) {
+    if (c->known != nullptr) return {};
     return {c->arguments.begin(), c->arguments.end()};
+  }
   if (auto* i = dynamic_cast<const Indexing*>(node))
     return {i->indexes->indexes.begin(), i->indexes->indexes.end()};
   if (auto* s = dynamic_cast<const Substring*>(node))

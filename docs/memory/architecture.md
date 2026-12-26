@@ -270,6 +270,7 @@ classDiagram
         class Call {
             +string_view name
             +vector~ASTNode*~ arguments
+            +unique_ptr~const ConstantValue~ known
             +FunType rtype
             +Call(name string_view, arguments vector~ASTNode*~, rtype FunType, label int)
             +~Call() override
@@ -444,12 +445,20 @@ classDiagram
             +Intrinsic(functions vector~string_view~, label int)
             +~Intrinsic() override
         }
+        class ConstantValue {
+            +FunType type
+            +int64_t integer
+            +double re
+            +double im
+            +string text
+        }
         class Param {
             +string_view name
             +ASTNode* value
             +optional~long long~ int_value
             +optional~double~ real_value
             +optional~double~ imag_value
+            +unique_ptr~const ConstantValue~ known
             +FunType type
             +bool any_kind
             +Param(name string_view, value ASTNode*, type FunType, label int)
@@ -1063,6 +1072,10 @@ classDiagram
             #parse_save() unique_ptr~ASTNode~
             #non_constant(node ASTNode*, env ConstEnv) ASTNode*
             #non_constant_reason(node ASTNode*) string
+            #not_constant(node ASTNode*, at Token, env ConstEnv) ASTNode*
+            #uses_arrays(expr ASTNode) bool
+            #find_value(call Call, loops ConstEnv) bool
+            #forget_values(bound ASTNode*)$ void
             #const_int(node ASTNode*, at Token, env ConstEnv) optional~long long~
             #int_operation(op BinaryOp, l optional~long long~, r optional~long long~, at Token) optional~long long~
             #const_real(node ASTNode*, at Token) optional~double~
@@ -1174,10 +1187,10 @@ classDiagram
             #check_index(index Expr, open Token, which string) void
             #make_substring(open Token, target Expr, first Expr, last Expr, unchecked bool) Expr
             #check_substring(sub Substring, whole FunType, at Token, equivalence bool) SubstringBounds
-            #parse_arg_list(name Token, alt_returns bool, boz size_t, kind size_t, bare BareArg, dummies span~const DummyInfo~) vector~Expr~
+            #parse_arg_list(name Token, rules ArgRules) vector~Expr~
+            #check_extreme_keywords(name Token, positional size_t, keywords vector~const Token*~) void
             #place_mask(args vector~Expr~, positional size_t, dummies span~const DummyInfo~) void
             #begin_keyword_arg(name Token, args vector~Expr~, dummies span~const DummyInfo~) size_t
-            #begin_kind_arg(name Token, args vector~Expr~, kind size_t, seen bool) void
             #parse_alternate_return(allowed bool) Expr
             #check_stmt_func_args(name Token, args vector~Expr~) void
             #call_type(name Token, info NameInfo, intrinsic optional~reference_wrapper~const IntrinsicInfo~~, args vector~Expr~) FunType
@@ -1493,8 +1506,58 @@ classDiagram
         +umap~int64_t, unique_ptr~void~~ blocks
         +vector~pid_t~ children
         +RandomState generator
+        +SignalQueue signals
         +int error
         +note_error(number int) void
+    }
+    class SignalQueue {
+        +int64_t FIRST_UNIT$
+        +function~bool()~ run
+        +SignalQueue(session bool)
+        +~SignalQueue()
+        +admit(handler int64_t) void
+        +accepts(handler int64_t) bool
+        +set(number int, handler int64_t) optional~int64_t~
+        +take(ready function~bool(int64_t)~) optional~Caught~
+        -Entry[NSIG] mEntries
+        -uset~int64_t~ mHandlers
+        -bool mSession
+    }
+    class signal_queue_h {
+        <<functions>>
+        +sig_atomic_t signals_pending
+        +await_input(descriptor int) void
+        +await_seconds(seconds unsigned) void
+    }
+    class constant_value_h {
+        <<function>>
+        +constant_value(node ASTNode, env ConstantEnv) optional~ConstantValue~
+    }
+    class exact_h {
+        <<functions>>
+        +fits_integer(value Int128, size size_t) bool
+        +fits_truncated(value double, size size_t) bool
+        +range_error(size size_t) string
+        +exceeded_size(op Op, top Slot*) size_t
+        +exceeded_size(native Native, args Slot*) size_t
+        +constant_fault(native Native, args Slot*) string
+    }
+    class ExactSum {
+        +add(product Int128) void
+        +value() Int128
+        -Int128 mLow
+        -Int128 mHigh
+    }
+    class ConstantEnv {
+        +const SymbolTable& symbols
+        +function bound
+        +function loop
+    }
+    class Evaluation {
+        +int MAX_DEPTH$
+        +const ConstantEnv& env
+        +umap values
+        +int depth
     }
     class RandomState {
         +next() uint64_t
@@ -1549,11 +1612,20 @@ classDiagram
         +uint64_t MAX_STORAGE$
         +Compiler(map SourceMap*)
         +compile(file TransUnit) Chunk
+        +constant_value(node ASTNode, env ConstantEnv)$ optional~ConstantValue~
         +begin_session(storage uint64_t) void
         +chunk() const Chunk&
         +define_units(units vector~const ASTNode*~, main Prog) void
         +compile_block(main Prog) optional~uint32_t~
         +pass_over() void
+        #Compiler(evaluation Evaluation&)
+        #compile_file(file TransUnit) Chunk
+        #value_of(node ASTNode*) ConstantValue
+        #known_integers(node ASTNode*) optional~vector~int64_t~~
+        #use_polls() void
+        #emit_poll() void
+        -Evaluation* mEvaluation
+        -bool mPolls
         #begin_block() void
         #finish_block() void
         #undo_block() void
@@ -1864,7 +1936,7 @@ classDiagram
         +string bytes
     }
     class DataCall {
-        +const Call* call
+        +const ASTNode* node
         +vector~string_view~ loops
     }
     class EntryStep {
@@ -2273,16 +2345,23 @@ classDiagram
         +bool trace
         +bool flush_records
         +bool session
+        +uint64_t max_elements
     }
     class VM {
         +VM(chunk Chunk, in istream, out ostream, err ostream, map SourceMap*, options VMOptions)
         +run() int
+        +evaluate() const Slot*
+        #check_exact(ip uint32_t*, top Slot*) void
+        #check_products(ip uint32_t*, a Factor, b Factor, m size_t, k size_t, n size_t, size size_t) void
         +reserve_storage() uint64_t
         +run_block(start uint32_t) optional~int~
         +finish() void
         +next_line(line string) bool
         +input_lines() int
-        #execute~TRACE~() int
+        #execute~TRACE~(top Slot*) int
+        #execute_main() int
+        #run_handlers() bool
+        #handler_unit(ip uint32_t*, at Slot*) int64_t
         #set_up() void
         #extend() void
         #recover() void
@@ -2450,6 +2529,21 @@ classDiagram
     VM --> SystemState : owns
     SystemState --> UnitTable
     SystemState --> RandomState
+    SystemState --> SignalQueue : handlers of SIGNAL and ALARM
+    VM --> signal_queue_h : POLL
+    system_calls_h ..> signal_queue_h : SLEEP
+    DescriptorInput ..> signal_queue_h : waits for input
+    ByteStream ..> signal_queue_h : waits for input
+    Parser --> constant_value_h : constants with arrays
+    constant_value_h ..> ConstantEnv
+    constant_value_h ..> Compiler : one for the expression
+    constant_value_h ..> VM : runs its code
+    Compiler --> Evaluation : of constant_value
+    Compiler --> exact_h : constants of an Evaluation
+    VM --> exact_h : evaluate
+    exact_h --> ExactSum : DOT_PRODUCT
+    VM --> ExactSum : MATMUL in constants
+    Evaluation --> ConstantEnv
     intrinsics_h ..> system_calls_h : natives
     intrinsics_h ..> calendar_h : natives
     intrinsics_h ..> special_functions_h

@@ -174,13 +174,14 @@ void Compiler::io_format(const IoStmt& node, const IoSpec& spec) {
     return;
   }
   if (value == nullptr) return emit(Op::FORMAT, {format_index(spec.target)});
-  if (names_array(value)) {
+  FunType type = type_of(value);
+  if (names_array(value) or
+      (type.type == TY::CHARACTER and first_array(value) != NO_ARRAY)) {
     s::size_t base = mTasks.size();
-    s::uint32_t text = push_array(value, type_of(value));
+    s::uint32_t text = push_array(value, type);
     run_tasks(base);
     return emit(Op::FORMAT_ARRAY, {text, mChunk.format_sites++});
   }
-  FunType type = type_of(value);
   if (type.type == TY::CHARACTER) {
     compile_expr(value);
     return emit(Op::FORMAT_TEXT, {mChunk.format_sites++});

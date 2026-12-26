@@ -11,6 +11,7 @@
 #include <string>
 
 #include <io_error.h>
+#include <signal_queue.h>
 
 namespace f77i {
 
@@ -65,6 +66,7 @@ bool ByteStream::truncate(s::int64_t) {
 }
 
 s::int64_t FileStream::read(char* to, s::size_t size) {
+  if (not mFile) await_input(mDescriptor);
   for (;;) {
     ssize_t count = ::read(mDescriptor, to, size);
     if (count >= 0 or errno != EINTR) return count;

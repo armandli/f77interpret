@@ -160,9 +160,17 @@ struct SubroutineInfo {
   DummyInfo dummies[MAX_DUMMIES];
 };
 
+// Whether the value of the intrinsic function depends on the bounds of its
+// argument: SIZE, LBOUND, UBOUND and SIZEOF.
+bool is_shape_inquiry(s::string_view name);
 // The dummy arguments of a function of a whole array (SUM, MAXLOC, SIZE,
 // MATMUL, RESHAPE, ...), which have keywords; empty for others.
 s::span<const DummyInfo> array_dummies(s::string_view name);
+// The place of the argument keyword of a function that is none of an array and
+// takes a fixed number of them: 1 for MOD and P.
+s::optional<s::size_t> argument_place(
+    s::string_view name,
+    s::string_view keyword);
 // A subroutine gfortran knows that a FORTRAN 77 program can call (EXIT,
 // GETARG, ETIME, RANDOM_SEED, ...).
 s::optional<s::reference_wrapper<const SubroutineInfo>>

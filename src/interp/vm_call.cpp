@@ -311,6 +311,73 @@ void VM::bad_procedure(const s::uint32_t* ip) const {
 }
 
 // ------------------------------------------------------------------
+// handlers of signals (ADR-062)
+// ------------------------------------------------------------------
+
+// A handler is called like any other unit, but while a statement may wait for
+// input: its values are on a stack of their own. One that is active waits
+// until it has returned; until then the system would hold back its signal.
+bool VM::run_handlers() {
+  if (not mRunning) return false;
+  auto unit_of = [this](s::int64_t handler) -> Unit& {
+    return mUnits[static_cast<s::size_t>(handler - SignalQueue::FIRST_UNIT)];
+  };
+  bool ran = false;
+  while (auto caught = mSystem.signals.take([&](s::int64_t handler) {
+    return not unit_of(handler).owner->active;
+  })) {
+    ran = true;
+    s::int32_t number = caught->number;
+    Slot argument[2];
+    Ref ref{reinterpret_cast<s::uintptr_t>(&number), sizeof number,
+            sizeof number};
+    s::memcpy(argument, &ref, sizeof ref);
+    s::vector<Slot> stack(mChunk.stack_size + 1);
+    // what the statement or loop that waits has of the VM
+    IoControl control = s::exchange(mControl, IoControl{});
+    UnitSpecs specs = s::exchange(mSpecs, UnitSpecs{});
+    Rows rows = mRows;
+    s::vector<Layout> layouts = s::move(mLayouts);
+    TempText::Mark temps = mElementTemps;
+    Slot landed = mLanded;
+    Unit* returned = mReturned;
+    const s::uint32_t* native = mNativeIp;
+    const s::uint32_t* poll = mPollIp;
+    const Unit* unit = mUnit;
+    call(unit_of(caught->handler), argument, 1, mPollIp);
+    int status = execute(stack.data());
+    if (mUnit != unit) throw ProgramEnd{status};
+    mControl = s::move(control);
+    mSpecs = s::move(specs);
+    mRows = rows;
+    mLayouts = s::move(layouts);
+    mElementTemps = temps;
+    mLanded = landed;
+    mReturned = returned;
+    mNativeIp = native;
+    mPollIp = poll;
+  }
+  return ran;
+}
+
+// The number that SIGNAL takes for the procedure whose Ref is at at.
+s::int64_t VM::handler_unit(const s::uint32_t* ip, const Slot* at) {
+  Ref ref;
+  s::memcpy(&ref, at, sizeof ref);
+  if (not is_procedure(ref))
+    fail(ip, "the handler of a signal is not a procedure");
+  auto index = (ref.address - reinterpret_cast<s::uintptr_t>(mUnits.data())) /
+               sizeof(Unit);
+  if (mChunk.units[index].result.type == TY::CHARACTER)
+    fail(ip, "the handler of a signal must not be the CHARACTER function " +
+         quoted(mChunk.units[index].name));
+  s::int64_t handler = static_cast<s::int64_t>(index) +
+                       SignalQueue::FIRST_UNIT;
+  mSystem.signals.admit(handler);
+  return handler;
+}
+
+// ------------------------------------------------------------------
 // refs
 // ------------------------------------------------------------------
 

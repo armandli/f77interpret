@@ -860,6 +860,73 @@ TEST(SessionTest, ArgumentsAndCommands) {
             "f77interpret 0 0 512 1");
 }
 
+// Constants of arrays that an earlier block has declared, and errors in them.
+TEST(SessionTest, ConstantsOfArrays) {
+  EXPECT_EQ(output("INTEGER A(3, 4)\n\n"
+                   "PARAMETER (N = SUM(SHAPE(A)))\n\n"
+                   "INTEGER B(SIZE(TRANSPOSE(A), 1), N)\n\n"
+                   "PRINT *, N, SHAPE(B)\n"),
+            "7 4 7");
+  Session s = run("INTEGER A(3, 4)\n\nPARAMETER (N = SUM(A))\n\n"
+                  "PARAMETER (N = SUM(SHAPE(A)))\n\nPRINT *, N\n");
+  EXPECT_EQ(s.out, "7");
+  EXPECT_NE(s.err.find("is not a constant"), std::string::npos) << s.err;
+}
+
+// What such a constant raises while it is computed is not the program's.
+TEST(SessionTest, ExceptionsOfConstants) {
+  const std::string data =
+      "DATA V(COUNT(SHAPE(A)*1E30*1E30 .GT. 1.0)) /5/\n";
+  Session s = run("INTEGER A(3, 4), V(3)\n\nX = 1\n\n" + data +
+                  "PRINT *, V(2)\n\nSTOP\n");
+  EXPECT_EQ(s.out, "5");
+  EXPECT_EQ(s.err, "");
+  // but the program's own are still there after one
+  s = run("INTEGER A(3, 4), V(3)\n\nX = 1E30\nX = X*X\n\n" + data +
+          "\nSTOP\n");
+  EXPECT_EQ(s.err, "Note: The following floating-point exceptions are "
+                   "signalling: IEEE_OVERFLOW_FLAG\n");
+}
+
+// Blocks and units compiled after the first procedure as a handler look for
+// signals; what was compiled before does not, and a signal that comes there
+// waits (ADR-062).
+TEST(SessionTest, HandlersOfSignals) {
+  const std::string units =
+      "SUBROUTINE H(N)\nCOMMON K\nK = K + N\nEND\n\n"
+      "SUBROUTINE OLD\nCOMMON K\nINTEGER GETPID\n"
+      "CALL KILL(GETPID(), 30)\nPRINT *, 'OLD', K\nEND\n\n"
+      "SUBROUTINE NEW\nCOMMON K\nINTEGER GETPID\n"
+      "CALL KILL(GETPID(), 30)\nPRINT *, 'NEW', K\nEND\n\n"
+      "COMMON K\nEXTERNAL H\nINTEGER GETPID\nCALL SIGNAL(30, 1)\n\n"
+      "CALL OLD\n\nCALL SIGNAL(30, H)\n\n";
+  EXPECT_EQ(output(units +
+                   "CALL OLD\n\nPRINT *, K\n\nCALL NEW\n\n"
+                   "CALL KILL(GETPID(), 30)\n\nPRINT *, K\n\n"
+                   "CALL SIGNAL(30, 1)\nCALL KILL(GETPID(), 30)\n"
+                   "PRINT *, K\n"),
+            "OLD 0 OLD 0 30 NEW 60 90 90");
+  // a block that fails after its handler was set, and STOP in one
+  Session s = run(units + "CALL KILL(GETPID(), 30)\nI = 0\nI = 1/I\n\n"
+                  "PRINT *, K\n\nSUBROUTINE H(N)\nSTOP 6\nEND\n\n"
+                  "CALL KILL(GETPID(), 30)\n\nPRINT *, 'NO'\n");
+  EXPECT_EQ(s.out, "OLD 0 30");
+  EXPECT_EQ(s.status, 6);
+}
+
+// A handler of SIGINT cannot keep Ctrl-C from ending a session whose loop has
+// no polls: the second one does.
+TEST(SessionTest, InterruptOfALoopWithoutPolls) {
+  const std::string text =
+      "SUBROUTINE H\nPRINT *, 'H'\nEND\n\n"
+      "SUBROUTINE S(N)\nINTEGER GETPID\nDO 10 I = 1, N\n"
+      "10 CALL KILL(GETPID(), 2)\nEND\n\n"
+      "EXTERNAL H\nCALL S(0)\n\nCALL SIGNAL(2, H)\n\n";
+  EXPECT_EQ(output(text + "CALL S(1)\n\nPRINT *, 1\n"), "H 1");
+  EXPECT_EXIT(output(text + "CALL S(2)\n"), testing::KilledBySignal(SIGINT),
+              "");
+}
+
 // ------------------------------------------------------------------
 // options
 // ------------------------------------------------------------------

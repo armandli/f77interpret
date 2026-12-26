@@ -57,9 +57,13 @@ void Compiler::define_units(
   // nothing has run: whether the values fit in is known from a trial
   Undo definitions = s::move(mSession->undo);
   begin_block();
+  // its code is not kept: no need to compile it again with polls
+  bool polls = s::exchange(mPolls, true);
   try {
     compile_statements(main);
+    mPolls = polls;
   } catch (...) {
+    mPolls = polls;
     undo_block();
     mSession->undo = s::move(definitions);
     undo_block();
@@ -73,6 +77,9 @@ s::optional<s::uint32_t> Compiler::compile_block(const Prog& main) {
   s::uint32_t start = 0;
   try {
     start = compile_statements(main);
+  } catch (const needs_polls&) {
+    undo_block();
+    return compile_block(main);
   } catch (...) {
     undo_block();
     throw;
@@ -134,7 +141,8 @@ void Compiler::begin_block() {
   undo.main_clock = session.clock;
   undo.assigned_formats = session.main.assigned_formats;
   session.reached.clear();
-  session.goes_back = false;
+  // a signal may run a handler that an earlier block has set
+  session.goes_back = mPolls;
   // the nodes of a block that failed are gone, and others may be there
   mTypes.clear();
   mProducts.clear();
@@ -507,6 +515,7 @@ s::uint32_t Compiler::compile_main(const Prog& main) {
   s::size_t first = session.statements;
   compile_body(main.body.stmts, first);
   session.statements = main.body.stmts.size();
+  emit_poll();
   session.undo.exit = emit_jump(Op::JUMP);
   patch(session.undo.exit);
   emit(Op::SUSPEND);

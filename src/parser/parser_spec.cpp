@@ -217,7 +217,7 @@ FunType Parser::parse_length(TY type, bool auto_length) {
     s::size_t first = mPos;
     Expr len = parse_expr();
     expect(TT::RPAREN, "')'");
-    if (auto_length and non_constant(len.node.get()) != nullptr and
+    if (not_constant(len.node.get(), t) != nullptr and auto_length and
         subprogram()) {
       // CHARACTER*(N) with N a dummy or COMMON variable (gfortran), its
       // variables checked at END; gfortran: "Expression at (1) must be of
@@ -329,7 +329,7 @@ void Parser::check_bound(
     const Token& name,
     bool common)
 {
-  if (non_constant(bound) == nullptr) {
+  if (not_constant(bound, name) == nullptr) {
     // folding reports division by zero (gfortran: "Division by zero")
     check_constants(bound, name, true);
     bound_value(bound, name);
@@ -630,7 +630,7 @@ void Parser::parse_parameter(CmpStmt& body) {
              ? "a COMMON variable" : sym.is_array() ? "an array"
              : sym.initialized ? "a variable in DATA"
              : sym.is_procedure() ? "a procedure" : "a variable"));
-    if (const ASTNode* bad = non_constant(value.node.get()))
+    if (const ASTNode* bad = not_constant(value.node.get(), name_tok))
       error(name_tok, "PARAMETER " + quoted(name) + ": " +
             non_constant_reason(bad));
     FunType type = sym.typed ? sym.type : mSymbols->implicit_type(name);
@@ -733,7 +733,7 @@ void Parser::parse_equivalence(CmpStmt& body) {
       const Token& item_tok = peek();
       Expr item = parse_designator(false);
       for (const ASTNode* sub : subscripts(item.node.get()))
-        if (const ASTNode* bad = non_constant(sub))
+        if (const ASTNode* bad = not_constant(sub, item_tok))
           error(item_tok, "EQUIVALENCE subscript: " +
                 non_constant_reason(bad));
       items.push_back(s::move(item.node));
@@ -999,6 +999,10 @@ s::unique_ptr<ASTNode> Parser::parse_implied_do(
     if (io and not real_or_integer(e.type.type))
       error(start, "implied DO limits must be INTEGER, REAL or DOUBLE "
             "PRECISION, not " + type_text(e.type));
+    // gfortran: "End expression in DO loop at (1) must be INTEGER"
+    if (not io and e.type.type != TY::INTEGER and e.type.type != TY::UNKNOWN)
+      error(start, "implied DO limits in DATA must be INTEGER, not " +
+            type_text(e.type));
     return e;
   };
   s::unique_ptr<ASTNode> variable = make_var(var_tok.value, type).node;
@@ -1102,7 +1106,7 @@ s::unique_ptr<ASTNode> Parser::parse_data_constant() {
       value = parse_substring(s::move(value));
       auto* sub = static_cast<const Substring*>(value.node.get());
       for (const ASTNode* bound : {sub->first, sub->last})
-        if (const ASTNode* bad = non_constant(bound))
+        if (const ASTNode* bad = not_constant(bound, t))
           error(t, "substring in a DATA value list: " +
                 non_constant_reason(bad));
     }

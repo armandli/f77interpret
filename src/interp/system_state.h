@@ -14,6 +14,7 @@
 
 #include <alias.h>
 #include <random_state.h>
+#include <signal_queue.h>
 #include <unit_table.h>
 
 namespace f77i {
@@ -29,8 +30,10 @@ struct SystemState {
   SystemState(
       UnitTable& files,
       s::ostream& err,
-      s::vector<s::string> arguments)
-    : files(files), err(err), arguments(s::move(arguments)) {}
+      s::vector<s::string> arguments,
+      bool session)
+    : files(files), err(err), arguments(s::move(arguments)),
+      signals(session) {}
 
   // number: an errno value, or 0 for no error, which IERRNO does not see
   void note_error(int number) {
@@ -44,6 +47,7 @@ struct SystemState {
   umap<s::int64_t, s::unique_ptr<void, Free>> blocks;
   s::vector<pid_t> children;    // that nothing has waited for
   RandomState generator;
+  SignalQueue signals;
   int error = 0;                // the last one of the system (IERRNO)
 };
 

@@ -332,12 +332,14 @@ TEST(ArraySection, DataErrorsOfTheCompiler) {
     return run_lines({"INTEGER A(9)", "INTEGER*1 B(500000000)", data,
                       "PRINT *, A(1), B(1)", "END"}).error;
   };
-  EXPECT_EQ(error_of("DATA (A(I*1.0), I = 1, 3) /3*1/"),
-            "line 3: a REAL subscript that is not constant in a DATA list is "
-            "not supported yet");
-  EXPECT_EQ(error_of("DATA (A(1:I*1.0), I = 1, 2) /3*1/"),
-            "line 3: a REAL subscript that is not constant in a DATA list is "
-            "not supported yet");
+  // REAL subscripts are truncated; gfortran takes none with the variable of
+  // an implied DO in a section
+  EXPECT_EQ(error_of("DATA (A(I*1.0), I = 1, 3) /3*1/"), "");
+  EXPECT_EQ(error_of("DATA (A(1:I*1.0), I = 1, 1) /1/"), "");
+  EXPECT_EQ(error_of("DATA (A(I*4.0), I = 1, 3) /3*1/"),
+            "line 3: the subscript 12 of 'A' in a DATA list is outside 1:9");
+  EXPECT_EQ(error_of("DATA (A(I/(I - 1.0)), I = 1, 3) /3*1/"),
+            "line 3: a constant expression has the value Infinity");
   EXPECT_EQ(error_of("DATA (A(2:1:30000-I), I = 1, 40000), A(1) /1/"),
             "line 3: the stride of a section in a DATA list is zero");
   // the parser checks the first and the last trip

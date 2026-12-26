@@ -503,6 +503,7 @@ void Parser::begin_statement() {
   mPending.clear();
   mFolded.clear();
   mBoundChain = 0;
+  mConstantAt = nullptr;
   mBoundUser = nullptr;
   mBoundCut = nullptr;
   mTriedTypes.clear();
@@ -2249,13 +2250,13 @@ Parser::NameInfo Parser::check_name_ref(const Token& name) {
 
 Expr Parser::parse_function_ref(const Token& name, const NameInfo& info) {
   auto intrinsic = check_function(name, info);
-  s::vector<Expr> args = parse_arg_list(
-      name, false, intrinsic ? boz_arguments(name.value) : 0,
-      intrinsic ? intrinsic->get().kind_index : 0,
-      intrinsic ? intrinsic->get().bare_arg : BareArg::PROCEDURE,
-      intrinsic ? array_dummies(name.value)
-                : s::span<const DummyInfo>());
-  return function_ref(name, info, intrinsic, s::move(args));
+  ArgRules rules;
+  if (intrinsic) {
+    const IntrinsicInfo& function = *intrinsic;
+    rules = ArgRules{array_dummies(name.value), boz_arguments(name.value),
+                     function.bare_arg, true, function.max_args == MANY_ARGS};
+  }
+  return function_ref(name, info, intrinsic, parse_arg_list(name, rules));
 }
 
 // The checks of a function reference before its arguments; the intrinsic it
@@ -2536,7 +2537,7 @@ FunType Parser::kind_result(
   if (kind.type.type != TY::INTEGER and kind.type.type != TY::UNKNOWN)
     error(name, "KIND argument of " + intrinsic + " must be INTEGER, not " +
           type_text(kind.type));
-  if (non_constant(kind.node.get()) != nullptr)
+  if (not_constant(kind.node.get(), name) != nullptr)
     error(name, "KIND argument of " + intrinsic + " must be a constant");
   s::optional<long long> k = const_int(kind.node.get(), name);
   if (not k) return FunType(TY::UNKNOWN);
@@ -2695,27 +2696,22 @@ Parser::SubstringBounds Parser::check_substring(
 }
 
 // ( [arg {, arg}] ) with arg an expression, or *label (an alternate return
-// argument) when alt_returns, of a reference to or CALL of name.
-// A BOZ constant may stand alone as one of the first boz arguments (INT,
-// REAL, DBLE: 1, CMPLX: 2; not a KIND argument, ADR-041).
-// KIND=arg (Fortran 90) may end the list of an intrinsic whose KIND argument
-// is at position kind (0 for none): it goes there, optional arguments
-// omitted before it (CMPLX(X, KIND=8)) stay without a node. bare says what an
-// argument that is a bare name may be: most intrinsics take no procedure
-// (gfortran: "'x' argument of 'sin' intrinsic at (1) must be REAL"). dummies
-// are those of an intrinsic subroutine or a function of an array: each has a
-// keyword (ADR-058 to ADR-060).
+// argument) when rules allow it, of a reference to or CALL of name.
+// A BOZ constant may stand alone as one of the first arguments (INT, REAL,
+// DBLE: 1, CMPLX: 2; not a KIND argument, ADR-041).
+// keyword=arg (Fortran 90) may end the list of an intrinsic: it goes to its
+// place, optional arguments omitted before it (CMPLX(X, KIND=8)) stay without
+// a node (ADR-062). rules.bare says what an argument that is a bare name may
+// be: most intrinsics take no procedure (gfortran: "'x' argument of 'sin'
+// intrinsic at (1) must be REAL").
 s::vector<Expr> Parser::parse_arg_list(
     const Token& name,
-    bool alt_returns,
-    s::size_t boz,
-    s::size_t kind,
-    BareArg bare,
-    s::span<const DummyInfo> dummies)
+    const ArgRules& rules)
 {
   s::vector<Expr> args;
   s::size_t positional = 0;     // arguments before the first keyword
-  bool kind_seen = false;
+  s::vector<const Token*> keywords;     // of MAX and its like
+  bool keyword = false;
   bool stmt_func = resolve(name.value).stmt_func;
   bool bounds = same_name(name.value, "LBOUND") or
                 same_name(name.value, "UBOUND");
@@ -2724,23 +2720,38 @@ s::vector<Expr> Parser::parse_arg_list(
   expect(TT::LPAREN, "'('");
   if (accept(TT::RPAREN)) return args;
   do {
+    const Token& first = peek();
+    bool after_keyword = keyword;
+    keyword = mPos < mEnd and is_name(first.type) and
+              tok(mPos + 1).type == TT::EQUALS;
+    // gfortran: "Missing keyword name in actual argument list", "Keyword
+    // argument requires explicit interface for procedure 'f'"
+    if (after_keyword and not keyword)
+      error(first, "argument without a keyword after one with a keyword in "
+            "call to " + quoted(name.value));
+    if (keyword and not rules.intrinsic)
+      error(first, "keyword argument " + quoted(first.value) + " of " +
+            quoted(name.value) + " is not supported (only those of intrinsic "
+            "procedures)");
+    s::optional<s::size_t> place;
+    if (not keyword) {
+      ++positional;
+    } else if (rules.many) {
+      keywords.push_back(&first);
+      mPos += 2;
+    } else {
+      place = begin_keyword_arg(name, args, rules.dummies);
+    }
     TT type = mPos < mEnd ? peek().type : TT::NEWLINE;
     TT after = tok(mPos + 1).type;
     bool alone = after == TT::COMMA or after == TT::RPAREN;
-    bool keyword = is_name(type) and after == TT::EQUALS;
-    s::optional<s::size_t> place;
-    if (keyword and not dummies.empty())
-      place = begin_keyword_arg(name, args, dummies);
-    else if (keyword or kind_seen)
-      begin_kind_arg(name, args, dummies.empty() ? kind : 0, kind_seen);
-    if (not keyword) ++positional;
-    kind_seen = keyword;
-    if (alone and is_name(type)) mBareArg = bare;
-    bool parens = mPos < mEnd and peek().type == TT::LPAREN;
+    if (alone and is_name(type)) mBareArg = rules.bare;
+    bool parens = type == TT::LPAREN;
     Expr arg;
     if (not keyword and type == TT::STAR)
-      arg = parse_alternate_return(alt_returns);
-    else if (type == TT::BOZ_LITERAL and alone and args.size() < boz)
+      arg = parse_alternate_return(rules.alt_returns);
+    else if (type == TT::BOZ_LITERAL and alone and
+             place.value_or(args.size()) < rules.boz)
       arg = parse_literal();
     else
       arg = parse_expr();
@@ -2750,7 +2761,7 @@ s::vector<Expr> Parser::parse_arg_list(
     // around a function
     bool variable = is_variable_node(arg.node.get());
     if (parens and not stmt_func and
-        ((variable and (bare == BareArg::PROCEDURE or
+        ((variable and (rules.bare == BareArg::PROCEDURE or
                         ((args.empty() or place == 0) and bounds))) or
          (matrix and (variable or
                       dynamic_cast<const Call*>(arg.node.get()) != nullptr))))
@@ -2759,8 +2770,49 @@ s::vector<Expr> Parser::parse_arg_list(
     else args.push_back(s::move(arg));
   } while (accept(TT::COMMA));
   close_paren();
-  place_mask(args, positional, dummies);
+  place_mask(args, positional, rules.dummies);
+  if (keyword and rules.many)
+    check_extreme_keywords(name, positional, keywords);
+  // ATAN(X=X) has one argument, ATAN(X=X, Y=Y) two; there is no ATAN(Y=Y)
+  if (keyword and rules.dummies.empty() and args[0].node == nullptr and
+      args.size() == 2 and
+      (same_name(name.value, "ATAN") or same_name(name.value, "ATAND") or
+       same_name(name.value, "ATANPI")))
+    args.erase(args.begin());
+  else if (keyword and positional == 0 and args.size() == 1 and
+           argument_place(name.value, "X") == 1)
+    error(name, "missing actual argument in call to " + quoted(name.value));
   return args;
+}
+
+// The keywords of MAX and its like, which stand after positional arguments:
+// A1, A2 and so on in any order, which need not be complete (gfortran:
+// "Unknown argument 'a03' at (1) to intrinsic max", "Duplicate argument 'a1'",
+// "Missing 'a2' argument to the max intrinsic"). The arguments stay in the
+// order in which they were written, in which gfortran evaluates them.
+void Parser::check_extreme_keywords(
+    const Token& name,
+    s::size_t positional,
+    const s::vector<const Token*>& keywords) const
+{
+  uset<s::string> seen;
+  for (const Token* keyword : keywords) {
+    s::string key = SymbolTable::key(keyword->value);
+    s::string_view digits = s::string_view(key).substr(1);
+    if (key[0] != 'A' or digits.empty() or digits[0] == '0' or
+        digits.find_first_not_of("0123456789") != s::string_view::npos)
+      error(*keyword, quoted(name.value) + " has no argument " +
+            quoted(keyword->value));
+    // no list has 10**9 arguments
+    if ((digits.size() < 10 and leading_number(digits) <= positional) or
+        not seen.insert(key).second)
+      error(*keyword, "the argument " + quoted(keyword->value) + " of " +
+            quoted(name.value) + " is given twice");
+  }
+  for (s::size_t i = positional; i < 2; ++i)
+    if (s::string key = "A" + s::to_string(i + 1); not seen.contains(key))
+      error(name, "missing argument " + quoted(key) + " in call to " +
+            quoted(name.value));
 }
 
 // SUM(A, L) is SUM(A, MASK=L), if no other mask is given.
@@ -2788,51 +2840,20 @@ s::size_t Parser::begin_keyword_arg(
     s::span<const DummyInfo> dummies)
 {
   const Token& arg = peek();
-  auto it = s::ranges::find_if(dummies, [&](const DummyInfo& dummy) {
-    return same_name(dummy.name, arg.value);
-  });
+  s::optional<s::size_t> place;
+  if (dummies.empty()) place = argument_place(name.value, arg.value);
+  for (s::size_t i = 0; i < dummies.size(); ++i)
+    if (same_name(dummies[i].name, arg.value)) place = i;
   // gfortran: "Cannot find keyword named 'foo' in call to 'random_seed'",
   // "Argument 'size' appears twice in call to 'random_seed'"
-  if (it == dummies.end())
+  if (not place)
     error(arg, quoted(name.value) + " has no argument " + quoted(arg.value));
-  auto place = static_cast<s::size_t>(it - dummies.begin());
-  if (place < args.size() and args[place].node != nullptr)
+  if (*place < args.size() and args[*place].node != nullptr)
     error(arg, "the argument " + quoted(arg.value) + " of " +
           quoted(name.value) + " is given twice");
-  if (args.size() <= place) args.resize(place + 1);
+  if (args.size() <= *place) args.resize(*place + 1);
   mPos += 2;
-  return place;
-}
-
-// At KIND= in the arguments args of name, or at an argument after it (seen):
-// skips the keyword and omits the optional arguments before position kind.
-void Parser::begin_kind_arg(
-    const Token& name,
-    s::vector<Expr>& args,
-    s::size_t kind,
-    bool seen)
-{
-  const Token& arg = peek();
-  // gfortran: "Missing keyword name in actual argument list"
-  if (not is_name(arg.type) or tok(mPos + 1).type != TT::EQUALS)
-    error(arg, s::string("argument without a keyword after ") +
-          (kind == 0 ? "one with a keyword" : "KIND=") + " in call to " +
-          quoted(name.value));
-  if (kind == 0 or not same_name(arg.value, "KIND"))
-    error(arg, "keyword argument " + quoted(arg.value) + " of " +
-          quoted(name.value) + " is not supported (only KIND= of the "
-          "intrinsic functions that take it)");
-  // gfortran: "Keyword 'kind' at (1) has already appeared in the
-  // current argument list", "Too many arguments in call to 'int'",
-  // "Missing actual argument 'a' in call to 'int'"
-  if (seen) error(arg, "duplicate KIND= in call to " + quoted(name.value));
-  if (args.size() > kind)
-    error(arg, "too many arguments in call to " + quoted(name.value));
-  if (args.empty())
-    error(arg, "missing actual argument in call to " + quoted(name.value));
-  while (args.size() < kind)
-    args.push_back(Expr{});
-  mPos += 2;
+  return *place;
 }
 
 // *label in the arguments of a CALL (allowed)

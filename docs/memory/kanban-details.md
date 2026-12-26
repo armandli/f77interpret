@@ -13,7 +13,7 @@ call by reference, function results, arrays as arguments, intrinsic function lib
 
 ## interp-gnu-intrinsics
 
-names the parser knows and the compiler reports as not supported yet (ADR-050); a scalar function needs an entry in `IF` and in `NATIVES`, a subroutine one in `SUBROUTINES` (typing.cpp), too. In four slices
+names the parser knows and the compiler reports as not supported yet (ADR-050); a scalar function needs an entry in `IF` and in `NATIVES`, a subroutine one in `SUBROUTINES` (typing.cpp), too. In five slices, all done
 
 Slice A, done (ADR-058): everything scalar and of the system. Files and processes: ACCESS CHDIR CHMOD FSTAT GETCWD GETGID GETPID GETUID HOSTNM IERRNO ISATTY KILL LINK LSTAT MALLOC FREE RENAME STAT SYMLNK SYSTEM EXECUTE_COMMAND_LINE TTYNAM UMASK UNLINK FNUM GERROR PERROR GETLOG BACKTRACE ALARM SLEEP SIGNAL, as functions and subroutines where gfortran has both; FGET FGETC FPUT FPUTC FSEEK FTELL and FLUSH of every kind of unit; CTIME FDATE DATE_AND_TIME GMTIME LTIME IDATE ITIME SECNDS; GETARG GET_COMMAND GET_COMMAND_ARGUMENT GETENV GET_ENVIRONMENT_VARIABLE, IARGC and COMMAND_ARGUMENT_COUNT, the arguments after `--` on the command line; RANDOM_NUMBER RANDOM_SEED RANDOM_INIT with libgfortran's values; the ...PI functions, ERFC_SCALED, OUT_OF_RANGE, SELECTED_CHAR_KIND, SELECTED_LOGICAL_KIND, SPLIT; keywords for the arguments of all intrinsic subroutines; SIZEOF of a CHARACTER variable with a length from the call, MAX and MIN of CHARACTER values, TRANSFER of CHARACTER scalars and to longer types, DATA subscripts such as IV(MAX(J, 4)). MOVE_ALLOC, CO_..., ATOMIC_... and EVENT_QUERY cannot be called in FORTRAN 77 (gfortran rejects every CALL): a final error
 
@@ -23,13 +23,9 @@ Slice C, done (ADR-060): functions whose value is an array. MATMUL (all numeric 
 
 Slice D, done (ADR-061): array sections `A(1:9:2)`, `M(I,:)`, `C(:)(2:3)` of arrays of every type and rank, dummy, adjustable and assumed-size ones included, with constant or run-time bounds and strides of either sign. As operands of expressions, arguments of all functions of slices B and C and of the inquiries, targets of assignments whatever overlaps, actual arguments (those with gaps are copied, and back after the call) also of intrinsic subroutines, items of READ, WRITE and PRINT on every kind of unit, internal files, and in DATA, also inside an implied DO. Bounds, strides, ranks and shapes are checked while compiling or when the statement runs. SIZE, SHAPE, LBOUND and UBOUND whose constant value does not fit their kind are errors
 
+Slice E, done (ADR-062): what the others left open. Functions of arrays in constant expressions: PARAMETER, bounds, CHARACTER lengths, KIND arguments, DATA, EQUIVALENCE (`PARAMETER (N=SUM(SHAPE(A)))`, `SIZE(TRANSPOSE(A),1)`, `SIZE(A(1:3))`, `COUNT(SHAPE(A).GT.3)`, `IS_CONTIGUOUS(A)`), computed by the compiler and the VM for the parser, also as bounds of adjustable arrays; chains of them are linear. A CHARACTER array expression as a format (`PRINT CSHIFT(F,1),X`, `WRITE(*,FMT=...)`, READ). REAL subscripts and section bounds in DATA that depend on implied DO variables. Subroutines, functions and dummy procedures as handlers of SIGNAL and ALARM: they run before the next statement, during SLEEP and a READ that waits; only programs with such a handler have the polls. Keywords for the arguments of all intrinsic functions, in any order
+
 Not planned in this item: WHERE, array constructors, vector subscripts, ALLOCATABLE, arrays as arguments of statement functions
-
-Also open, from slice C: these functions in constant expressions, which the parser does not fold (`PARAMETER (N=SUM(SHAPE(A)))`, `PARAMETER (N=SIZE(TRANSPOSE(A),1))`, `PARAMETER (N=SIZE(A(1:3)))`, bounds of a main program: "is not a constant"); an array expression as a format (`PRINT CSHIFT(F,1),X`). Both are errors with their line, gfortran accepts them
-
-Also open, from slice D: a REAL subscript in DATA that depends on an implied DO variable (`DATA (A(I*1.0),I=1,3)`), an error with its line; gfortran accepts it
-
-Also open, from slice A: a procedure as the handler of SIGNAL and ALARM (the VM has no point between statements at which one could run without a cost for every program; the error says so); keywords for the arguments of intrinsic functions other than KIND= and those of functions of whole arrays
 
 ## interp-const-followups
 

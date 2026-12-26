@@ -84,12 +84,6 @@ s::string literal_text(s::string_view text) {
   return out;
 }
 
-// its value depends on the bounds of its argument
-bool is_shape_inquiry(s::string_view name) {
-  return same_name(name, "SIZE") or same_name(name, "LBOUND") or
-         same_name(name, "UBOUND") or same_name(name, "SIZEOF");
-}
-
 // The GO TO of IF (L) GO TO 10, which is one conditional jump; nullptr for
 // another IF.
 const Goto* conditional_goto(const If& node) {
@@ -105,6 +99,16 @@ const Goto* conditional_goto(const If& node) {
 } // namespace
 
 Chunk Compiler::compile(const TransUnit& file) {
+  try {
+    return compile_file(file);
+  } catch (const needs_polls&) {
+    Compiler compiler(mMap);
+    compiler.mPolls = true;
+    return compiler.compile_file(file);
+  }
+}
+
+Chunk Compiler::compile_file(const TransUnit& file) {
   collect_units(file);
   measure_areas(0);
   auto main = s::find_if(mFile.begin(), mFile.end(), [](const Source& unit) {
@@ -172,6 +176,7 @@ void Compiler::emit_value(Slot value, Op op) {
 void Compiler::emit_constant(const Constant& value, FunType type) {
   switch (type.type) {
   case TY::INTEGER:
+    need_range(value, type);
     emit_value(to_slot(wrap_int(static_cast<s::int64_t>(value.integer),
                                 type.size)), Op::CONST_I);
 
@@ -241,6 +246,7 @@ void Compiler::emit_conversion(FunType from, FunType to) {
 
 // The length of the CHARACTER name.
 void Compiler::emit_length(s::string_view name, FunType type) {
+  if (type.varlen) need_value();
   if (type.varlen) return emit(Op::LENGTH, {length_ref(SymbolTable::key(name),
                                                        type)});
   check_type(type);
@@ -344,12 +350,13 @@ const Compiler::Cell& Compiler::cell(s::string_view name, FunType type) {
   if (auto it = mUnit.cells.find(name); it != mUnit.cells.end())
     return it->second;
   check_type(type);
-  place_inquired(name);
+  if (mEvaluation == nullptr) place_inquired(name);
   if (in_main()) mSession->undo.cells.emplace_back(name);
   return mUnit.cells.emplace(name, new_cell(name, type)).first->second;
 }
 
 Compiler::Cell Compiler::new_cell(s::string_view name, FunType type) {
+  if (mEvaluation != nullptr) return inquired_cell(name, type);
   auto sym = mUnit.symbols->find(name);
   bool array = sym and sym->get().is_array();
   Cell cell{type, 0, static_cast<s::uint32_t>(type.size), SCALAR, NO_REF};
@@ -508,27 +515,43 @@ void Compiler::place_inquired(s::string_view name) {
       s::vector<const ASTNode*> parts = operands(node);
       nodes.insert(nodes.end(), parts.begin(), parts.end());
       auto* call = dynamic_cast<const Call*>(node);
-      auto* var = call != nullptr and is_shape_inquiry(call->name)
-          ? dynamic_cast<const Var*>(call->arguments[0]) : nullptr;
-      if (var == nullptr) continue;
-      s::string inquired = SymbolTable::key(var->name);
-      if (dims(inquired) == nullptr or mUnit.cells.contains(inquired))
+      if (call == nullptr or call->known != nullptr or
+          not is_shape_inquiry(call->name))
         continue;
-      if (open.contains(inquired))
-        error("the declaration of " + quoted(inquired) +
-              " depends on itself");
-      waiting.push_back(s::move(inquired));
+      for (const Var* var : arrays_in(call->arguments[0])) {
+        s::string inquired = SymbolTable::key(var->name);
+        if (mUnit.cells.contains(inquired)) continue;
+        if (open.contains(inquired))
+          error("the declaration of " + quoted(inquired) +
+                " depends on itself");
+        waiting.push_back(s::move(inquired));
+      }
     }
   }
 }
 
-// Whether there is an array section in node.
-bool Compiler::has_section(const ASTNode* node) {
+// The arrays that are named without subscripts in node.
+s::vector<const Var*> Compiler::arrays_in(const ASTNode* node) const {
+  s::vector<const Var*> arrays;
   s::vector<const ASTNode*> nodes{node};
   while (not nodes.empty()) {
     const ASTNode* next = nodes.back();
     nodes.pop_back();
-    if (is_section(next)) return true;
+    if (is_array(next)) arrays.push_back(static_cast<const Var*>(next));
+    s::vector<const ASTNode*> parts = operands(next);
+    nodes.insert(nodes.end(), parts.begin(), parts.end());
+  }
+  return arrays;
+}
+
+// Whether the shape of node is not that of the arrays named in it: there is
+// a section or a function whose value is an array.
+bool Compiler::makes_shape(const ASTNode* node) const {
+  s::vector<const ASTNode*> nodes{node};
+  while (not nodes.empty()) {
+    const ASTNode* next = nodes.back();
+    nodes.pop_back();
+    if (is_section(next) or array_function(next)) return true;
     s::vector<const ASTNode*> parts = operands(next);
     nodes.insert(nodes.end(), parts.begin(), parts.end());
   }
@@ -537,32 +560,43 @@ bool Compiler::has_section(const ASTNode* node) {
 
 // Whether a bound has the same value on every entry to the unit: it names no
 // variable, but for inquiries that do not depend on its value. An assumed
-// one counts as constant.
+// one counts as constant. The parser has found the value of a function of
+// arrays if it is constant, unless they get their shape after it.
 bool Compiler::is_constant(const ASTNode* bound) const {
   auto* b = static_cast<const Bound*>(bound);
+  if (mEvaluation != nullptr)
+    return mEvaluation->env.bound(b->lower) and
+           (dynamic_cast<const Star*>(b->upper) != nullptr or
+            mEvaluation->env.bound(b->upper));
   s::vector<const ASTNode*> nodes{b->lower, b->upper};
   while (not nodes.empty()) {
     const ASTNode* node = nodes.back();
     nodes.pop_back();
-    if (auto* call = dynamic_cast<const Call*>(node))
-      if (auto info = intrinsic(call->name); info and info->get().inquiry) {
+    if (auto* call = dynamic_cast<const Call*>(node);
+        call != nullptr and call->known == nullptr) {
+      auto info = intrinsic(call->name);
+      if (info and info->get().inquiry) {
         FunType type = node_type(call->arguments[0]);
         if (type.varlen) return false;
         nodes.insert(nodes.end(), call->arguments.begin() + 1,
                      call->arguments.end());
-        if (not is_shape_inquiry(call->name)) continue;
-        if (not is_array(call->arguments[0])) {
-          // the bounds of a section may be variables
-          if (has_section(call->arguments[0])) return false;
-          continue;
+        bool shape = is_shape_inquiry(call->name) or
+                     same_name(call->name, "SHAPE");
+        if (not shape and not same_name(call->name, "IS_CONTIGUOUS")) continue;
+        if (makes_shape(call->arguments[0])) return false;
+        if (not shape) continue;
+        for (const Var* var : arrays_in(call->arguments[0])) {
+          // placed before by place_inquired
+          const Cell& cell = mUnit.cells.at(SymbolTable::key(var->name));
+          const ArrayDesc& array = mChunk.arrays[cell.array];
+          if (array.adjustable != 0 or array.open) return false;
         }
-        // placed before by place_inquired
-        auto* var = static_cast<const Var*>(call->arguments[0]);
-        const Cell& cell = mUnit.cells.at(SymbolTable::key(var->name));
-        const ArrayDesc& array = mChunk.arrays[cell.array];
-        if (array.adjustable != 0 or array.open) return false;
         continue;
       }
+      if (info and not array_dummies(call->name).empty() and
+          not arrays_in(call).empty())
+        return false;
+    }
     if (auto* v = dynamic_cast<const Var*>(node)) {
       auto sym = mUnit.symbols->find(v->name);
       if (not sym or not sym->get().is_param()) return false;
@@ -575,6 +609,8 @@ bool Compiler::is_constant(const ASTNode* bound) const {
 }
 
 Int128 Compiler::bound_value(const ASTNode* bound, s::string_view array) {
+  // is_constant found it
+  if (mEvaluation != nullptr) return *mEvaluation->env.bound(bound);
   Operand value = compile_expr(bound);
   if (value.kind != OK::CONSTANT or value.type.type != TY::INTEGER)
     unsupported("a bound of the array " + quoted(array) +
@@ -651,6 +687,14 @@ void Compiler::run_tasks(s::size_t base) {
 
     break; case EK::ARG_VALUE:
       value_argument();
+
+    break; case EK::HANDLER: {
+      s::size_t code = mChunk.code.size();
+      s::size_t depth = mDepth;
+      variable_argument(static_cast<const Var&>(*task.node));
+      emit(Op::HANDLER);
+      push_operand(FunType(TY::INTEGER, 8), code, depth);
+    }
 
     break; case EK::CALL:
       finish_call(static_cast<const Call&>(*task.node));
@@ -795,6 +839,7 @@ void Compiler::visit(const ASTNode* node) {
   if (auto* n = dynamic_cast<const Lit*>(node)) return visit_literal(*n);
   if (auto* n = dynamic_cast<const Indexing*>(node)) {
     if (has_triplet(*n)) no_scalar(n);
+    need_value();
     push_task(EK::ELEMENT, n);
     return push_subscripts(*n);
   }
@@ -928,6 +973,7 @@ double Compiler::complex_part(s::string_view text, s::size_t size) {
     if (s::isdigit(static_cast<unsigned char>(name.front()))) {
       kind = integer_constant(name).value_or(0);
     } else {
+      if (mEvaluation != nullptr) define_known(name);
       auto it = mUnit.params.find(SymbolTable::key(name));
       if (it != mUnit.params.end() and it->second)
         kind = it->second->value.integer;
@@ -940,14 +986,19 @@ void Compiler::visit_variable(const Var& node) {
   if (mData.active != nullptr)
     if (auto value = loop_value(node.name))
       return push_constant(*value, node.rtype);
+  if (mEvaluation != nullptr)
+    if (auto value = mEvaluation->env.loop(node.name))
+      return push_constant(Constant{.integer = *value}, node.rtype);
   auto sym = mUnit.symbols->find(node.name);
   if (sym and sym->get().is_param() and not is_function_dummy(node.name)) {
+    if (mEvaluation != nullptr) define_known(node.name);
     const ParamValue& param = param_value(node.name);
     return push_constant(param.value, param.type);
   }
   if (sym and sym->get().is_array())
     error("the array " + quoted(node.name) +
           " without subscripts where a scalar is needed");
+  need_value();
   push_loaded(place(cell(node.name, node.rtype)), mChunk.code.size(), mDepth);
 }
 
@@ -965,6 +1016,7 @@ void Compiler::visit_substring(const Substring& node) {
   auto* var = dynamic_cast<const Var*>(node.target);
   bool param = var != nullptr and mUnit.symbols->find(var->name) and
                mUnit.symbols->find(var->name)->get().is_param();
+  if (var != nullptr and not param) need_value();
   // of a dummy only the characters of the substring must be there
   if (var != nullptr and not param and
       cell(var->name, var->rtype).ref != NO_REF) {
@@ -993,6 +1045,10 @@ void Compiler::convert_top(FunType to) {
   if (to.type == TY::CHARACTER) return;
   if (top.kind == OK::CONSTANT) {
     Operand old = pop_operand();
+    if (to.type == TY::INTEGER and not is_integral(from) and
+        not old.hollerith and mEvaluation != nullptr and
+        not fits_truncated(old.value.re, to.size))
+      bad_constant(range_error(to.size));
     replace_constant(old,
                      old.hollerith ? hollerith_value(old, to)
                                    : convert_constant(old.value, from, to),
@@ -1396,6 +1452,29 @@ void Compiler::define_param(const Param& node) {
 // statements
 // ------------------------------------------------------------------
 
+// Whether the name alone is that of a procedure, not of a function's result.
+bool Compiler::is_procedure_name(const ASTNode* node) const {
+  auto* var = dynamic_cast<const Var*>(node);
+  if (var == nullptr or is_function_dummy(var->name)) return false;
+  s::string name = SymbolTable::key(var->name);
+  // a subroutine may name itself
+  if (mUnit.source.parameters != nullptr and
+      mUnit.source.function == nullptr and
+      name == mChunk.units[mUnit.index].name)
+    return true;
+  auto sym = mUnit.symbols->find(name);
+  return sym and sym->get().is_procedure() and
+         not mUnit.results.contains(name);
+}
+
+// From here on, or from the start of the file or block, there is a POLL
+// before each statement. Others do not pay for them.
+void Compiler::use_polls() {
+  if (mPolls) return;
+  mPolls = true;
+  throw needs_polls{};
+}
+
 // Whether a branch may go to the statement.
 bool Compiler::is_executable(const ASTNode* node) {
   return dynamic_cast<const Assign*>(node) != nullptr or
@@ -1429,6 +1508,7 @@ void Compiler::compile_body(const s::vector<ASTNode*>& body, s::size_t first) {
       mWork.push_back(task);
       if (node->line != 0) mLine = node->line;
       if (node->label != kInvalidLabel) define_label(node);
+      if (mPolls and is_executable(node)) emit_poll();
       statement(node);
     }
 
@@ -1658,6 +1738,8 @@ void Compiler::loop_end(const ASTNode* node) {
   int label = loop.terminal;
   s::uint32_t next = here();
   mLine = node->line;
+  // the body may have no statement
+  emit_poll();
   if (auto* n = dynamic_cast<const Do*>(node)) {
     emit_next(n->variable);
   } else {

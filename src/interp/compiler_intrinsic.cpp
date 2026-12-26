@@ -180,6 +180,7 @@ FunType Compiler::own_type(const ASTNode* node) {
   }
   auto* call = dynamic_cast<const Call*>(node);
   if (call == nullptr) return FunType(TY::UNKNOWN);
+  if (call->known != nullptr) return call->known->type;
   auto info = intrinsic(call->name);
   const s::vector<ASTNode*>& args = call->arguments;
   if (not info or args.empty())
@@ -231,6 +232,9 @@ void Compiler::visit_intrinsic(const Call& node, const IntrinsicInfo& info) {
       ? args.size() : s::min<s::size_t>(args.size(), info.kind_index);
   while (count > 0 and args[count - 1] == nullptr)
     --count;
+  if (uses_state(f) or is_impure(f) or f == IF::LOC or f == IF::ELAPSED or
+      f == IF::DTIME)
+    need_value();
   if (uses_state(f)) {
     auto subroutine = find_intrinsic_subroutine(name);
     return visit_system(
@@ -358,6 +362,9 @@ void Compiler::visit_intrinsic(const Call& node, const IntrinsicInfo& info) {
 
 // The value of a BOZ constant is its bits as those of type; no node is 0.
 void Compiler::push_argument(const ASTNode* node, FunType type) {
+  // of SIGNAL or ALARM: no other intrinsic takes one by value
+  if (node != nullptr and is_procedure_name(node))
+    return push_task(EK::HANDLER, node);
   if (node == nullptr) return push_task(EK::DEFAULT, nullptr, type);
   if (is_boz(node)) return push_task(EK::BOZ, node, type);
   push_visit_as(node, type);
@@ -383,6 +390,8 @@ void Compiler::finish_native(IF f, s::size_t count, FunType result) {
   FunType type = count == 0 ? FunType(TY::VOID) : first->type;
   s::size_t code = count == 0 ? mChunk.code.size() : first->code;
   s::size_t depth = count == 0 ? mDepth : first->depth;
+  if (mEvaluation != nullptr and f == IF::DIM and type.type == TY::INTEGER)
+    f = IF::DIFFERENCE;
   s::optional<s::uint32_t> index = find_native(f, type, result);
   if (not index)
     unsupported("an intrinsic function of an argument of type " +
@@ -441,10 +450,15 @@ s::optional<Constant> Compiler::fold_native(
   s::vector<Slot> slots;
   for (const Operand& arg : args) {
     values.push_back(arg.value);
+    need_range(arg.value, arg.type);
     auto [low, high] = constant_slots(arg.value, arg.type);
     slots.push_back(low);
     if (slot_count(arg.type) == 2) slots.push_back(high);
   }
+  if (mEvaluation != nullptr)
+    if (s::string fault = constant_fault(native, slots.data());
+        not fault.empty())
+      bad_constant(fault);
   if (auto value = fold_intrinsic(native.function, args[0].type, values))
     return value;
   // in REAL*8, rounded: closer to the exact value than the REAL*4 function
@@ -590,7 +604,7 @@ void Compiler::visit_system(
       push_target(args[i], dummies[i]);
       continue;
     }
-    FunType type = type_of(args[i]);
+    FunType type = is_procedure_name(args[i]) ? WIDE : type_of(args[i]);
     push_argument(args[i], type.type == TY::CHARACTER ? TEXT
                          : type.type == TY::INTEGER ? WIDE : type);
   }
@@ -756,9 +770,35 @@ void Compiler::visit_bound(
   }
   push_task(EK::CONVERT, nullptr, result);
   push_task(EK::RANGE, nullptr, result);
+  // of the section A(:, 1:N) the first extent is known without N
+  if (mEvaluation != nullptr and count > 1) {
+    auto k = constant_integer(node.arguments[1]);
+    const ArrayDesc& shape = mChunk.arrays[shape_array(node, 0)];
+    if (k and *k > 0 and static_cast<s::uint64_t>(*k) <= shape.dims.size() and
+        shape.is_fixed(static_cast<s::size_t>(*k - 1)))
+      return push_constant(Constant{.integer = bound_of(shape, what, *k)},
+                           WIDE);
+  }
   push_task(EK::BOUND, &node, WIDE, what);
   push_argument(count < 2 ? nullptr : node.arguments[1], WIDE);
   shape_array(node, 0, f != IF::LBOUND or not is_section(node.arguments[0]));
+}
+
+// SIZE, LBOUND or UBOUND, a BOUND_* value, of the dimension k, from 1, of the
+// array, which has constant bounds there.
+Int128 Compiler::bound_of(
+    const ArrayDesc& array,
+    s::uint32_t what,
+    Int128 k)
+{
+  const ArrayDim& d = array.dims[static_cast<s::size_t>(k - 1)];
+  bool empty = d.upper < d.lower;
+  switch (what) {
+  case BOUND_ONE: return 1;
+  case BOUND_LOWER: return empty ? 1 : d.lower;
+  case BOUND_UPPER: return empty ? 0 : d.upper;
+  default: return empty ? 0 : Int128{d.upper} - d.lower + 1;
+  }
 }
 
 void Compiler::finish_bound(const Call& node, s::uint32_t what) {
@@ -795,14 +835,11 @@ void Compiler::finish_bound(const Call& node, s::uint32_t what) {
         value.integer = s::min(value.integer * s::min(extent(d), LIMIT),
                                LIMIT);
     } else {
-      const ArrayDim& d = array.dims[static_cast<s::size_t>(k - 1)];
-      bool empty = d.upper < d.lower;
-      value.integer = what == BOUND_ONE ? 1
-                    : what == BOUND_LOWER ? (empty ? 1 : d.lower)
-                    : what == BOUND_UPPER ? (empty ? 0 : d.upper) : extent(d);
+      value.integer = bound_of(array, what, k);
     }
     return replace_constant(dim, value, WIDE);
   }
+  if (not array.temporary and not array.section) need_bounds(array);
   // only the VM can tell that a dimension is 0
   if (what == BOUND_EXTENT and dim.kind == OK::CONSTANT) what = BOUND_SIZE;
   emit(Op::BOUND, {index, what});
@@ -851,10 +888,10 @@ void Compiler::check_range(FunType type) const {
             wrap_int(static_cast<s::int64_t>(top.value.integer), type.size)
       : not s::isinf(top.value.re) and not s::isinf(top.value.im);
   if (not fits)
-    bad_constant("constant expression exceeds the range of " +
-                 (type.type == TY::INTEGER
-                      ? "INTEGER*" + s::to_string(type.size)
-                      : type_text(part)));
+    bad_constant(type.type == TY::INTEGER
+                     ? range_error(type.size)
+                     : "constant expression exceeds the range of " +
+                           type_text(part));
 }
 
 void Compiler::visit_transfer(const Call& node, FunType result) {
@@ -1043,8 +1080,7 @@ void Compiler::check_dummy_argument(
                    quoted(node.name);
   auto* var = dynamic_cast<const Var*>(arg);
   auto sym = var != nullptr ? mUnit.symbols->find(var->name) : s::nullopt;
-  if (dummy.name == "HANDLER" and sym and sym->get().is_procedure())
-    unsupported("a procedure as the handler of a signal");
+  if (dummy.name == "HANDLER" and is_procedure_name(arg)) return use_polls();
   if (dynamic_cast<const AltReturn*>(arg) != nullptr)
     error(what + " must not be a label");
   if (is_boz(arg) or is_hollerith(arg) or not dummy.accepts(type_of(arg)))
