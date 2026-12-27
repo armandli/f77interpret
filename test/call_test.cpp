@@ -81,9 +81,10 @@ TEST(Call, CompileErrors) {
        "line 2: the procedure 'G' is not defined in the file"},
       {{"F(X) = G(X)", "G(X) = F(X)", "Y = F(1.0)", "END"},
        "line 1: the statement function 'F' refers to itself"},
-      {{"CALL S", "END", "SUBROUTINE S", "REAL A(2,2)",
-        "PRINT *, A(TRANSPOSE(A))", "END"},
-       "line 5: an array as a subscript is not supported yet"}}, 1);
+      {{"CALL S", "END", "SUBROUTINE S", "REAL A(2,2), B(4)",
+        "PRINT *, B(TRANSPOSE(A))", "END"},
+       "line 5: a subscript must be a scalar or an array with one dimension, "
+       "not 2"}}, 1);
 }
 
 // No more than gfortran -fcheck=recursion allows.

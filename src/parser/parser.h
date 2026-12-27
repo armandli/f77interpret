@@ -784,6 +784,9 @@ protected:
     long long last;
     long long count;
   };
+  s::optional<s::vector<long long>> data_vector(
+      const ASTNode* index,
+      const Token& at) const;
   s::optional<DataSubscripts> data_subscripts(
       const ASTNode* index,
       const Bound& bound,
@@ -1163,6 +1166,9 @@ private:
   Token mEof;
   int mLabel;             // label of the current statement
   mutable int mBoundChain = 0;  // levels of the bounds being folded
+  // the vector subscripts of the DATA list being checked: the smallest and
+  // the largest value, and their number
+  mutable umap<const ASTNode*, DataSubscripts> mDataVectors;
   // where a constant must be, for errors in one with arrays; else nullptr
   mutable const Token* mConstantAt = nullptr;
   mutable bool mAnyKind = false;  // kind_free_int found a value
@@ -1171,7 +1177,11 @@ private:
   int mSlashLists = 0;    // those with (/ ... /), ended by a '/' before a ')'
   // the largest Expr::depth of the items of the array constructor so far
   int mItemDepth = 0;
-  // array constructors and uses of PARAMETER arrays or their sections so far
+  // whole arrays, sections, array constructors and references to functions that
+  // may be arrays so far; also names that a later statement may make an array
+  s::size_t mArrays = 0;
+  // of these the array constructors and uses of PARAMETER arrays or their
+  // sections
   s::size_t mConstantArrays = 0;
   bool mInterface;        // parsing the bodies of an INTERFACE block
   // interactive session: mBounds is good for the next block; a failed block

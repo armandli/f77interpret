@@ -363,11 +363,16 @@ using Slot = s::uint64_t;
      element (SUBSTR_* bits, index of the array's name). GATHER copies the    \
      elements to where they lie one after the other, which its ref stands for \
      then: if they do not already, or always; SCATTER copies those that       \
-     GATHER copied back. */                                                   \
+     GATHER copied back. SECTION_LIST takes the place of SECTION_AT if there  \
+     are arrays as subscripts (ADR-065): the number of its other operands,    \
+     those of SECTION_AT, the dimensions with an array and these arrays; then \
+     GATHER always copies, and what stores in the section finds the places of \
+     its elements when all values are there. */                               \
   F77I_OP(SECTION, 6, VARIES, 0)                                              \
   F77I_OP(SECTION_AT, 5, VARIES, 0)                                           \
   F77I_OP(GATHER, 2, 0, 0)                                                    \
   F77I_OP(SCATTER, 1, 0, 0)                                                   \
+  F77I_OP(SECTION_LIST, VARIES, VARIES, 0)                                    \
   /* PRODUCE computes the value of an intrinsic function that is an array     \
      (ADR-060): the function (IF), the temporary array that gets it, the      \
      index of a native, PRODUCE_* bits, the arrays that are its arguments, or \
@@ -508,8 +513,8 @@ struct ArrayDesc {
   // ELEMENTS, PRODUCE or BUILD gives it its shape and memory until the
   // statement ends
   bool temporary = false;
-  // a section of another array: SECTION gives it its shape and place, which
-  // the bounds here have as far as they are constant (ADR-061)
+  // a section of another array: SECTION or SECTION_LIST gives it its shape and
+  // place, which the bounds here have as far as they are constant (ADR-061)
   bool section = false;
   // a PARAMETER: its elements, which are in no storage (ADR-064), else nullptr
   s::shared_ptr<const ConstantArray> constant{};

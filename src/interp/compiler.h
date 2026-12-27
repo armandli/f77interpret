@@ -233,6 +233,19 @@ protected:
     s::array<s::uint32_t, 4> arguments{};
   };
 
+  // The subscripts of a reference that are arrays (ADR-065).
+  struct Vectors {
+    // their arrays, for the code compiled last
+    s::vector<s::uint32_t> arrays{};
+    s::uint32_t dims = 0;     // bit i: that of dimension i is one
+  };
+
+  // an operand and the number of its dimensions
+  struct Found {
+    const ASTNode* node;
+    s::size_t rank;
+  };
+
   // A node of an expression, up to operands that have one value for all
   // elements, before its operands.
   struct Part {
@@ -504,7 +517,8 @@ protected:
                               // nothing needs the variable
     // index of its expressions in DataList::ends: first, last and step of a
     // LOOP, the subscripts of an ELEMENT, of a section first, last and step
-    // of its triplets, and then its substring bounds
+    // of its triplets, for a vector subscript the index of its values in
+    // DataList::vectors, and then its substring bounds
     s::uint32_t index;
     s::uint32_t link;         // of a LOOP its NEXT and the other way round;
                               // of a section its array in DataList::shapes
@@ -533,6 +547,7 @@ protected:
     s::vector<DataLoop> loops;
     s::vector<DataCall> calls;
     s::vector<s::vector<ArrayDim>> shapes;    // of the arrays with sections
+    s::vector<s::vector<s::int64_t>> vectors; // the vector subscripts
     const DataCall* active = nullptr;         // that is computed
     // while the list is read, the variables and items of the implied DOs
     // around the next item
@@ -859,15 +874,15 @@ protected:
       s::uint32_t ref);
   void place_inquired(s::string_view name);
   s::vector<const Var*> arrays_in(const ASTNode* node) const;
-  bool makes_shape(const ASTNode* node) const;
-  bool is_constant(const ASTNode* bound) const;
+  bool makes_shape(const ASTNode* node);
+  bool is_constant(const ASTNode* bound);
   Int128 bound_value(const ASTNode* bound, s::string_view array);
   bool is_array(const ASTNode* node) const {
     auto* v = dynamic_cast<const Var*>(node);
     return v != nullptr and mUnit.symbols->is_array(v->name);
   }
   // the same, or a section of one
-  bool names_array(const ASTNode* node) const {
+  bool names_array(const ASTNode* node) {
     return is_array(node) or is_section(node);
   }
 
@@ -1001,9 +1016,32 @@ protected:
   // array sections (compiler_section.cpp)
   bool may_be_constant(const ASTNode* node) const;
   s::optional<s::int64_t> constant_integer(const ASTNode* node);
+  // A section of an array, or a substring of each element of one. The function
+  // of parser_util.h does not know those that only a vector subscript makes.
+  bool is_section(const ASTNode* node) {
+    return f77i::is_section(node) or has_vectors(node);
+  }
+  bool has_vectors(const ASTNode* node) {
+    return node != nullptr and node->may_index_arrays() and
+           vectors_of(indexing_of(node)).dims != 0;
+  }
+  Vectors& vectors_of(const Indexing& node);
+  s::size_t tree_rank(const ASTNode* node);
+  Found find_array(const ASTNode* node);
+  s::size_t function_rank(const Call& node, IF f);
+  s::optional<s::uint64_t> tree_count(const ASTNode* node);
+  s::optional<s::uint64_t> count_trips(
+      const ASTNode* first,
+      const ASTNode* last,
+      const ASTNode* step);
+  s::optional<s::int64_t> plain_integer(const ASTNode* node);
+  bool has_few_trips(const ASTNode* node);
+  void number_arrays(const Indexing& node);
   s::uint32_t describe_section(const ASTNode* node);
   void check_subscript(const ASTNode* node);
-  void check_subscripts(const Indexing& node);
+  void check_vector(const ASTNode* index);
+  void check_vector_target(const ASTNode* node);
+  s::optional<s::vector<s::int64_t>> constant_vector(const ASTNode* index);
   void push_section(const ASTNode* node);
   void push_section_place(const ASTNode* node);
   void finish_section(const ASTNode* node);
@@ -1012,15 +1050,24 @@ protected:
   // elements if they do not follow each other, or in any case; the array.
   s::uint32_t push_gathered(const ASTNode* node, bool copies = false) {
     s::uint32_t array = product_array(node);
-    if (copies or not simply_contiguous(node))
+    if (has_vectors(node)) push_vector_gather(node);
+    else if (copies or not simply_contiguous(node))
       push_task(EK::GATHER, nullptr, FunType(copies ? TY::LOGICAL : TY::VOID),
                 array);
     push_task(EK::PRODUCE, node);
     return array;
   }
-  // the array of the section node after the code that describes it
-  s::uint32_t compile_section(const ASTNode* node) {
+  // The task that copies the elements of a section with vector subscripts:
+  // the last one before anything uses them.
+  void push_vector_gather(const ASTNode* node) {
+    if (has_vectors(node))
+      push_task(EK::GATHER, nullptr, FunType(TY::VOID), product_array(node));
+  }
+  // The array of the section node after the code that describes it, and with
+  // reads set, if it has vector subscripts, copies its elements.
+  s::uint32_t compile_section(const ASTNode* node, bool reads) {
     s::size_t base = mTasks.size();
+    if (reads) push_vector_gather(node);
     push_task(EK::PRODUCE, node);
     run_tasks(base);
     return product_array(node);
@@ -1155,6 +1202,8 @@ protected:
   void add_call(const ASTNode* node);
   s::int64_t call_value(const DataCall& call);
   s::int64_t data_integer(const ASTNode* node);
+  s::vector<s::int64_t> data_vector(const ASTNode* index);
+  ConstantEnv data_env();
   // of the variable name of an implied DO of mData.active
   s::optional<Constant> loop_value(s::string_view name) const;
   IndexOp index_leaf(const ASTNode* node);
@@ -1245,7 +1294,7 @@ protected:
       bad_constant(range_error(type.size));
   }
   // the elements of an array are needed, or those of a section of it
-  void need_elements(const ASTNode* node) const {
+  void need_elements(const ASTNode* node) {
     if (mEvaluation == nullptr or not names_array(node)) return;
     auto* var = is_section(node) ? indexing_of(node).variable
                                  : static_cast<const Var*>(node);
@@ -1280,6 +1329,7 @@ protected:
   ConstantArray scalar_of(const ASTNode* node, FunType type);
   ConstantArray elements_of(const ASTNode* node, FunType type);
   s::vector<s::int64_t> integers_of(const ASTNode* node);
+  static s::vector<s::int64_t> integers_in(const ConstantArray& array);
   s::optional<s::vector<s::int64_t>> known_integers(const ASTNode* node);
   Constant known_constant(const ConstantValue& value) {
     Constant constant{.integer = value.integer, .re = value.re,
@@ -1526,6 +1576,9 @@ private:
   KeyMap<s::uint32_t> mIntrinsicUnits;      // index into Chunk::units
   umap<const ASTNode*, FunType> mTypes;     // of those the parser left UNKNOWN
   umap<const ASTNode*, Product> mProducts;
+  umap<const Indexing*, Vectors> mVectors;  // of those that may have some
+  // function_rank of references that may be arrays
+  umap<const ASTNode*, s::size_t> mRanks;
   // the elements that each trip of an implied DO in an array constructor adds;
   // 0 if that is not constant
   umap<const ASTNode*, s::uint32_t> mTripItems;

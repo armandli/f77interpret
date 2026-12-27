@@ -89,7 +89,9 @@ inline bool has_triplet(const Indexing& node) {
   return s::ranges::any_of(node.indexes->indexes, is_triplet);
 }
 
-// An array section, or a substring of each element of one.
+// An array section, or a substring of each element of one. Those without a
+// Triplet are not found: whether a subscript is an array the compiler knows
+// (Compiler::is_section).
 inline bool is_section(const ASTNode* node) {
   if (auto* sub = dynamic_cast<const Substring*>(node)) node = sub->target;
   auto* element = dynamic_cast<const Indexing*>(node);

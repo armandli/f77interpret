@@ -357,6 +357,15 @@ void VM::input_array(const s::uint32_t* ip, s::uint32_t index) {
   check_extent(ip, index);
   TY type = mChunk.arrays[index].type.type;
   InputEditor& in = *mStatement->reads;
+  if (array.list != 0) {
+    // the subscripts are read before any value
+    if (array.count != 0 and not in.failed())
+      listed_layout(ip, index).each([&](Slot at) {
+        in.item(type, size, bytes_at(at));
+        return not in.failed();
+      });
+    return;
+  }
   if (&in == &mStatement->raw_input) {
     return each_run(array, [&](unsigned char* bytes, s::size_t count) {
       in.item(type, count, bytes);

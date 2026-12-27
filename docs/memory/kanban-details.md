@@ -31,7 +31,7 @@ Not part of this item: array constructors and vector subscripts, now items of th
 
 Done (ADR-063). `(/1,2,3/)` and `[1,2,3]`, with implied DOs, array items and a type (`[REAL :: 1,2]`), wherever ADR-059 to ADR-062 allow an array expression: operands, arguments of functions and procedures, output lists, formats, right sides of assignments. Slice A of the [plan](../plans/array-constructors-and-vector-subscripts.md), which has what differs from it
 
-Left, errors with their line: constructors in constant expressions and PARAMETER arrays (done since: interp-constant-arrays); an array as a subscript (interp-vector-subscripts), `SHAPE(M([1,2],:))` included, while `SHAPE(M(IB,:))` with a variable IB is still wrong
+Left, errors with their line: constructors in constant expressions and PARAMETER arrays (done since: interp-constant-arrays); an array as a subscript, `SHAPE(M([1,2],:))` included (done since: interp-vector-subscripts)
 
 `RANDOM_SEED(PUT=...)`, the only argument of an intrinsic subroutine that is an array and only read, takes any INTEGER*4 array expression with one dimension (`PUT=S+1`, `PUT=[(I,I=1,8)]`), as in gfortran. The other array arguments get values and must be variables
 
@@ -41,11 +41,13 @@ Left, no error: `SIZE` and `LEN` of a constructor compute the items if the numbe
 
 Done (ADR-064). Constructors in constant expressions (`PARAMETER (N=SUM([4,5,6]))`, bounds, lengths, kinds, DATA) and PARAMETER arrays (`INTEGER NP(3)`, `PARAMETER (NP=[4,5,6])`, then `NP`, `NP(2)`, `NP(K)`, `NP(3:1:-2)` wherever they may be read). Slice B of the [plan](../plans/array-constructors-and-vector-subscripts.md), which has what differs from it
 
-Left: arrays as subscripts, also constant ones (`NP([1,3])`, `SIZE(M(NP,:))`), are an error with their line (interp-vector-subscripts); a constructor in a DATA subscript whose loop variable has the name of a DATA loop around it is an error, gfortran takes it if the constructor does not depend on the outer one; a REPL session with a block for each of thousands of declarations is quadratic (the symbol table copied for each block, ADR-037), for these no more than for scalar PARAMETERs
+Left: arrays as subscripts, also constant ones (`NP([1,3])`, `SIZE(M(NP,:))`), are an error with their line (done since: interp-vector-subscripts); a constructor in a DATA subscript whose loop variable has the name of a DATA loop around it is an error, gfortran takes it if the constructor does not depend on the outer one; a REPL session with a block for each of thousands of declarations is quadratic (the symbol table copied for each block, ADR-037), for these no more than for scalar PARAMETERs
 
 ## interp-vector-subscripts
 
-`A(IS)` and `M(IS,2:3)` with an array `IS`, as a value, a target, an argument, an item of READ and in DATA. Today an error, but for inquiries, which give wrong values: `SHAPE(M(IS,:))` is 4 instead of 3 4, `SIZEOF(A(IS))` the size of one element. Slice C of the [plan](../plans/array-constructors-and-vector-subscripts.md); only its tests need interp-array-constructors
+Done (ADR-065). `A(IS)`, `A(IS+1)`, `M(IS,JS)`, `M(3:1:-1,IS)`, `C(IS)(2:3)` with INTEGER or REAL arrays of one dimension as subscripts, as values, targets, arguments, items of READ and output lists, in DATA and, for PARAMETER arrays (`NP([1,3])`, `SIZE(M(NP,:))`), in constant expressions. The inquiries that gave wrong values are right: `SHAPE(M(IS,:))`, `SIZEOF(A(IS))`, `RANK(A(IS))`. Slice C of the [plan](../plans/array-constructors-and-vector-subscripts.md), which has what differs from it
+
+Left, errors with their line: a vector subscript in DATA that depends on an implied DO (gfortran rejects it, too); `CALL MVBITS(...,IB(IS),...)`, since elemental subroutines take no arrays at all. Left, no error: the subscripts of an array of which only the shape is asked are not checked (`SIZE(A(PACK(IS,L)))`) unless it has no elements; the other differences from gfortran are in ADR-065
 
 ## interp-const-followups
 

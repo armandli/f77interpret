@@ -40,7 +40,8 @@ add_executable(interp_test array_expression_test.cpp array_function_test.cpp
     real_text_test.cpp
     record_reader_test.cpp record_writer_test.cpp section_test.cpp
     session_test.cpp
-    system_test.cpp unformatted_test.cpp vm_test.cpp)
+    system_test.cpp unformatted_test.cpp vector_subscript_test.cpp
+    vm_test.cpp)
 target_include_directories(interp_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(interp_test PRIVATE
     GTest::gtest_main

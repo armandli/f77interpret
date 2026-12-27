@@ -30,11 +30,11 @@ void VM::check_shapes(
   }
 }
 
-void VM::fill_array(const s::uint32_t* ip) const {
+void VM::fill_array(const s::uint32_t* ip) {
   const Array& array = mArrays[ip[0]];
   const unsigned char* value = mStorage.get() + ip[1];
   if (array.text) value = bytes_at(load_as<Slot>(value));
-  if (array.strided) return fill_section(array, value);
+  if (array.strided) return fill_section(ip, value);
   check_extent(ip, ip[0]);
   auto bytes = static_cast<s::size_t>(array.count * array.size);
   if (bytes == 0) return;
@@ -178,7 +178,7 @@ void VM::close_elements(const s::uint32_t* ip) {
     return;
   }
   if (mLanded == 0) return;
-  if (array.strided) return scatter(ip[0], mLanded);
+  if (array.strided) return scatter(ip, ip[0], mLanded);
   s::memcpy(bytes_at(array.address), bytes_at(mLanded),
             static_cast<s::size_t>(array.count * array.size));
 }

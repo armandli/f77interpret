@@ -548,7 +548,7 @@ s::vector<const Var*> Compiler::arrays_in(const ASTNode* node) const {
 
 // Whether the shape of node is not that of the arrays named in it: there is
 // a section, a function whose value is an array or an array constructor.
-bool Compiler::makes_shape(const ASTNode* node) const {
+bool Compiler::makes_shape(const ASTNode* node) {
   s::vector<const ASTNode*> nodes{node};
   while (not nodes.empty()) {
     const ASTNode* next = nodes.back();
@@ -566,7 +566,7 @@ bool Compiler::makes_shape(const ASTNode* node) const {
 // variable, but for inquiries that do not depend on its value. An assumed
 // one counts as constant. The parser has found the value of a function of
 // arrays if it is constant, unless they get their shape after it.
-bool Compiler::is_constant(const ASTNode* bound) const {
+bool Compiler::is_constant(const ASTNode* bound) {
   auto* b = static_cast<const Bound*>(bound);
   if (mEvaluation != nullptr)
     return mEvaluation->env.bound(b->lower) and
@@ -868,7 +868,7 @@ void Compiler::visit(const ASTNode* node) {
   if (auto* n = dynamic_cast<const Var*>(node)) return visit_variable(*n);
   if (auto* n = dynamic_cast<const Lit*>(node)) return visit_literal(*n);
   if (auto* n = dynamic_cast<const Indexing*>(node)) {
-    if (has_triplet(*n)) no_scalar(n);
+    if (has_triplet(*n) or has_vectors(n)) no_scalar(n);
     if (not n->constant) need_value();
     push_task(EK::ELEMENT, n);
     return push_subscripts(*n);
@@ -1644,7 +1644,8 @@ void Compiler::statement(const ASTNode* node) {
 void Compiler::assign(const Assign& node) {
   // the kind of the target is asked once, as most are variables or elements
   auto* element = dynamic_cast<const Indexing*>(node.variable);
-  if (element != nullptr ? has_triplet(*element) : names_array(node.variable))
+  if (element != nullptr ? has_triplet(*element) or has_vectors(element)
+                         : names_array(node.variable))
     return assign_array(node.variable, node.expr);
   FunType type = node_type(node.variable);
   if (type.type == TY::CHARACTER) {

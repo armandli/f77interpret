@@ -3,9 +3,9 @@
 ```mermaid
 kanban
     open[Open]
-        interp-vector-subscripts["interp-vector-subscripts: Arrays as subscripts, read and assigned"]
     inprogress[In Progress]
     complete[Complete]
+        interp-vector-subscripts["interp-vector-subscripts: Arrays as subscripts, read and assigned"]
         interp-constant-arrays["interp-constant-arrays: Constructors in constant expressions and PARAMETER arrays"]
         interp-array-constructors["interp-array-constructors: Array constructors as run-time values"]
         interp-gnu-intrinsics["interp-gnu-intrinsics: Remaining GNU intrinsic functions and subroutines"]

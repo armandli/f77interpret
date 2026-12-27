@@ -557,7 +557,13 @@ void Compiler::add_item(const ASTNode* node) {
     item.link = static_cast<s::uint32_t>(mData.shapes.size());
     mData.shapes.push_back(array_shape(key, type, *sym->get().dims).dims);
     const s::vector<ASTNode*>& indexes = element->indexes->indexes;
+    s::uint32_t vectors = vectors_of(*element).dims;
     for (s::size_t i = 0; i < indexes.size(); ++i) {
+      if ((vectors >> i & 1) != 0) {
+        add_index(nullptr, static_cast<s::int64_t>(mData.vectors.size()));
+        mData.vectors.push_back(data_vector(indexes[i]));
+        continue;
+      }
       auto* triplet = dynamic_cast<const Triplet*>(indexes[i]);
       if (triplet == nullptr) {
         add_index(indexes[i], 0);
@@ -658,6 +664,38 @@ void Compiler::add_call(const ASTNode* node) {
     mData.calls.back().loops.push_back(variable);
 }
 
+// The values of index, a vector subscript, which are the same for all trips.
+s::vector<s::int64_t> Compiler::data_vector(const ASTNode* index) {
+  check_vector(index);
+  s::optional<ConstantArray> array;
+  try {
+    array = constant_array(*index, data_env(), FunType(TY::INTEGER, 8));
+  } catch (const compile_error& e) {
+    error(e.what());
+  }
+  if (not array) error("a vector subscript in a DATA list must be constant");
+  return integers_in(*array);
+}
+
+// What constant_value needs to know of the unit and of the implied DOs.
+ConstantEnv Compiler::data_env() {
+  return ConstantEnv{
+      *mUnit.symbols,
+      [this](const ASTNode* bound) -> s::optional<long long> {
+        if (bound == nullptr) return 1;
+        Operand value = compile_expr(bound);
+        drop(value);
+        if (value.kind != OK::CONSTANT) return s::nullopt;
+        return static_cast<long long>(value.value.integer);
+      },
+      [this](s::string_view name) -> s::optional<long long> {
+        if (mData.active == nullptr) return s::nullopt;
+        s::optional<Constant> value = loop_value(name);
+        if (not value) return s::nullopt;
+        return static_cast<long long>(value->integer);
+      }};
+}
+
 // The value of an expression in which visit() finds those of the variables of
 // the implied DOs.
 s::int64_t Compiler::call_value(const DataCall& call) {
@@ -673,22 +711,8 @@ s::int64_t Compiler::data_integer(const ASTNode* node) {
   Operand operand = compile_expr(node);
   // SIZE(A(1:I))
   if (operand.kind != OK::CONSTANT and mData.active != nullptr) {
-    ConstantEnv env{
-        *mUnit.symbols,
-        [this](const ASTNode* bound) -> s::optional<long long> {
-          if (bound == nullptr) return 1;
-          Operand value = compile_expr(bound);
-          drop(value);
-          if (value.kind != OK::CONSTANT) return s::nullopt;
-          return static_cast<long long>(value.value.integer);
-        },
-        [this](s::string_view name) -> s::optional<long long> {
-          s::optional<Constant> value = loop_value(name);
-          if (not value) return s::nullopt;
-          return static_cast<long long>(value->integer);
-        }};
     try {
-      auto value = constant_value(*node, env);
+      auto value = constant_value(*node, data_env());
       drop(operand);
       if (value)
         operand = Operand{known_constant(*value), value->type, operand.code,
@@ -848,10 +872,16 @@ void Compiler::assign_element(const DataItem& item) {
 void Compiler::assign_section(const DataItem& item) {
   // the dimensions along which the section goes
   struct Line {
+    s::uint64_t offset() const {
+      return places.empty() ? next * stride : places[next];
+    }
+
     s::uint64_t count;
     s::uint64_t stride;
+    s::vector<s::uint64_t> places{};  // of a vector subscript: the offsets
     s::uint64_t next = 0;     // element of it, from 0
   };
+  s::uint32_t vectors = vectors_of(indexing_of(item.node)).dims;
   s::vector<Line> lines;
   const s::vector<ArrayDim>& dims = mData.shapes[item.link];
   const Indexing& element = indexing_of(item.node);
@@ -859,7 +889,15 @@ void Compiler::assign_section(const DataItem& item) {
   s::size_t index = item.index;
   bool empty = false;
   for (s::size_t i = 0; i < dims.size() and not empty; ++i) {
-    if (is_triplet(element.indexes->indexes[i])) {
+    if ((vectors >> i & 1) != 0) {
+      const s::vector<s::int64_t>& values =
+          mData.vectors[static_cast<s::size_t>(index_value(index++))];
+      Line line{values.size(), 0};
+      for (s::int64_t subscript : values)
+        line.places.push_back(subscript_offset(item, dims[i], subscript));
+      empty = values.empty();
+      lines.push_back(s::move(line));
+    } else if (is_triplet(element.indexes->indexes[i])) {
       s::int64_t step = index_value(index + 2);
       if (step == 0) error("the stride of a section in a DATA list is zero");
       s::uint64_t count =
@@ -877,6 +915,11 @@ void Compiler::assign_section(const DataItem& item) {
   index = item.index;
   s::size_t line = 0;
   for (s::size_t i = 0; i < dims.size(); ++i) {
+    if ((vectors >> i & 1) != 0) {
+      ++index;
+      ++line;
+      continue;
+    }
     s::int64_t first = index_value(index);
     start += subscript_offset(item, dims[i], first);
     if (is_triplet(element.indexes->indexes[i])) {
@@ -893,18 +936,18 @@ void Compiler::assign_section(const DataItem& item) {
   // elements that follow each other take their values at once
   FunType type = item.cell.type;
   s::uint64_t dense = 1;
-  if (lines.front().stride == type.size and
+  if (lines.front().places.empty() and lines.front().stride == type.size and
       dynamic_cast<const Substring*>(item.node) == nullptr)
     dense = s::exchange(lines.front().count, 1);
-  // no overflow: the array has as many elements
+  // of a vector subscript there may be more than the array has elements
   s::uint64_t steps = 1;
   for (const Line& along : lines)
-    steps *= along.count;
+    if (__builtin_mul_overflow(steps, along.count, &steps)) steps = UINT64_MAX;
   count_steps(steps, "sections");
   while (true) {
     s::uint64_t offset = start;
     for (const Line& along : lines)
-      offset += along.next * along.stride;
+      offset += along.offset();
     if (dense != 1) assign(item, offset, type, dense);
     else assign_part(item, offset, index);
     s::size_t next = 0;

@@ -177,7 +177,7 @@ classDiagram
             +take_children(out vector~ASTNode*~) void virtual
             +is_triplet() bool virtual
             +is_constructor() bool virtual
-            +indexes_constructor() bool virtual
+            +may_index_arrays() bool virtual
             #delete_children() void
             #take(out vector~ASTNode*~, child T*)$ void
             #take_all(out vector~ASTNode*~, list vector~ASTNode*~)$ void
@@ -545,11 +545,12 @@ classDiagram
             +Var* variable
             +IndexList* indexes
             +FunType rtype
+            +bool arrays
             +bool constructs
             +bool constant
             +Indexing(variable Var*, indexes IndexList*, rtype FunType, label int)
             +~Indexing() override
-            +indexes_constructor() bool override
+            +may_index_arrays() bool override
             +is_param_element() bool override
         }
         class Decl {
@@ -965,6 +966,9 @@ classDiagram
             -size_t mExprDepth
             -bool mParamValue
             -long long mDataBudget
+            -umap~const ASTNode*, DataSubscripts~ mDataVectors
+            -size_t mArrays
+            -size_t mConstantArrays
             -size_t mLengthAt
             -int mLabel
             -int mBoundChain
@@ -972,7 +976,6 @@ classDiagram
             -int mOpenConstructors
             -int mSlashLists
             -int mItemDepth
-            -size_t mConstructors
             -bool mInterface
             -bool mBoundsKept
             -bool mExecStmt
@@ -1149,6 +1152,7 @@ classDiagram
             #check_const_range(value ASTNode*, target FunType, at Token, what string_view) void
             #check_data_bounds(item ASTNode*, env ConstEnv, at Token, corners bool) void
             #data_runs(item ASTNode*, env ConstEnv, at Token) optional~vector~DataRun~~
+            #data_vector(index ASTNode*, at Token) optional~vector~long long~~
             #data_subscripts(index ASTNode*, bound Bound, env ConstEnv, at Token) optional~DataSubscripts~
             #data_count(element Indexing, env ConstEnv, at Token) optional~long long~
             #parse_subscript() Expr
@@ -1768,7 +1772,24 @@ classDiagram
         #constant_integer(node ASTNode*) optional~int64_t~
         #describe_section(node ASTNode*) uint32_t
         #check_subscript(node ASTNode*) void
-        #check_subscripts(node Indexing) void
+        #is_section(node ASTNode*) bool
+        #has_vectors(node ASTNode*) bool
+        #vectors_of(node Indexing) Vectors
+        #tree_rank(node ASTNode*) size_t
+        #find_array(node ASTNode*) Found
+        #function_rank(node Call, f IF) size_t
+        #tree_count(node ASTNode*) optional~uint64_t~
+        #count_trips(first ASTNode*, last ASTNode*, step ASTNode*) optional~uint64_t~
+        #plain_integer(node ASTNode*) optional~int64_t~
+        #has_few_trips(node ASTNode*) bool
+        #number_arrays(node Indexing) void
+        #constant_vector(index ASTNode*) optional~vector~int64_t~~
+        #integers_in(array ConstantArray)$ vector~int64_t~
+        #check_vector(index ASTNode*) void
+        #check_vector_target(node ASTNode*) void
+        #push_vector_gather(node ASTNode*) void
+        #data_vector(index ASTNode*) vector~int64_t~
+        #data_env() ConstantEnv
         #is_product(node ASTNode*) bool
         #describe_constructor(node ArrayConstructor) uint32_t
         #item_count(node ArrayConstructor, type FunType) uint64_t
@@ -1789,7 +1810,7 @@ classDiagram
         #finish_section_place(node ASTNode*) void
         #push_gathered(node ASTNode*, copies bool) uint32_t
         #push_scatter(node ASTNode*) void
-        #compile_section(node ASTNode*) uint32_t
+        #compile_section(node ASTNode*, reads bool) uint32_t
         #simply_contiguous(node ASTNode*) bool
         #assign_section(item DataItem) void
         #assign_part(item DataItem, offset uint64_t, index size_t) void
@@ -1824,6 +1845,8 @@ classDiagram
         -KeyMap~uint32_t~ mIntrinsicUnits
         -umap~const ASTNode*, FunType~ mTypes
         -umap~const ASTNode*, Product~ mProducts
+        -umap~const Indexing*, Vectors~ mVectors
+        -umap~const ASTNode*, size_t~ mRanks
         -umap~const ASTNode*, uint32_t~ mTripItems
         -vector~Build~ mBuilds
         -vector~Trips~ mTrips
@@ -1859,6 +1882,14 @@ classDiagram
         +umap~const ASTNode*, Operand~ shared
         +uint32_t cells
         +uint32_t start
+    }
+    class Vectors {
+        +vector~uint32_t~ arrays
+        +uint32_t dims
+    }
+    class Found {
+        +ASTNode* node
+        +size_t rank
     }
     class Product {
         +uint32_t array
@@ -2010,6 +2041,7 @@ classDiagram
         +vector~IndexOp~ ops
         +vector~DataLoop~ loops
         +vector~DataCall~ calls
+        +vector~vector~int64_t~~ vectors
         +const DataCall* active
         +const ASTNode* value
         +uint64_t left
@@ -2475,10 +2507,17 @@ classDiagram
         #layout(ip uint32_t*, index uint32_t) Layout
         #may_store(to uint32_t, from uint32_t) bool
         #dense_layout(array Array, address Slot) Layout
-        #scatter(index uint32_t, from Slot) void
+        #scatter(ip uint32_t*, index uint32_t, from Slot) void
         #open_section(ip uint32_t*, at Slot*) void
         #place_section(ip uint32_t*, at Slot*) void
         #settle_section(ip uint32_t*) void
+        #cut_section(ip uint32_t*, index uint32_t, parent uint32_t, given uint32_t, at Slot*) void
+        #open_list_section(ip uint32_t*, at Slot*) void
+        #listed_layout(ip uint32_t*, index uint32_t) ListedLayout
+        #check_vectors(ip uint32_t*) void
+        #each_subscript(ip uint32_t*, vector uint32_t, from uint32_t, dim uint32_t, extent Slot, work Work) void
+        #gather_listed(ip uint32_t*) void
+        #copy_listed(ip uint32_t*) void
         #gather(ip uint32_t*) void
         #begin_build(ip uint32_t*) void
         #grow_build(ip uint32_t*, index uint32_t, count uint64_t) void
@@ -2490,7 +2529,7 @@ classDiagram
         #reserve_trips(ip uint32_t*, limits Slot*) void
         #mark_trip(ip uint32_t*) void
         #free_trip(ip uint32_t*) void
-        #fill_section(array Array, value unsigned char*) void
+        #fill_section(ip uint32_t*, value unsigned char*) void
         #copy_section(ip uint32_t*) void
         #open_rows(ip uint32_t*, destination Slot) void
         #copy_address(index uint32_t) Slot
@@ -2556,6 +2595,7 @@ classDiagram
         +uint32_t rank
         +bool text
         +bool strided
+        +uint32_t list
     }
     class Layout {
         +Slot address
@@ -2574,6 +2614,14 @@ classDiagram
         -uint32_t mRank
         -uint64_t[] mNext
     }
+    class ListedLayout {
+        +distance(dim uint32_t, i uint64_t) Slot
+        +each(work Work) void
+        +Slot address
+        +const ArrayDim* dims
+        +uint32_t rank
+        +uint32_t lists
+    }
     class ElementPlaces {
         +at(i uint64_t) Slot
         +Slot address
@@ -2585,6 +2633,8 @@ classDiagram
         +subscript_count(first int64_t, last int64_t, step int64_t) uint64_t
         +move_elements(to Layout, from Layout, shape ArrayDim*, rank uint32_t, size uint64_t) void
         +stores_apart(to Layout, to_size uint64_t, from Layout, size uint64_t, shape ArrayDim*, rank uint32_t) bool
+        +gather_elements(from ListedLayout, to Slot, size uint64_t) void
+        +scatter_elements(to ListedLayout, from Slot, step uint64_t, size uint64_t) void
     }
     class Disassembler {
         +Disassembler(chunk Chunk)
@@ -2660,6 +2710,7 @@ classDiagram
     VM --> Rows : loops over sections
     VM --> Layout : places of the arrays of a loop
     VM --> array_layout_h : overlaps, copies of sections
+    VM --> ListedLayout : sections with vector subscripts
     Compiler --> array_layout_h : extents of sections
     InternalReader --> ElementPlaces : records with gaps
     InternalWriter --> ElementPlaces : records with gaps

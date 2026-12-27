@@ -18,6 +18,7 @@ namespace f77i {
 Expr Parser::parse_constructor() {
   const Token& open = peek();
   bool slashes = not accept(TT::LBRACKET);
+  ++mArrays;
   ++mConstantArrays;
   if (slashes) mPos += 2;
   auto node = s::make_unique<ArrayConstructor>();

@@ -57,8 +57,9 @@ void Compiler::io_statement(const IoStmt& node) {
   if (unit_waits)
     emit(type_of(target).type == TY::CHARACTER ? Op::INTERNAL : Op::UNIT);
   else if (target != nullptr and names_array(target))
-    emit(Op::INTERNAL_ARRAY, {is_section(target) ? compile_section(target)
-                                                 : array_index(*target)});
+    emit(Op::INTERNAL_ARRAY, {is_section(target)
+                                  ? compile_section(target, false)
+                                  : array_index(*target)});
   emit(input ? Op::IN_BEGIN : Op::OUT_BEGIN, {handled_errors(node)});
   free_temps();
   push_stmt(SK::IO_END, &node);
@@ -152,6 +153,9 @@ bool Compiler::io_unit(const ASTNode* unit, int standard) {
   if (unit == nullptr or dynamic_cast<const Star*>(unit) != nullptr)
     return false;
   if (type_of(unit).type == TY::CHARACTER) {
+    // gfortran: "Internal unit with vector subscript at (1)"
+    if (has_vectors(unit))
+      error("an internal file must not have an array as a subscript");
     if (names_array(unit)) return false;
     compile_expr(unit);
     return true;
@@ -175,6 +179,9 @@ void Compiler::io_format(const IoStmt& node, const IoSpec& spec) {
   }
   if (value == nullptr) return emit(Op::FORMAT, {format_index(spec.target)});
   FunType type = type_of(value);
+  if (type.type != TY::CHARACTER and is_section(value))
+    error("a format that is an array section must be CHARACTER, not " +
+          type_text(type));
   if (names_array(value) or
       (type.type == TY::CHARACTER and first_array(value) != NO_ARRAY)) {
     s::size_t base = mTasks.size();
@@ -198,6 +205,7 @@ void Compiler::io_format(const IoStmt& node, const IoSpec& spec) {
 
 // Leaves the Ref of a variable or array element on the value stack.
 void Compiler::compile_ref(const ASTNode* variable) {
+  if (is_section(variable)) no_scalar(variable);
   s::size_t base = mTasks.size();
   push_task(EK::ARGUMENT, variable);
   run_tasks(base);
@@ -281,7 +289,8 @@ void Compiler::io_item(const IoStmt& node, const ASTNode* item) {
 
 void Compiler::input_item(const ASTNode* item) {
   if (is_section(item)) {
-    emit(Op::IN_ARRAY, {compile_section(item)});
+    check_vector_target(item);
+    emit(Op::IN_ARRAY, {compile_section(item, false)});
     return free_temps();
   }
   if (is_array(item)) {
@@ -301,7 +310,7 @@ void Compiler::input_item(const ASTNode* item) {
 
 void Compiler::output_item(const ASTNode* item) {
   if (is_section(item)) {
-    emit(Op::OUT_ARRAY, {compile_section(item)});
+    emit(Op::OUT_ARRAY, {compile_section(item, true)});
     return free_temps();
   }
   if (is_array(item)) {

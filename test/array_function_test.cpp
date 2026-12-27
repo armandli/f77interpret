@@ -166,8 +166,6 @@ TEST(ArrayFunction, CompileErrors) {
       {"PRINT *, SUM(M, 1) + SUM(M, 2)",
        "the shapes of the value of SUM and the value of SUM differ: 3 and 2 "
        "elements in dimension 1"},
-      {"PRINT *, IA(MAXLOC(IA))",
-       "an array as a subscript is not supported yet"},
       {"PRINT *, SPREAD(RESHAPE(IA, (IB)), 4, 1)",
        "the value of SPREAD has no dimension 4"},
       {"PRINT *, MAXVAL(MAXLOC(IA), 2)",

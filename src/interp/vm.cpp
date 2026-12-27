@@ -1154,8 +1154,14 @@ int VM::execute(Slot* top) {
 
   F77I_NEXT(); on_SCATTER:
     if (arrays[*ip].strided)
-      scatter(*ip, refs[mChunk.arrays[*ip].ref].address);
+      scatter(ip, *ip, refs[mChunk.arrays[*ip].ref].address);
     ++ip;
+
+  F77I_NEXT(); on_SECTION_LIST:
+    top -= arrays[ip[2]].rank - s::popcount(ip[3]) - s::popcount(ip[6]) +
+           s::popcount(ip[4]);
+    open_list_section(ip, top);
+    ip += 1 + ip[0];
 
   F77I_NEXT(); on_PRODUCE:
     top -= product_slots(static_cast<IF>(*ip));

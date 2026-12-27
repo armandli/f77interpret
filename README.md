@@ -72,8 +72,6 @@ sequential and direct access files, formatted and unformatted (`OPEN`,
 `CLOSE`, `INQUIRE`, `REWIND`, `BACKSPACE`, `ENDFILE`, `REC=`, `RECL=`,
 `IOSTAT=`, `ERR=`, `END=`), with the values and bytes of gfortran; unformatted
 files can be exchanged with its programs.
-Not implemented yet, and reported with their line before anything runs:
-vector subscripts (`A(IX)` with an array `IX`).
 
 The exit status is the `STOP` code (0 without one), 1 for syntax errors and
 unsupported features, and 70 for run-time errors, which name the line and,

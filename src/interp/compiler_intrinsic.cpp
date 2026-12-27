@@ -312,6 +312,7 @@ void Compiler::visit_intrinsic(const Call& node, const IntrinsicInfo& info) {
     if (f != IF::LOC or not is_section(args[0]))
       return push_task(EK::ARGUMENT, args[0]);
     push_task(EK::ARRAY_REF, args[0], result, product_array(args[0]));
+    push_vector_gather(args[0]);
     return push_task(EK::PRODUCE, args[0]);
 
   case IF::ATAN: case IF::ATAND: case IF::ATANPI:

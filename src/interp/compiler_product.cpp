@@ -58,8 +58,8 @@ s::uint32_t Compiler::product_array(const ASTNode* node) {
     mProducts.emplace(node, Product{.array = array});
     return array;
   }
-  if (node != nullptr and node->indexes_constructor())
-    check_subscripts(indexing_of(node));
+  if (node != nullptr and node->may_index_arrays())
+    number_arrays(indexing_of(node));
   if (not is_product(node)) return NO_ARRAY;
   s::vector<const ASTNode*> open{node};
   while (not open.empty()) {

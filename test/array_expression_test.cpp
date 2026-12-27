@@ -124,8 +124,9 @@ TEST(ArrayExpression, WhereAScalarIsNeeded) {
        "line 2: the array 'K' without subscripts where a scalar is needed"},
       {{"REAL A(3)", "PRINT *, RANK(A + 1)"},
        "line 2: the argument of RANK must be a variable"},
-      {{"INTEGER K(3)", "REAL A(3)", "A(K) = 1"},
-       "line 3: an array as a subscript is not supported yet"}});
+      {{"INTEGER K(3)", "REAL A(3)", "A(K:3) = 1"},
+       "line 3: the bounds and the stride of an array section must be "
+       "scalars"}});
 }
 
 TEST(ArrayExpression, AssumedSizeArraysHaveNoShape) {
