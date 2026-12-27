@@ -405,9 +405,13 @@ Compiler::StepNeeds Compiler::step_needs(const EntryStep& step) {
       nodes.push_back(bound->upper);
     }
   mLine = step.line;
+  uset<const ASTNode*> bound;
+  for (const ASTNode* node : nodes)
+    bound.merge(loop_variables(node));
   while (not nodes.empty()) {
     const ASTNode* node = nodes.back();
     nodes.pop_back();
+    if (bound.contains(node)) continue;
     s::vector<const ASTNode*> parts = operands(node);
     nodes.insert(nodes.end(), parts.begin(), parts.end());
     if (auto* element = dynamic_cast<const Indexing*>(node))
@@ -770,13 +774,16 @@ void Compiler::argument(const ASTNode* node) {
   auto* paren = dynamic_cast<const UnaryOp*>(node);
   bool copies = paren != nullptr and paren->op == UOP::PAREN and
                 is_section(paren->expr);
+  const ASTNode* section = copies ? paren->expr : node;
   if (copies or is_section(node)) {
     push_task(EK::ARRAY_REF, node);
     s::size_t task = mTasks.size() - 1;
-    mTasks[task].count = push_gathered(copies ? paren->expr : node, copies);
+    mTasks[task].count = push_gathered(
+        section, copies or indexing_of(section).constant);
     return;
   }
-  if (auto* n = dynamic_cast<const Indexing*>(node)) {
+  if (auto* n = dynamic_cast<const Indexing*>(node);
+      n != nullptr and not n->constant) {
     push_task(EK::ARG_ELEMENT, n);
     return push_subscripts(*n);
   }
@@ -789,6 +796,7 @@ void Compiler::argument(const ASTNode* node) {
   if (auto* n = dynamic_cast<const UnaryOp*>(node);
       n != nullptr and n->op == UOP::PAREN and is_array(n->expr)) {
     auto& var = static_cast<const Var&>(*n->expr);
+    if (is_constant_array(var.name)) return constant_argument(var);
     if (mUnit.refs.contains(SymbolTable::key(var.name))) {
       variable_argument(var);
     } else {
@@ -817,6 +825,7 @@ void Compiler::variable_argument(const Var& node) {
                                                               node.rtype));
   s::string name = SymbolTable::key(node.name);
   auto sym = mUnit.symbols->find(name);
+  if (sym and sym->get().is_constant_array()) return constant_argument(node);
   if (sym and sym->get().is_param()) {
     push_task(EK::ARG_VALUE, &node);
     return push_task(EK::VISIT, &node);
@@ -846,6 +855,16 @@ void Compiler::variable_argument(const Var& node) {
     return emit(Op::ARG_UNIT, {unit});
   }
   cell_argument(cell(name, node.rtype));
+}
+
+// A copy of the elements of a PARAMETER: the procedure may change it.
+void Compiler::constant_argument(const Var& node) {
+  s::uint32_t index = array_index(node);
+  emit(Op::ARRAY_DATA, {index});
+  emit(Op::DROP);
+  emit(Op::ARG_ELEM, {index});
+  emit(Op::ARG_COPY);
+  mTemps = true;
 }
 
 void Compiler::cell_argument(const Cell& cell) {

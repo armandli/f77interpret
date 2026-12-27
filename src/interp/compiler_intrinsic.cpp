@@ -304,7 +304,10 @@ void Compiler::visit_intrinsic(const Call& node, const IntrinsicInfo& info) {
 
   // their argument is a Ref
   case IF::LOC: case IF::ELAPSED: case IF::DTIME:
-    if (f != IF::LOC) push_scatter(args[0]);
+    if (f != IF::LOC) {
+      check_time_argument(node);
+      push_scatter(args[0]);
+    }
     push_ref_function(f, result, 0);
     if (f != IF::LOC or not is_section(args[0]))
       return push_task(EK::ARGUMENT, args[0]);
@@ -695,6 +698,13 @@ void Compiler::visit_inquiry(
   push_constant(constant, result);
 }
 
+// ETIME and DTIME store in their first argument.
+void Compiler::check_time_argument(const Call& node) const {
+  const ASTNode* times = node.arguments[0];
+  if (is_variable_node(times) and not may_define(times))
+    error("argument 1 of " + quoted(node.name) + " must be a variable");
+}
+
 void Compiler::visit_len(const ASTNode* node, FunType result) {
   FunType type = type_of(node);
   if (type.type == TY::CHARACTER and not type.varlen) {
@@ -1027,6 +1037,7 @@ bool Compiler::intrinsic_call(const Call& node) {
     store_result(node, 0, FunType(TY::REAL));
   } else if (name == "ETIME" or name == "DTIME") {
     s::size_t base = mTasks.size();
+    check_time_argument(node);
     push_scatter(args[0]);
     push_ref_function(name == "ETIME" ? IF::ELAPSED : IF::DTIME,
                       FunType(TY::REAL), 0);
@@ -1095,7 +1106,6 @@ void Compiler::check_dummy_argument(
   s::string what = "argument " + s::to_string(i + 1) + " of " +
                    quoted(node.name);
   auto* var = dynamic_cast<const Var*>(arg);
-  auto sym = var != nullptr ? mUnit.symbols->find(var->name) : s::nullopt;
   if (dummy.name == "HANDLER" and is_procedure_name(arg)) return use_polls();
   if (dynamic_cast<const AltReturn*>(arg) != nullptr)
     error(what + " must not be a label");
@@ -1104,7 +1114,7 @@ void Compiler::check_dummy_argument(
           (is_boz(arg) or is_hollerith(arg)
                ? "" : ", not " + type_text(type_of(arg))));
   if (dummy.use != DU::VALUE and dummy.use != DU::INPUT and
-      (not is_variable_node(arg) or (sym and sym->get().is_param())))
+      not may_define(arg))
     error(what + " must be a variable");
   if (dummy.any_shape) {
     if (is_array(arg) and mChunk.arrays[shape_array(node, i)].open)
@@ -1191,12 +1201,9 @@ void Compiler::subroutine_argument(
 void Compiler::store_result(const Call& node, s::size_t i, FunType type) {
   const ASTNode* variable = node.arguments[i];
   FunType to = type_of(variable);
-  auto* var = dynamic_cast<const Var*>(variable);
-  auto sym = var != nullptr ? mUnit.symbols->find(var->name) : s::nullopt;
   bool same = to.type == type.type or
               (type.type == TY::REAL and to.type == TY::DOUBLE);
-  if (not is_variable_node(variable) or names_array(variable) or not same or
-      (sym and sym->get().is_param()))
+  if (not may_define(variable) or names_array(variable) or not same)
     error("argument " + s::to_string(i + 1) + " of " + quoted(node.name) +
           " must be " + (type.type == TY::REAL ? "a REAL" : "an INTEGER") +
           " variable");

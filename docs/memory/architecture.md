@@ -454,6 +454,12 @@ classDiagram
             +double im
             +string text
         }
+        class ConstantArray {
+            +vector~Dim~ dims
+            +vector~char~ bytes
+            +size_t count
+            +FunType type
+        }
         class Param {
             +string_view name
             +ASTNode* value
@@ -461,6 +467,7 @@ classDiagram
             +optional~double~ real_value
             +optional~double~ imag_value
             +unique_ptr~const ConstantValue~ known
+            +shared_ptr~const ConstantArray~ array
             +FunType type
             +bool any_kind
             +Param(name string_view, value ASTNode*, type FunType, label int)
@@ -539,9 +546,11 @@ classDiagram
             +IndexList* indexes
             +FunType rtype
             +bool constructs
+            +bool constant
             +Indexing(variable Var*, indexes IndexList*, rtype FunType, label int)
             +~Indexing() override
             +indexes_constructor() bool override
+            +is_param_element() bool override
         }
         class Decl {
             +FunType type
@@ -1391,6 +1400,7 @@ classDiagram
         +bool open
         +bool temporary
         +bool section
+        +shared_ptr~const ConstantArray~ constant
     }
     class View {
         +at(i uint64_t) unsigned char*
@@ -1568,6 +1578,8 @@ classDiagram
     class constant_value_h {
         <<function>>
         +constant_value(node ASTNode, env ConstantEnv) optional~ConstantValue~
+        +constant_array(node ASTNode, env ConstantEnv, type FunType) optional~ConstantArray~
+        +element_value(array ConstantArray, i size_t) ConstantValue
     }
     class exact_h {
         <<functions>>
@@ -1649,6 +1661,7 @@ classDiagram
         +Compiler(map SourceMap*)
         +compile(file TransUnit) Chunk
         +constant_value(node ASTNode, env ConstantEnv)$ optional~ConstantValue~
+        +constant_array(node ASTNode, env ConstantEnv, type FunType)$ optional~ConstantArray~
         +begin_session(storage uint64_t) void
         +chunk() const Chunk&
         +define_units(units vector~const ASTNode*~, main Prog) void
@@ -2613,6 +2626,9 @@ classDiagram
     ByteStream ..> signal_queue_h : waits for input
     Parser --> constant_value_h : constants with arrays
     constant_value_h ..> ConstantEnv
+    constant_value_h ..> ConstantArray : elements of a PARAMETER
+    Param --> ConstantArray : array, shared with the chunk
+    ArrayDesc --> ConstantArray : constant
     constant_value_h ..> Compiler : one for the expression
     constant_value_h ..> VM : runs its code
     Compiler --> Evaluation : of constant_value

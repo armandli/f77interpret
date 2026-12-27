@@ -75,6 +75,10 @@ struct VM : private NativeEnv {
   // are there as long as the VM. INTEGER arithmetic that does not fit its kind
   // is an error instead of wrapping around.
   const Slot* evaluate();
+  // the dimensions that the array index of the chunk has now
+  s::span<const ArrayDim> dims(s::uint32_t index) const {
+    return {mArrays[index].dims, mArrays[index].rank};
+  }
 
   // An interactive session: one VM, made while the chunk is empty.
   // The bytes of static storage the program may use. All of them have an

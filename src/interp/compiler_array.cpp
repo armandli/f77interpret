@@ -432,7 +432,7 @@ bool Compiler::visit_element(const ASTNode* node) {
   s::uint32_t index = element_array(node);
   auto cursor = loop.cursors.find(index);
   if (index == NO_ARRAY or cursor == loop.cursors.end()) return false;
-  if (names_array(node)) need_value();
+  need_elements(node);
   const ArrayDesc& array = mChunk.arrays[index];
   load_element(cursor->second, array.type, array.ref);
   return true;
@@ -559,7 +559,7 @@ s::uint32_t Compiler::push_array(
     FunType own = type_of(node);
     if (own.type == type.type and
         (own.type == TY::CHARACTER or own.size == type.size)) {
-      if (names_array(node)) need_value();
+      need_elements(node);
       if (is_array(node)) return array_index(*node);
       if (dense and is_section(node)) return push_gathered(node);
       push_task(EK::PRODUCE, node);

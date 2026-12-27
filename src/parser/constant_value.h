@@ -1,12 +1,16 @@
 #ifndef F77INTERPRET_PARSER_CONSTANT_VALUE_H
 #define F77INTERPRET_PARSER_CONSTANT_VALUE_H
 
+#include <cstddef>
+
 #include <functional>
 #include <optional>
 #include <string_view>
 
 #include <alias.h>
 #include <ast.h>
+#include <constant_array.h>
+#include <fun_type.h>
 #include <symbol_table.h>
 
 namespace f77i {
@@ -28,6 +32,17 @@ struct ConstantEnv {
 s::optional<ConstantValue> constant_value(
     const ASTNode& node,
     const ConstantEnv& env);
+
+// The same for the value of a PARAMETER that is an array: that of node, an
+// array or a scalar, converted to type; texts keep their own length. An INTEGER
+// that its kind or type cannot hold is an error.
+s::optional<ConstantArray> constant_array(
+    const ASTNode& node,
+    const ConstantEnv& env,
+    FunType type);
+
+// The element i of array, from 0 in column-major order.
+ConstantValue element_value(const ConstantArray& array, s::size_t i);
 
 } // namespace f77i
 

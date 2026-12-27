@@ -74,6 +74,11 @@ struct Compiler {
   static s::optional<ConstantValue> constant_value(
       const ASTNode& node,
       const ConstantEnv& env);
+  // f77i::constant_array
+  static s::optional<ConstantArray> constant_array(
+      const ASTNode& node,
+      const ConstantEnv& env,
+      FunType type);
 
 protected:
   // thrown where the value of a constant expression needs one that is none
@@ -817,6 +822,7 @@ protected:
   void finish_function(const Call& node);
   void argument(const ASTNode* node);
   void variable_argument(const Var& node);
+  void constant_argument(const Var& node);
   void cell_argument(const Cell& cell);
   void element_argument(const Indexing& node);
   void substring_argument(const Substring& node);
@@ -1022,7 +1028,8 @@ protected:
   // The task that copies what push_gathered copied back, if node is a
   // section: it goes before that of the use.
   void push_scatter(const ASTNode* node) {
-    if (is_section(node) and not simply_contiguous(node))
+    if (is_section(node) and not indexing_of(node).constant and
+        not simply_contiguous(node))
       push_task(EK::SCATTER, nullptr, FunType(TY::VOID), product_array(node));
   }
   bool simply_contiguous(const ASTNode* node);
@@ -1081,6 +1088,7 @@ protected:
   void push_target(const ASTNode* node, const DummyInfo& dummy);
   void finish_target(const ASTNode* node, s::size_t form);
   void visit_inquiry(s::string_view name, const ASTNode* node, FunType result);
+  void check_time_argument(const Call& node) const;
   void visit_len(const ASTNode* node, FunType result);
   void push_array_text(const ASTNode* node, bool dense = true);
   void visit_sizeof(const Call& node, FunType result);
@@ -1168,7 +1176,10 @@ protected:
   bool next_value();
   void convert_value(FunType type);
   Operand data_value(const ASTNode* node);
-  Constant in_range(const Operand& operand, FunType type) const;
+  Constant in_range(
+      const Operand& operand,
+      FunType type,
+      s::string_view what) const;
   void blank_element(
       const DataItem& item,
       s::uint64_t offset,
@@ -1233,11 +1244,41 @@ protected:
         not fits_integer(value.integer, type.size))
       bad_constant(range_error(type.size));
   }
+  // the elements of an array are needed, or those of a section of it
+  void need_elements(const ASTNode* node) const {
+    if (mEvaluation == nullptr or not names_array(node)) return;
+    auto* var = is_section(node) ? indexing_of(node).variable
+                                 : static_cast<const Var*>(node);
+    if (not is_constant_array(var->name)) need_value();
+  }
+  // a variable, an element of an array or a part of one, not of a PARAMETER
+  bool may_define(const ASTNode* node) const {
+    if (not is_variable_node(node)) return false;
+    if (auto* sub = dynamic_cast<const Substring*>(node)) node = sub->target;
+    if (auto* element = dynamic_cast<const Indexing*>(node))
+      return not element->constant;
+    auto sym = mUnit.symbols->find(static_cast<const Var*>(node)->name);
+    return not sym or not sym->get().is_param();
+  }
+  bool is_constant_array(s::string_view name) const {
+    auto sym = mUnit.symbols->find(name);
+    return sym and sym->get().is_constant_array() and
+           not is_function_dummy(name);
+  }
+  template <typename Value, typename Compute>
+  static s::optional<Value> evaluate(
+      const ASTNode& node,
+      const ConstantEnv& env,
+      Compute compute);
+  Cell constant_cell(s::string_view name, const Param& param);
+  bool constant_element(const Indexing& element);
   Cell inquired_cell(s::string_view name, FunType type);
   Constant run_constant(FunType type);
   ConstantValue value_of(const ASTNode* node);
   static ConstantValue value_of(const Param& param, Evaluation& evaluation);
   void define_known(s::string_view name);
+  ConstantArray scalar_of(const ASTNode* node, FunType type);
+  ConstantArray elements_of(const ASTNode* node, FunType type);
   s::vector<s::int64_t> integers_of(const ASTNode* node);
   s::optional<s::vector<s::int64_t>> known_integers(const ASTNode* node);
   Constant known_constant(const ConstantValue& value) {

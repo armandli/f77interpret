@@ -80,31 +80,32 @@ s::size_t check_real(double value, s::size_t size) {
 // the parser checks it in constants without arrays.
 bool lacks_bits(const Native& native, const Slot* args) {
   auto bits = static_cast<s::int64_t>(8 * native.type.size);
-  s::int64_t n = slot_int(args[1]);
+  // ABS and others have no second one
+  auto second = [args] { return slot_int(args[1]); };
   auto within = [](s::int64_t value, s::int64_t low, s::int64_t high) {
     return value >= low and value <= high;
   };
   switch (native.function) {
   case IF::BTEST: case IF::IBSET: case IF::IBCLR:
-    return not within(n, 0, bits - 1);
+    return not within(second(), 0, bits - 1);
 
   case IF::ISHFT: case IF::ROTATE:
-    return not within(n, -bits, bits);
+    return not within(second(), -bits, bits);
 
   case IF::SHIFTL: case IF::SHIFTR: case IF::RSHIFT:
-    return not within(n, 0, bits);
+    return not within(second(), 0, bits);
 
   case IF::DSHIFTL: case IF::DSHIFTR:
     return not within(slot_int(args[2]), 0, bits);
 
   case IF::IBITS: {
     s::int64_t size = slot_int(args[2]);
-    return not within(size, 0, bits) or not within(n, 0, bits - size);
+    return not within(size, 0, bits) or not within(second(), 0, bits - size);
   }
 
   case IF::ISHFTC: {
     s::int64_t size = slot_int(args[2]);
-    return not within(size, 1, bits) or not within(n, -size, size);
+    return not within(size, 1, bits) or not within(second(), -size, size);
   }
 
   case IF::MASKL: case IF::MASKR:

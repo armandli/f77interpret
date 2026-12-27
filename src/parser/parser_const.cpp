@@ -400,7 +400,8 @@ const ASTNode* Parser::non_constant(
     for (const auto& [name, value] : env)
       if (same_name(name, v->name)) return nullptr;
     auto sym = mSymbols->find(v->name);
-    return sym and sym->get().is_param() ? nullptr : node;
+    return sym and sym->get().is_param() and not sym->get().is_array()
+        ? nullptr : node;
   }
   if (auto* u = dynamic_cast<const UnaryOp*>(node))
     return non_constant(u->expr, env);
@@ -433,7 +434,52 @@ const ASTNode* Parser::non_constant(
     if (const ASTNode* bad = non_constant(sub->first, env)) return bad;
     return non_constant(sub->last, env);
   }
-  return node;
+  // an element of a PARAMETER
+  if (not node->is_param_element()) return node;
+  auto* element = static_cast<const Indexing*>(node);
+  if (has_triplet(*element)) return node;
+  for (const ASTNode* index : element->indexes->indexes)
+    if (const ASTNode* bad = non_constant(index, env)) return bad;
+  // a subscript outside the bounds is an error where a constant must be
+  if (mConstantAt != nullptr) param_element(*element, *mConstantAt, env);
+  return nullptr;
+}
+
+// The value of an element of a PARAMETER; nullopt if a subscript is not known
+// or, unless at is where a constant must be, outside the bounds.
+s::optional<ConstantValue> Parser::param_element(
+    const Indexing& element,
+    const Token& at,
+    const ConstEnv& env) const
+{
+  if (not element.constant) return s::nullopt;
+  auto sym = mSymbols->find(element.variable->name);
+  const ConstantArray& array = *sym->get().param->array;
+  const s::vector<ASTNode*>& indexes = element.indexes->indexes;
+  if (indexes.size() != array.dims.size())
+    error(at, "the array " + quoted(element.variable->name) + " has " +
+          s::to_string(array.dims.size()) + " dimensions");
+  s::size_t i = 0;
+  s::size_t stride = 1;
+  for (s::size_t d = 0; d < indexes.size(); ++d) {
+    s::optional<long long> index;
+    if (FunType type = node_type(indexes[d]); type.type == TY::INTEGER)
+      index = const_int(indexes[d], at, env);
+    else if (s::optional<double> x = const_real(indexes[d], at))
+      index = truncated(*x, 8);
+    if (not index) return s::nullopt;
+    auto [lower, upper] = array.dims[d];
+    if (*index < lower or *index > upper) {
+      if (mConstantAt == nullptr) return s::nullopt;
+      error(at, "the subscript " + s::to_string(*index) + " of the PARAMETER " +
+            quoted(element.variable->name) + " is outside " +
+            s::to_string(lower) + ":" + s::to_string(upper));
+    }
+    i += static_cast<s::size_t>(*index - lower) * stride;
+    stride *= static_cast<s::size_t>(upper - lower + 1);
+  }
+  if (array.count == 0) return s::nullopt;
+  return element_value(array, i);
 }
 
 const ASTNode* Parser::not_constant(
@@ -455,7 +501,7 @@ bool Parser::uses_arrays(const ASTNode& expr) const {
   while (not todo.empty()) {
     const ASTNode* node = todo.back();
     todo.pop_back();
-    if (is_section(node)) return true;
+    if (is_section(node) or node->is_constructor()) return true;
     if (auto* c = dynamic_cast<const Call*>(node);
         c != nullptr and is_shape_inquiry(c->name) and
         dynamic_cast<const Var*>(c->arguments[0]) != nullptr and
@@ -491,17 +537,13 @@ bool Parser::find_value(const Call& call, const ConstEnv& loops) const {
     return false;
   const Token& at = *mConstantAt;
   bool varies = false;
-  ConstantEnv env{
-      *mSymbols,
-      [&](const ASTNode* bound) { return bound_value(bound, at); },
-      [&](s::string_view name) -> s::optional<long long> {
-        for (const auto& [loop, value] : loops)
-          if (same_name(loop, name)) {
-            varies = true;
-            return 1;
-          }
-        return s::nullopt;
-      }};
+  ConstantEnv env = constant_env(at, [&](s::string_view name) {
+    bool found = s::ranges::any_of(loops, [name](const auto& loop) {
+      return same_name(loop.first, name);
+    });
+    varies = varies or found;
+    return found ? s::optional(1LL) : s::nullopt;
+  });
   try {
     s::optional<ConstantValue> value = constant_value(call, env);
     if (not value or mBoundCut != nullptr) return false;
@@ -513,28 +555,42 @@ bool Parser::find_value(const Call& call, const ConstEnv& loops) const {
   return true;
 }
 
-// Why an expression with an array constructor in it has no constant value;
-// empty for one without.
-s::string Parser::constructor_reason(const ASTNode* expr) {
-  s::vector<const ASTNode*> todo{expr};
-  while (not todo.empty()) {
-    const ASTNode* node = todo.back();
-    todo.pop_back();
-    if (node == nullptr) continue;
-    if (node->is_constructor())
-      return "an array constructor in a constant expression is not supported "
-             "yet";
-    for (const ASTNode* part : operands(node))
-      todo.push_back(part);
-  }
-  return {};
+// What the compiler needs of the unit; loop has the values of the variables
+// of implied DOs in DATA.
+ConstantEnv Parser::constant_env(
+    const Token& at,
+    s::function<s::optional<long long>(s::string_view)> loop) const
+{
+  return ConstantEnv{
+      *mSymbols,
+      [this, &at](const ASTNode* bound) { return bound_value(bound, at); },
+      s::move(loop)};
 }
 
+// The first variable in node that is no PARAMETER.
+const Var* Parser::find_no_param(const ASTNode* node) const {
+  return find_variable(node, [this](const Var& var) {
+    auto sym = mSymbols->find(var.name);
+    return not sym or not sym->get().is_param();
+  });
+}
+
+// Why node, which non_constant found, has no constant value.
 s::string Parser::non_constant_reason(const ASTNode* node) const {
-  if (s::string reason = constructor_reason(node); not reason.empty())
-    return reason;
-  if (auto* v = dynamic_cast<const Var*>(node))
+  if (is_section(node) or has_constructor(node))
+    if (const Var* var = find_no_param(node))
+      return quoted(var->name) + " is not a constant";
+  if (is_section(node) or node->is_constructor())
+    return s::string(is_section(node) ? "an array section"
+                                      : "an array constructor") +
+           " where a scalar constant is needed";
+  if (auto* v = dynamic_cast<const Var*>(node)) {
+    auto sym = mSymbols->find(v->name);
+    if (sym and sym->get().is_constant_array())
+      return quoted(v->name) + " is an array where a scalar constant is "
+             "needed";
     return quoted(v->name) + " is not a constant";
+  }
   if (auto* c = dynamic_cast<const Call*>(node)) {
     if (any_intrinsic_of(c->name, resolve(c->name)))
       return "a reference to the intrinsic " + quoted(c->name) +
@@ -542,8 +598,8 @@ s::string Parser::non_constant_reason(const ASTNode* node) const {
     return quoted(c->name) + " is not an intrinsic function";
   }
   if (auto* i = dynamic_cast<const Indexing*>(node))
-    return (is_section(i) ? "array section of " : "array element of ") +
-           quoted(i->variable->name) + " is not a constant";
+    return "array element of " + quoted(i->variable->name) +
+           " is not a constant";
   return "not a constant expression";
 }
 
@@ -602,7 +658,14 @@ s::optional<long long> Parser::const_int(
     return value ? value : kind_free_int(c, at);
   }
   auto* b = dynamic_cast<const BinaryOp*>(node);
-  if (b == nullptr or not integer_or_unknown(b->rtype)) return s::nullopt;
+  if (b == nullptr) {
+    if (not node->is_param_element()) return s::nullopt;
+    auto* element = static_cast<const Indexing*>(node);
+    if (element->rtype.type != TY::INTEGER) return s::nullopt;
+    auto value = param_element(*element, at, env);
+    return value ? s::optional<long long>(value->integer) : s::nullopt;
+  }
+  if (not integer_or_unknown(b->rtype)) return s::nullopt;
   return fold_left_chain(
       node, [](const BinaryOp& op) { return integer_or_unknown(op.rtype); },
       [&](const ASTNode* n) { return const_int(n, at, env); },
@@ -863,7 +926,15 @@ s::optional<double> Parser::const_real(
     return n ? s::optional(static_cast<double>(*n)) : s::nullopt;
   }
   auto* b = dynamic_cast<const BinaryOp*>(node);
-  if (b == nullptr) return s::nullopt;
+  if (b == nullptr) {
+    if (not node->is_param_element()) return s::nullopt;
+    auto* element = static_cast<const Indexing*>(node);
+    if (not real_or_integer(element->rtype.type)) return s::nullopt;
+    auto value = param_element(*element, at);
+    if (not value) return s::nullopt;
+    return value->type.type == TY::INTEGER
+        ? static_cast<double>(value->integer) : value->re;
+  }
   if (b->rtype.type == TY::INTEGER) {
     s::optional<long long> n = const_int(node, at);
     if (not n) return s::nullopt;
@@ -1006,6 +1077,10 @@ s::optional<s::complex<double>> Parser::const_complex(
                          real_text(lit->value.substr(comma + 1)), type);
   }
   if (auto known = folded(node)) return known->get().z;
+  if (node->is_param_element()) {
+    auto value = param_element(static_cast<const Indexing&>(*node), at);
+    return value ? Value(s::complex(value->re, value->im)) : s::nullopt;
+  }
   if (auto* u = dynamic_cast<const UnaryOp*>(node)) {
     Value x = const_complex(u->expr, at);
     return x and u->op == UOP::NEG ? Value(-*x) : x;
@@ -1181,7 +1256,8 @@ Parser::Folded Parser::fold_node(
                     constant_inquiry(*c, *intrinsic));
     out.called = true;
   } else if (dynamic_cast<const Substring*>(node) == nullptr) {
-    out.constant = false;
+    // subscripts of a section are Triplets, which are not constant
+    out.constant = out.constant and node->is_param_element();
   }
   if (out.constant) set_value(out, node, at);
   return out;

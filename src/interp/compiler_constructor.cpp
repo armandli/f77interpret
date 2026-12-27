@@ -47,8 +47,6 @@ const ArrayConstructor& Compiler::constructor_of(const ASTNode* node) {
 // The temporary array for the value of node; those of the arrays in it have
 // been described.
 s::uint32_t Compiler::describe_constructor(const ArrayConstructor& node) {
-  // the parser takes none where a constant must be
-  need_value();
   FunType type = type_of(&node);
   if (type.type == TY::UNKNOWN)
     unsupported("an array constructor of this type");

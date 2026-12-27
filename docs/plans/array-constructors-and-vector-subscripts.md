@@ -71,6 +71,16 @@ The forms above match gfortran, `Fortran 90 array constructors (/ ... /) are not
 
 ## Slice B: constant arrays
 
+**Done** (branch `f77i-interp-constant-arrays`, ADR-064). All forms and uses below work. What differs from the text below:
+
+- No hidden storage (design 4). The bytes of the elements that the parser computed are shared with the chunk, and the VM reads them where they are. So there is no copy to fill, and an array that is only folded is not in the chunk at all.
+- As an actual argument the whole array or a section of it is copied at each call, and an element is passed as a scalar PARAMETER is: a procedure that changes it changes the copy. `CALL T(NP(2),2)`, which reads beyond the element, is a run-time error.
+- `NP(4)` is a syntax error where a constant is needed, and a run-time error elsewhere, as for other arrays.
+- Limits: 65535 elements for a value that is computed as an array, as in gfortran, and `SIZE([(I,I=1,70000)])` works; a scalar for all elements of an array of up to 67108864 bytes.
+- INTEGER values that do not fit are errors also as elements (`PARAMETER (NP=[2147483647,2]+1)`, where gfortran wraps). In executable statements `SUM([2147483647,1])` still wraps, as it does with variables, while gfortran reports it.
+- `DATA (K(SUM([(I,I=1,2)])),I=1,3)/.../`, one name for both loops, is an error; gfortran takes it.
+- Chains of 8000: in a file and in one block of the REPL. A block for each PARAMETER is quadratic there for scalars, too, because of the symbol table (ADR-037); tested with 300.
+
 ### Behaviour
 
 - Constructors in constant expressions: `PARAMETER (N=SUM([4,5,6]))`, `PARAMETER (N=SUM([(I,I=1,100)]))`, `REAL Q(SIZE([1,2,3]))`, CHARACTER lengths, KIND arguments.

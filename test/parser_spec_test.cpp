@@ -555,8 +555,8 @@ TEST_F(ParserSpecTest, ParameterErrors) {
      "line 2: 'N' is already a PARAMETER"},
     {{"SUBROUTINE S(A)", "PARAMETER (A = 1.0)"},
      "line 2: PARAMETER 'A' must not be a dummy argument"},
-    {{"INTEGER A(3)", "PARAMETER (A = 1)"},
-     "line 2: PARAMETER 'A' must not be an array"},
+    {{"INTEGER A(3)", "PARAMETER (A = [1, 2])"},
+     "line 2: PARAMETER 'A' has the shape (3), its value (2)"},
     {{"PARAMETER (N = 5)", "DIMENSION N(3)"},
      "line 2: PARAMETER 'N' cannot be an array"},
     {{"PARAMETER (N = 5)", "REAL N"},
@@ -1124,7 +1124,7 @@ TEST_F(ParserSpecTest, TransferAsKindArgument) {
     {{"CHARACTER*(INT(300, TRANSFER(1, 1))) C"},
      "line 1: constant expression exceeds the range of INTEGER*1"},
     {{"K = 8", "I = INT(7, TRANSFER(K, 1))"},
-     "line 2: KIND argument of INT must be a constant"},
+     "line 2: KIND argument of INT: 'K' is not a constant"},
     // no guess where the value depends on a KIND not folded here
     {{"CHARACTER*(ISHFT(INT(100, EXPONENT(8.0)), 1)) C"},
      "line 1: CHARACTER length must be a constant INTEGER expression"},
@@ -2774,12 +2774,12 @@ TEST_F(ParserSpecTest, InquiredNamesInParameters) {
   });
 }
 
-// More on them is in constructor_test.cpp.
+// More on them is in constructor_test.cpp and parameter_array_test.cpp.
 TEST_F(ParserSpecTest, ArrayConstructorInParameter) {
-  EXPECT_EQ(error_of(source({"DIMENSION A(2)", "PARAMETER (N = SUM((/1, 2/)))",
-                             "END"})),
-            "line 2: PARAMETER 'N': an array constructor in a constant "
-            "expression is not supported yet");
+  EXPECT_EQ(error_of(source({"PARAMETER (N = SUM((/1, 2/)))", "END"})), "");
+  EXPECT_EQ(error_of(source({"PARAMETER (N = (/1, 2/))", "END"})),
+            "line 1: PARAMETER 'N': an array constructor where a scalar "
+            "constant is needed");
   EXPECT_EQ(error_of(source({"DIMENSION A(2)", "A = (/1, 2/)", "END"})), "");
 }
 

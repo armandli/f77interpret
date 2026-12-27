@@ -33,6 +33,9 @@ TY keyword_type(TT type) {
   }
 }
 
+// of the elements of a PARAMETER that is an array
+constexpr s::size_t MAX_PARAM_BYTES = 1UZ << 26;
+
 // gfortran converts a PARAMETER value between numeric types and between
 // INTEGER and LOGICAL; CHARACTER only matches CHARACTER.
 bool constant_convertible(TY from, TY to) {
@@ -217,8 +220,8 @@ FunType Parser::parse_length(TY type, bool auto_length) {
     s::size_t first = mPos;
     Expr len = parse_expr();
     expect(TT::RPAREN, "')'");
-    if (not_constant(len.node.get(), t) != nullptr and auto_length and
-        subprogram()) {
+    const ASTNode* bad = not_constant(len.node.get(), t);
+    if (bad != nullptr and auto_length and subprogram()) {
       // CHARACTER*(N) with N a dummy or COMMON variable (gfortran), its
       // variables checked at END; gfortran: "Expression at (1) must be of
       // INTEGER type, found REAL"
@@ -231,9 +234,8 @@ FunType Parser::parse_length(TY type, bool auto_length) {
     }
     s::optional<long long> n = const_int(len.node.get(), t);
     if (not n) n = kind_free_int(len.node.get(), t);
-    if (s::string reason = constructor_reason(len.node.get());
-        not n and not reason.empty())
-      error(t, "CHARACTER length: " + reason);
+    if (not n and uses_arrays(*len.node) and bad != nullptr)
+      error(t, "CHARACTER length: " + non_constant_reason(bad));
     if (not n)
       error(t, "CHARACTER length must be a constant INTEGER expression");
     return FunType(TY::CHARACTER, static_cast<s::size_t>(s::max(*n, 0LL)));
@@ -332,14 +334,16 @@ void Parser::check_bound(
     const Token& name,
     bool common)
 {
-  if (not_constant(bound, name) == nullptr) {
+  const ASTNode* bad = not_constant(bound, name);
+  if (bad == nullptr) {
     // folding reports division by zero (gfortran: "Division by zero")
     check_constants(bound, name, true);
     bound_value(bound, name);
     return;
   }
-  if (s::string reason = constructor_reason(bound); not reason.empty())
-    error(name, "a bound of array " + quoted(name.value) + ": " + reason);
+  if (uses_arrays(*bound) and find_no_param(bound) == nullptr)
+    error(name, "a bound of array " + quoted(name.value) + ": " +
+          non_constant_reason(bad));
   if (common)
     error(name, "array " + quoted(name.value) +
           " in COMMON must have constant bounds");
@@ -359,15 +363,12 @@ void Parser::check_spec_expr(
     DK own,
     DK argument)
 {
+  uset<const ASTNode*> bound = loop_variables(expr);
   s::vector<s::pair<const ASTNode*, DK>> todo{{expr, own}};
   while (not todo.empty()) {
     auto [node, kind] = todo.back();
     todo.pop_back();
-    if (node->is_constructor())
-      error(at, "an array constructor in " +
-            s::string(own == DK::BOUND_VAR ? "an array bound"
-                                           : "a CHARACTER length") +
-            " is not supported yet");
+    if (bound.contains(node)) continue;
     s::string_view var;
     if (auto* v = dynamic_cast<const Var*>(node)) {
       var = v->name;
@@ -379,11 +380,8 @@ void Parser::check_spec_expr(
         error(at, (own == DK::BOUND_VAR ? "array bound: "
                                         : "CHARACTER length: ") +
               quoted(c->name) + " is not an intrinsic function");
-      if (intrinsic->get().inquiry) {
-        if (s::string reason = constructor_reason(c); not reason.empty())
-          error(at, reason);
-        continue;
-      }
+      // SIZE([(I, I=1, N)]) depends on N
+      if (intrinsic->get().inquiry and constructor_loops(c).empty()) continue;
       kind = argument;
     }
     if (auto sym = mSymbols->find(var);
@@ -636,15 +634,16 @@ void Parser::parse_parameter(CmpStmt& body) {
     Symbol& sym = mSymbols->declare(name);
     if (sym.is_param())
       error(name_tok, quoted(name) + " is already a PARAMETER");
-    if (sym.dummy or sym.used or sym.is_array() or sym.in_common or
+    if (sym.dummy or sym.used or sym.in_common or
         sym.saved or sym.initialized or sym.equivalenced or
         sym.is_procedure())
       error(name_tok, "PARAMETER " + quoted(name) + " must not be " +
             (sym.dummy ? "a dummy argument" : sym.in_common
-             ? "a COMMON variable" : sym.is_array() ? "an array"
+             ? "a COMMON variable"
              : sym.initialized ? "a variable in DATA"
              : sym.is_procedure() ? "a procedure" : "a variable"));
-    if (const ASTNode* bad = not_constant(value.node.get(), name_tok))
+    const ASTNode* bad = not_constant(value.node.get(), name_tok);
+    if (bad != nullptr and not sym.is_array())
       error(name_tok, "PARAMETER " + quoted(name) + ": " +
             non_constant_reason(bad));
     FunType type = sym.typed ? sym.type : mSymbols->implicit_type(name);
@@ -669,7 +668,11 @@ void Parser::parse_parameter(CmpStmt& body) {
     bool any_kind = false;
     s::optional<double> real_value;
     s::optional<double> imag_value;
-    if (hollerith and type.type != TY::CHARACTER) {
+    s::shared_ptr<const ConstantArray> array;
+    if (sym.is_array()) {
+      array = param_array(name_tok, *sym.dims, *value.node, type);
+      type = array->type;
+    } else if (hollerith and type.type != TY::CHARACTER) {
       // its characters as the bytes of the value, blank padded
       unsigned long long bits = hollerith_bits(
           static_cast<const Lit*>(value.node.get())->value,
@@ -713,7 +716,8 @@ void Parser::parse_parameter(CmpStmt& body) {
           imag_value = single ? to_float(z->imag()) : z->imag();
       }
     }
-    check_constants(value.node.get(), name_tok, false);
+    if (array == nullptr)
+      check_constants(value.node.get(), name_tok, false);
     if (not sym.typed) mUnit.implicit_params.push_back(name);
     auto node = s::make_unique<Param>(name, value.node.get(), type, label);
     value.node.release();
@@ -721,17 +725,101 @@ void Parser::parse_parameter(CmpStmt& body) {
     node->any_kind = any_kind;
     node->real_value = real_value;
     node->imag_value = imag_value;
+    node->array = s::move(array);
     sym.param = node.get();
     forget_bounds(name);
     sym.type = type;
     sym.typed = true;
     // folded now, when the PARAMETERs it names are folded already: at its
     // first use, a chain of 50000 PARAMETERs would recurse once per link
-    if (type.type == TY::CHARACTER) param_chars(*node);
+    if (type.type == TY::CHARACTER and node->array == nullptr)
+      param_chars(*node);
     append(body.stmts, s::move(node));
     label = kInvalidLabel;
   } while (accept(TT::COMMA));
   expect(TT::RPAREN, "')'");
+}
+
+// The value of the PARAMETER name, an array with these bounds, whose type is
+// type or, for CHARACTER*(*), that of the value: an array with the same shape,
+// or a scalar for all elements (ADR-064).
+s::shared_ptr<const ConstantArray> Parser::param_array(
+    const Token& name,
+    const s::vector<ASTNode*>& dims,
+    const ASTNode& value,
+    FunType type) const
+{
+  s::string what = "PARAMETER " + quoted(name.value);
+  s::vector<ConstantArray::Dim> shape;
+  long long count = 1;
+  for (const ASTNode* dim : dims) {
+    auto* bound = static_cast<const Bound*>(dim);
+    s::optional<long long> lower = bound_value(bound->lower, name);
+    s::optional<long long> upper =
+        dynamic_cast<const Star*>(bound->upper) != nullptr
+            ? s::nullopt : bound_value(bound->upper, name);
+    if (not lower or not upper)
+      error(name, "the bounds of " + what + " must be constant");
+    // an extent past 64 bits is too large, too
+    long long size = extent(*lower, *upper).value_or(LLONG_MAX);
+    if (size == 0 or count == 0) count = 0;
+    else if (__builtin_mul_overflow(count, size, &count)) count = LLONG_MAX;
+    shape.push_back(ConstantArray::Dim{*lower, *upper});
+  }
+  s::optional<ConstantArray> given;
+  try {
+    given = constant_array(
+        value,
+        constant_env(name, [](s::string_view) { return s::nullopt; }), type);
+  } catch (const compile_error& e) {
+    error(name, what + ": " + e.what());
+  }
+  if (not given) {
+    const ASTNode* bad = not_constant(&value, name);
+    error(name, what + ": " + (bad != nullptr
+                                   ? non_constant_reason(bad)
+                                   : s::string("its value is not known")));
+  }
+  bool scalar = given->dims.empty();
+  auto sizes = [](const s::vector<ConstantArray::Dim>& all) {
+    s::string text;
+    for (auto [lower, upper] : all)
+      text += (text.empty() ? "" : ",") +
+              s::to_string(extent(lower, upper).value_or(LLONG_MAX));
+    return "(" + text + ")";
+  };
+  if (not scalar and sizes(shape) != sizes(given->dims))
+    error(name, what + " has the shape " + sizes(shape) + ", its value " +
+          sizes(given->dims));
+  bool cut = type.type == TY::CHARACTER and not type.varlen;
+  if (static_cast<unsigned long long>(count) >
+      MAX_PARAM_BYTES / s::max<s::size_t>(cut ? type.size : given->type.size,
+                                          1))
+    error(name, what + " takes more than " + s::to_string(MAX_PARAM_BYTES) +
+          " bytes");
+  auto array = s::make_shared<ConstantArray>(s::move(*given));
+  array->dims = s::move(shape);
+  s::size_t size = array->type.size;
+  if (cut) {
+    // each is padded or cut
+    s::vector<char> bytes(array->count * type.size, ' ');
+    for (s::size_t i = 0; i < array->count; ++i)
+      s::copy_n(array->bytes.begin() + static_cast<s::ptrdiff_t>(i * size),
+                s::min(size, type.size),
+                bytes.begin() + static_cast<s::ptrdiff_t>(i * type.size));
+    array->bytes = s::move(bytes);
+    array->type = type;
+    size = type.size;
+  }
+  if (not scalar) return array;
+  auto all = static_cast<s::size_t>(count);
+  s::vector<char> element = s::move(array->bytes);
+  array->bytes.resize(all * size);
+  for (s::size_t i = 0; i < array->bytes.size(); i += size)
+    s::ranges::copy(element, array->bytes.begin() +
+                                 static_cast<s::ptrdiff_t>(i));
+  array->count = all;
+  return array;
 }
 
 // EQUIVALENCE (item, item {, item}) {, (...)}; subscripts and substring
@@ -775,7 +863,7 @@ Expr Parser::parse_designator(bool data) {
       ((data and info.is_array) or not group_has_colon(mPos))) {
     if (data and not info.is_array)
       error(name_tok, quoted(name) + " is not an array");
-    target = parse_array_element(name, info.type);
+    target = parse_array_element(name, info.type, info.param);
   }
   if (at(TT::LPAREN)) target = parse_substring(s::move(target), not data);
   Symbol& sym = mSymbols->declare(name);
@@ -1100,6 +1188,20 @@ s::unique_ptr<ASTNode> Parser::parse_data_values(
       release_all(s::move(variables)), release_all(s::move(values)), label);
 }
 
+// After the name of a PARAMETER that is an array: the subscripts of an
+// element, and maybe a part of it.
+Expr Parser::parse_data_element(const Token& name, FunType type) {
+  s::string what = "PARAMETER " + quoted(name.value) + " in a DATA value list";
+  // gfortran: "Invalid initializer np in Data statement"
+  if (not at(TT::LPAREN)) error(name, what + " needs subscripts");
+  Expr value = parse_array_element(name.value, type, true);
+  check_no_section(value.node.get(), name, what);
+  if (at(TT::LPAREN)) value = parse_substring(s::move(value));
+  if (const ASTNode* bad = not_constant(value.node.get(), name))
+    error(name, what + ": " + non_constant_reason(bad));
+  return value;
+}
+
 // [sign] constant, or [sign] PARAMETER name.
 s::unique_ptr<ASTNode> Parser::parse_data_constant() {
   s::optional<UOP> sign;
@@ -1117,8 +1219,9 @@ s::unique_ptr<ASTNode> Parser::parse_data_constant() {
     NameInfo info = resolve(t.value);
     if (not info.param)
       error(t, quoted(t.value) + " in a DATA value list must be a PARAMETER");
-    value = make_var(t.value, info.type);
     ++mPos;
+    value = info.is_array ? parse_data_element(t, info.type)
+                          : make_var(t.value, info.type);
   } else {
     // gfortran: "Syntax error in DATA statement"
     if (sign and (at(TT::BOZ_LITERAL) or at(TT::CMPX_LITERAL)))

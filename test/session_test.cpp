@@ -123,6 +123,41 @@ TEST(SessionTest, FormatsStay) {
 // branches
 // ------------------------------------------------------------------
 
+// A PARAMETER array comes in one block, its uses in later ones (ADR-064).
+TEST(SessionTest, ParameterArrays) {
+  EXPECT_EQ(output("INTEGER NP(3)\n\nPARAMETER (NP=[4,5,6])\n\n"
+                   "INTEGER NQ(NP(1)-1)\nPARAMETER (NQ=NP*2)\n\n"
+                   "PRINT *, NP, NQ\nK = 2\n\nPRINT *, NP(K), NQ(K)\n\n"
+                   "SUBROUTINE T(J)\nINTEGER J(3), NP(1)\n"
+                   "PARAMETER (NP=77)\nJ(1) = NP(1)\nPRINT *, J\nEND\n\n"
+                   "CALL T(NP)\nCALL T(NP(1:3))\n\nPRINT *, NP\n"),
+            "4 5 6 8 10 12 5 10 77 5 6 77 5 6 4 5 6");
+  // a block with an error leaves nothing behind
+  Session s = run("INTEGER NQ(2)\nPARAMETER (NQ=[1,2])\n"
+                  "PARAMETER (N=NQ(5))\n\n"
+                  "INTEGER NQ(3)\nPARAMETER (NQ=[7,8,9])\n\n"
+                  "PRINT *, NQ\nK = 9\n\nNQ(1) = 1\n\nPRINT *, NQ(K)\n\n"
+                  "PRINT *, NQ(3)\n");
+  EXPECT_EQ(s.out, "7 8 9 9");
+  EXPECT_EQ(s.err,
+            "error: line 3: the subscript 5 of the PARAMETER 'NQ' is outside "
+            "1:2\nerror: line 11: PARAMETER 'NQ' cannot be assigned\n"
+            "runtime error: line 13: subscript 9 of dimension 1 of the array "
+            "'NQ' is outside its bounds 1:3\n");
+  // a chain in one block, and in many
+  std::string chain = "INTEGER P0(3)\nPARAMETER (P0=[1,2,3])\n";
+  std::string blocks = chain;
+  for (int i = 1; i < 8000; ++i) {
+    std::string name = "P" + std::to_string(i);
+    std::string next = "INTEGER " + name + "(3)\nPARAMETER (" + name + "=P" +
+                       std::to_string(i - 1) + "+1)\n";
+    chain += next;
+    if (i < 300) blocks += "\n" + next;
+  }
+  EXPECT_EQ(output(chain + "\nPRINT *, P7999\n"), "8000 8001 8002");
+  EXPECT_EQ(output(blocks + "\nPRINT *, P299\n"), "300 301 302");
+}
+
 // Execution goes on through the text of the session up to the end of the
 // block with the branch.
 TEST(SessionTest, GoToEarlierBlock) {
