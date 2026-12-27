@@ -63,6 +63,56 @@ s::size_t sign_index(Real v) {
   return v == 0 ? 1 : 2;
 }
 
+// a * b, or the largest value
+s::uint64_t product(s::uint64_t a, s::uint64_t b) {
+  s::uint64_t all = 0;
+  return __builtin_mul_overflow(a, b, &all) ? UINT64_MAX : all;
+}
+
+// The bytes that VM::spend takes a native to work on besides the elements of
+// arrays, which ARRAY_DATA or PRODUCE have paid for.
+s::uint64_t native_work(const Native& native, const Slot* args) {
+  bool text = native.type.type == TY::CHARACTER;
+  switch (native.function) {
+  // as many steps as their order, an INTEGER*4 for the C library
+  case IF::BESSEL_JN: case IF::BESSEL_YN: {
+    s::int64_t order = static_cast<s::int32_t>(args[0]);
+    return 8 * static_cast<s::uint64_t>(order < 0 ? -order : order);
+  }
+
+  // one character of a text or none
+  case IF::ICHAR: case IF::LEN: case IF::MERGE: case IF::NEW_LINE:
+    return 0;
+
+  case IF::INDEX: case IF::SCAN: case IF::VERIFY:
+    return product(args[1] + 1, args[3] + 1);
+
+  case IF::LGE: case IF::LGT: case IF::LLE: case IF::LLT:
+  case IF::MAX: case IF::MIN:
+    return text ? args[1] + args[3] : 0;
+
+  // without elements they make a text of that length
+  case IF::MAXVAL: case IF::MINVAL:
+    return text ? args[2] : 0;
+
+  // the elements have been paid for; the second slot is their number
+  case IF::MAXLOC: case IF::MINLOC:
+    return 0;
+
+  case IF::REPEAT:
+    return product(args[1], args[2]);
+
+  // SIZE comes first if the result is a text, last if it is none
+  case IF::TRANSFER:
+    return static_cast<s::uint64_t>(
+        s::max<s::int64_t>(slot_int(args[text ? 2 : 0]), 0));
+
+  // of the others with a text, all read it once at most
+  default:
+    return text ? args[1] : 0;
+  }
+}
+
 // what the shell gives a program that SIGABRT ends
 constexpr int ABORT_STATUS = 134;
 
@@ -84,6 +134,7 @@ VM::VM(
     mFiles(in, out, err, options.flush_records, options.session),
     mSystem(mFiles, err, s::move(options.arguments), options.session),
     mMaxElements(options.max_elements),
+    mTripsLeft(options.trips),
     mTrace(options.trace)
 {
   system = &mSystem;
@@ -126,7 +177,88 @@ const Slot* VM::evaluate() {
   return mStack.data();
 }
 
+// What an instruction makes is paid for where it is read, but for temporary
+// arrays, for which make_temporary pays, and for texts that can be longer than
+// what they are made from. An opcode or native that is not here costs nothing:
+// one that constant expressions can have and that takes longer for some
+// operands than for others must be added, a native to native_work.
+void VM::spend(const s::uint32_t* ip, const Slot* top) const {
+  auto bytes = [&](s::uint32_t operand) -> s::uint64_t {
+    if (ip[operand] == NO_ARRAY) return 0;
+    const Array& array = mArrays[ip[operand]];
+    return product(array.count, element_work(array.size));
+  };
+  // of the array constructor that is the first operand, what an element gets
+  // from one of size bytes: a text can be padded
+  auto element_size = [&](s::uint64_t size) -> s::uint64_t {
+    s::uint32_t own = mArrays[ip[1]].size;
+    return own == NO_LENGTH ? size : s::max<s::uint64_t>(size, own);
+  };
+  // the length of a text
+  auto text = [top](s::ptrdiff_t slot) -> s::uint64_t { return top[-slot]; };
+  s::uint64_t all = 0;
+  switch (static_cast<Op>(*ip)) {
+  case Op::NEXT_I: case Op::NEXT_I4: case Op::NEXT_ELEMENTS:
+    return spend(ip, 1);
+
+  case Op::ARRAY_DATA: case Op::FILL: case Op::COPY: case Op::GATHER:
+    all = bytes(1);
+
+  break; case Op::APPEND_ARRAY: {
+    const Array& source = mArrays[ip[2]];
+    all = product(source.count, element_work(element_size(source.size)));
+  }
+
+  break; case Op::SECTION_LIST:
+    // SECTION_AT's operands and the dimensions are before the vectors
+    for (s::uint32_t i = 8; i < 2 + ip[1]; ++i)
+      all += bytes(i);
+
+  break; case Op::PRODUCE: {
+    auto f = static_cast<IF>(ip[1]);
+    // only the shape is read
+    if (f == IF::SHAPE or f == IF::LBOUND or f == IF::UBOUND) return;
+    for (s::uint32_t i = 5; i < 9; ++i)
+      all += bytes(i);
+    if (f != IF::MATMUL) break;
+    // each element of the first argument is multiplied by as many of the
+    // second as that has columns, or rows if it is transposed
+    const Array& b = mArrays[ip[6]];
+    bool transposed = (ip[4] & PRODUCE_TRANSPOSED_B) != 0;
+    if (b.rank == 2)
+      all += product(bytes(5), b.dims[transposed ? 0 : 1].declared());
+  }
+
+  break; case Op::APPEND_S:
+    all = element_size(text(1));
+
+  // FIT_S has the length of the copy there
+  break; case Op::FIT_S: case Op::ARG_TEXT:
+    all = text(1);
+
+  break; case Op::ARG_COPY:
+    all = ref_at(top - 2).extent;
+
+  break; case Op::COMPARE_S: case Op::STORE_S:
+    all = text(1) + text(3);
+
+  break; case Op::CONCAT:
+    for (s::uint32_t i = 0; i < ip[1]; ++i)
+      all += text(1 + 2 * s::ptrdiff_t{i});
+
+  break; case Op::NATIVE: {
+    const Native& native = mNatives[ip[1]];
+    all = native_work(native, top - native.pops);
+  }
+
+  break; default:
+    return;
+  }
+  spend(ip, all / TRIP_BYTES);
+}
+
 void VM::check_exact(const s::uint32_t* ip, const Slot* top) const {
+  if (mTripsLeft != nullptr) [[unlikely]] spend(ip, top);
   auto op = static_cast<Op>(*ip);
   if (op == Op::NATIVE) {
     const Native& native = mNatives[ip[1]];

@@ -410,6 +410,173 @@ TEST(VectorSubscript, TargetWithManyTrips) {
   EXPECT_EQ(r.out, " done\n");
 }
 
+// The loops in the constant subscripts of a statement may have 65536 trips
+// together, for this check.
+namespace {
+
+// a loop that adds nothing, count trips long, in a constant of the value 1
+std::string slow_one(const std::string& count) {
+  return "\n     & 1+SUM([((0,K=1,0),J=1," + count + ")])\n     & ";
+}
+
+void expect_checked(const std::string& target, bool checked) {
+  std::string text = "      INTEGER A(9), IS(2), M(9,9), NP(300,200)\n"
+                     "      CHARACTER*10000000 CB\n"
+                     "      PARAMETER (NP=1, CB='A')\n      IS = 3\n"
+                     "      IF (.FALSE.) " + target + " = 0\n"
+                     "      PRINT *, 'done'\n      END\n";
+  Result r;
+  double time = parser_test::cpu_seconds([&] { r = run_source(text); }, 1);
+  EXPECT_LT(time, 10) << target;
+  bool found = r.error.find("has the value 1 twice, but its elements are "
+                            "changed") != std::string::npos;
+  EXPECT_EQ(found, checked) << target << r.error;
+  if (not checked) EXPECT_EQ(r.out, " done\n") << target << r.error;
+}
+
+} // namespace
+
+TEST(VectorSubscript, TargetTripsAreCounted) {
+  const std::string few = slow_one("60000");
+  expect_checked("A([" + few + ",1])", true);
+  expect_checked("A([" + slow_one("70000") + ",1])", false);
+  expect_checked("A([" + slow_one("2000000000") + ",1])", false);
+  // bounds with functions and variables of other loops
+  expect_checked("A([(1,I=1,MAX(1,2))])", true);
+  expect_checked("A([(1,I=1,SIZE([1,2]))])", true);
+  expect_checked("A([((1,J=1,I),I=1,2)])", true);
+  expect_checked("A([" + slow_one("MAX(1,60000)") + ",1])", true);
+  expect_checked("A([" + slow_one("MAX(1,2000000000)") + ",1])", false);
+  expect_checked("A([1+SUM([(((0,K=1,0),J=1,I*2000000000)\n     & ,I=1,1)])"
+                 ",1])", false);
+  expect_checked("A([1+SUM([(((0,K=1,0),J=1,2000000000)\n     & ,I=1,"
+                 "MAX(1,2))]),1])", false);
+  // those of a shape are found by a VM of their own
+  expect_checked("A(RESHAPE([1,1],[1" + slow_one("2000000000") +
+                 "]))", false);
+}
+
+// The parts of a constructor that are constant, next to others.
+TEST(VectorSubscript, TargetTripsOfConstantItems) {
+  const std::string few = slow_one("MAX(1,60000)");
+  const std::string many = slow_one("MAX(1,2000000000)");
+  expect_checked("A([IS(1),1,1])", true);
+  expect_checked("A([IS(1),1,[1]])", true);
+  expect_checked("A([IS(1),[" + few + ",1]])", true);
+  expect_checked("A([IS(1),[" + many + ",1]])", false);
+  // no scalar with an array in it is computed here
+  expect_checked("A([IS(1)," + many + ",1])", false);
+}
+
+// The items, the dimensions and the elements of an input list share them.
+TEST(VectorSubscript, TargetTripsOfAStatement) {
+  const std::string half = slow_one("40000");
+  expect_checked("A([IS(1),[" + half + "],[1]])", true);
+  expect_checked("A([IS(1),[" + half + "],[" + half + "]])", false);
+  expect_checked("M([" + half + "],[1,1])", true);
+  expect_checked("M([" + half + "],[" + half + ",1])", false);
+  // what needs none is checked in any case
+  expect_checked("M([" + slow_one("2000000000") + "],[1,1])", true);
+  auto read = [](const std::string& last) {
+    return run_source("      INTEGER A(9)\n      READ (*,*,END=9) A([" +
+                      slow_one("40000") + "]),\n     & A([" + last +
+                      ",1])\n    9 PRINT *, 'end'\n      END\n");
+  };
+  EXPECT_EQ(read(slow_one("40000")).out, " end\n");
+  EXPECT_NE(read(slow_one("20000")).error, "");
+  EXPECT_NE(read("1").error, "");
+  // the next statement has as many again
+  std::string next = "      INTEGER A(9)\n      A([" + slow_one("40000") +
+                     "]) = 0\n      A([" + slow_one("40000") +
+                     ",1]) = 0\n      END\n";
+  EXPECT_NE(run_source(next).error.find("twice"), std::string::npos);
+}
+
+// What one trip does with whole arrays and texts counts, too.
+TEST(VectorSubscript, TargetTripsWithArrays) {
+  expect_checked("A([(SUM(NP)/60000,J=1,3)])", true);
+  expect_checked("A([(SUM(NP)/60000,J=1,60000)])", false);
+  expect_checked("A([(SUM(NP*0+J*0)+1,J=1,60000)])", false);
+  expect_checked("A([(SUM(MATMUL(NP,RESHAPE(NP,[200,300])))\n     & *0+1,"
+                 "J=1,60000)])", false);
+  expect_checked("A([(SIZE(SPREAD([1],1,J*0+60000))*0+1\n     & ,"
+                 "J=1,60000)])", false);
+  expect_checked("A([(SUM(NP(NP(1:200,1),J*0+1))*0+1\n     & ,"
+                 "J=1,60000)])", false);
+  expect_checked("A([(ICHAR(REPEAT('A',J*0+10000000))*0+1\n     & ,"
+                 "J=1,60000)])", false);
+}
+
+// Padding, comparing and making long texts, and orders of Bessel functions: in
+// loops whose bounds have a function, and cheap forms of the same.
+TEST(VectorSubscript, TargetTripsWithWorkInOneInstruction) {
+  auto ones = [](const std::string& value, const std::string& trips) {
+    return "A([(1+0*\n     & " + value + "\n     & ,J=1," + trips + ")])";
+  };
+  auto padded = [](const std::string& length, const std::string& item) {
+    return "SIZE([CHARACTER(" + length + ")::\n     & (" + item +
+           ",K=1,MAX(1,MOD(J,2)))])";
+  };
+  for (const char* item : {"'A'", "['A']", "['A','B']"}) {
+    expect_checked(ones(padded("100000000", item), "20000"), false);
+    expect_checked(ones(padded("100", item), "200"), true);
+  }
+  // the first item gives the length
+  expect_checked(ones("SIZE([('A'//CHAR(64+J),K=1,2)])", "200"), true);
+  for (const char* function : {"LGE", "LGT", "LLE", "LLT"})
+    for (bool first : {false, true}) {
+      std::string arguments = first ? "(CB,CHAR(64+J))" : "(CHAR(64+J),CB)";
+      expect_checked(ones("MERGE(1,0," + (function + arguments) + ")",
+                          "60000"), false);
+      arguments = first ? "('AB',CHAR(64+J))" : "(CHAR(64+J),'AB')";
+      expect_checked(ones("MERGE(1,0," + (function + arguments) + ")",
+                          "100"), true);
+    }
+  for (const char* value :
+       {"ICHAR(MAX(CHAR(64+J),CB))", "ICHAR(MIN(CB,CHAR(64+J)))",
+        "SCAN(CB,CB(1:J-J))", "INDEX(CB,CB(1:J-J+9)//'B')",
+        "ICHAR(REPEAT('A',10000000+J))",
+        "ICHAR(MAXVAL([CHARACTER(10000000)::('A',K=1,J-J)]))",
+        "ICHAR(TRANSFER(J,CB))", "INT(BESSEL_JN(100000000,2D8+J))",
+        "INT(BESSEL_YN(-100000000,2D8+J))",
+        "INT(BESSEL_JN(-2147483647-1,2D8+J))"})
+    expect_checked(ones(value, "60000"), false);
+  for (const char* value :
+       {"INT(BESSEL_JN(3,1D0+J))", "INT(BESSEL_JN(-3,1D0+J))",
+        "ICHAR(CB(J:))", "LEN(CB(J:))", "ICHAR(REPEAT('A',J))",
+        "MAXLOC(['A','C',CHAR(64+J)],1)", "MAX(J,1)",
+        "ICHAR(MAXVAL(['A',CHAR(64+J)]))"})
+    expect_checked(ones(value, "100"), true);
+}
+
+// Constant expressions in other places have no such limit.
+TEST(VectorSubscript, TripsOfOtherConstants) {
+  Result r = run_source("      INTEGER A(9), N\n      PARAMETER (N=" +
+                        slow_one("200000") + ")\n      DATA A([" +
+                        slow_one("200000") + "])/7/\n"
+                        "      PRINT *, N, A(1), A([" + slow_one("200000") +
+                        "])\n      END\n");
+  EXPECT_EQ(r.error, "");
+  EXPECT_EQ(r.out, "           1           7           7\n");
+}
+
+// gfortran reports the first two only.
+TEST(VectorSubscript, OtherShapeThanTheTarget) {
+  const std::string declarations =
+      "      INTEGER IA(5), IS(3), K\n      DATA IS/1,2,3/\n"
+      "      IA = 1\n      K = 2\n";
+  auto error = [&](const std::string& statement) {
+    return run_source(declarations + "      " + statement +
+                      "\n      END\n").error;
+  };
+  for (const char* statement : {"IA(1:3) = IA(1:K)", "IA(1:K) = IA(1:3)",
+                                "IA(IS) = IA(1:K)", "IA(IS(1:K)) = IA(1:3)",
+                                "IA(1:K) = IA(IS)", "IA(1:3) = IA(IS(1:K))"})
+    EXPECT_NE(error(statement).find("differ: "), std::string::npos)
+        << statement << error(statement);
+  EXPECT_EQ(error("IA(IS(1:K)) = IA(4:5)"), "");
+}
+
 // Assignments between sections of one array, with any mix of triplets, vector
 // subscripts and scalars, against a model that reads everything first.
 TEST(VectorSubscript, RandomAssignments) {

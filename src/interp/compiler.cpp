@@ -1579,6 +1579,7 @@ void Compiler::compile_body(const s::vector<ASTNode*>& body, s::size_t first) {
 }
 
 void Compiler::statement(const ASTNode* node) {
+  mCheckTrips = MAX_CHECK_TRIPS;
   if (auto* n = dynamic_cast<const Assign*>(node)) return assign(*n);
   if (auto* n = dynamic_cast<const If*>(node)) {
     if (const Goto* jump = conditional_goto(*n)) {
