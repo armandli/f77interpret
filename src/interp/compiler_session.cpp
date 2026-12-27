@@ -146,6 +146,8 @@ void Compiler::begin_block() {
   // the nodes of a block that failed are gone, and others may be there
   mTypes.clear();
   mProducts.clear();
+  mVectors.clear();
+  mRanks.clear();
   mTripItems.clear();
 }
 

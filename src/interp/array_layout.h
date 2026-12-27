@@ -8,6 +8,7 @@
 #include <span>
 
 #include <alias.h>
+#include <arith.h>
 #include <chunk.h>
 #include <typing.h>
 
@@ -74,6 +75,59 @@ struct ElementPlaces {
   const ArrayDim* dims = nullptr;
   s::uint32_t rank = 0;
 };
+
+// An array with vector subscripts (ADR-065). Along some of its dimensions, bit
+// i of lists for the dimension i, the elements lie at any places: the stride
+// is the address of a list of their distances from address in bytes.
+struct ListedLayout {
+  static Slot listed(Slot list, s::uint64_t i) {
+    return load_as<Slot>(reinterpret_cast<const unsigned char*>(
+        static_cast<s::uintptr_t>(list + 8 * i)));
+  }
+  Slot distance(s::uint32_t dim, s::uint64_t i) const {
+    Slot stride = dims[dim].stride;
+    return (lists >> dim & 1) != 0 ? listed(stride, i) : i * stride;
+  }
+  // Calls work(address) for the elements in array element order until it
+  // returns false. There is at least one.
+  template <typename Work>
+  void each(Work work) const;
+
+  Slot address;
+  const ArrayDim* dims;
+  s::uint32_t rank;
+  s::uint32_t lists;
+};
+
+template <typename Work>
+void ListedLayout::each(Work work) const {
+  s::uint64_t next[MAX_RANK] = {};    // subscripts from 0, not of the first
+  s::uint64_t count = dims[0].declared();
+  Slot stride = dims[0].stride;
+  bool list = (lists & 1) != 0;
+  while (true) {
+    Slot row = address;
+    for (s::uint32_t dim = 1; dim < rank; ++dim)
+      row += distance(dim, next[dim]);
+    for (s::uint64_t i = 0; i < count; ++i)
+      if (not work(row + (list ? listed(stride, i) : i * stride))) return;
+    s::uint32_t dim = 1;
+    while (dim < rank and ++next[dim] == dims[dim].declared())
+      next[dim++] = 0;
+    if (dim >= rank) return;
+  }
+}
+
+// Copies the elements of from, size bytes each, one after the other to the
+// address to and those that follow.
+void gather_elements(const ListedLayout& from, Slot to, s::uint64_t size);
+// The other way round: the elements of to get the values that begin step bytes
+// from each other, 0 for all the same.
+void scatter_elements(
+    const ListedLayout& to,
+    Slot from,
+    s::uint64_t step,
+    s::uint64_t size);
 
 // Copies the elements of from, size bytes each, to those of to, one after the
 // other. There is at least one.

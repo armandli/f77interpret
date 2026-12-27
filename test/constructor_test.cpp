@@ -189,23 +189,14 @@ TEST(ArrayConstructor, Shapes) {
   }, 70);
 }
 
-// slice C of the plan
-TEST(ArrayConstructor, NotSupportedYet) {
-  const char* const subscript = "an array as a subscript is not supported yet";
-  expect_errors({
-      {"PARAMETER (N = SIZE(M([1,2],:)))", subscript},
-      {"PRINT *, A([1,2])", subscript},
-      {"A([1,2]) = 1", subscript},
-      {"PRINT *, M([1,2],:)", subscript},
-      {"PRINT *, SHAPE(M([1,2],:))", subscript},
-      {"PRINT *, SHAPE(M(([1,2]+1)*1,:))", subscript},
-      {"PRINT *, SIZE(A([1,2]))", subscript},
-      {"PRINT *, SIZEOF(A([1,2]))", subscript},
-      {"PRINT *, SIZEOF(C([1,2])(1:2))", subscript},
-      {"PRINT *, RANK(A([1,2]))", subscript},
-      {"PRINT *, SUM(A([1,2]))", subscript},
-      {"READ(*,*) A([1,2])", subscript},
-  }, 1);
+TEST(ArrayConstructor, AsSubscripts) {
+  EXPECT_EQ(run_statements("      PARAMETER (N = SIZE(M([1,2],:)))\n"
+                           "      PRINT *, N, SHAPE(M([1,2],:)),\n"
+                           "     & SHAPE(M(([1,2]+1)*1,:))\n"
+                           "      PRINT *, SIZEOF(A([1,2])), RANK(A([1,2])),\n"
+                           "     & SIZEOF(C([1,2])(1:2))\n").out,
+            "           6           2           3           2           3\n"
+            "                    8           1                    4\n");
   // whose value is a scalar
   EXPECT_EQ(run_statements("      PRINT *, A(SUM([1,2])), "
                            "SIZEOF(A(SUM([1,2]))), KIND(A([1,2]))\n").out,

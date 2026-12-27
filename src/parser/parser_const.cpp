@@ -1800,12 +1800,27 @@ void Parser::check_data_item(
       check_data_item(sub, inner, at);
     return;
   }
-  for (const ASTNode* sub : subscripts(item))
-    if (const ASTNode* bad = not_constant(sub, at, active))
-      error(at, "DATA subscript: " + non_constant_reason(bad));
   const ASTNode* base = item;
   if (auto* sub = dynamic_cast<const Substring*>(base)) base = sub->target;
-  if (auto* e = dynamic_cast<const Indexing*>(base)) base = e->variable;
+  auto* element = dynamic_cast<const Indexing*>(base);
+  for (const ASTNode* sub : subscripts(item)) {
+    const ASTNode* bad = not_constant(sub, at, active);
+    if (bad == nullptr) continue;
+    if (element != nullptr and element->arrays and
+        s::ranges::contains(element->indexes->indexes, sub))
+      if (auto values = data_vector(sub, at)) {
+        DataSubscripts vector{0, 0, s::ssize(*values)};
+        if (not values->empty()) {
+          auto [least, most] = s::ranges::minmax(*values);
+          vector.first = least;
+          vector.last = most;
+        }
+        mDataVectors.emplace(sub, vector);
+        continue;
+      }
+    error(at, "DATA subscript: " + non_constant_reason(bad));
+  }
+  if (element != nullptr) base = element->variable;
   auto* v = dynamic_cast<const Var*>(base);
   auto sym = v ? mSymbols->find(v->name) : s::nullopt;
   // gfortran: "Nonconstant array section in DATA statement"
@@ -1818,8 +1833,36 @@ void Parser::check_data_item(
               " with non-constant bounds cannot appear in DATA");
 }
 
+// The values of index, a subscript of a DATA item, if it is an array whose
+// elements are constant and do not depend on the implied DOs.
+s::optional<s::vector<long long>> Parser::data_vector(
+    const ASTNode* index,
+    const Token& at) const
+{
+  FunType type = node_type(index);
+  if (not real_or_integer(type.type))
+    error(at, "a DATA subscript must be INTEGER, not " + type_text(type));
+  s::optional<ConstantArray> array;
+  try {
+    array = constant_array(
+        *index, constant_env(at, [](s::string_view) { return s::nullopt; }),
+        FunType(TY::INTEGER, 8));
+  } catch (const compile_error& e) {
+    error(at, s::string("DATA subscript: ") + e.what());
+  }
+  if (not array or array->dims.empty()) return s::nullopt;
+  if (array->dims.size() > 1)
+    error(at, "a DATA subscript must be a scalar or an array with one "
+          "dimension, not " + s::to_string(array->dims.size()));
+  s::vector<long long> values;
+  for (s::size_t i = 0; i < array->count; ++i)
+    values.push_back(element_value(*array, i).integer);
+  return values;
+}
+
 // The values of a subscript along the dimension bound of a DATA item's array:
-// first, last and their number; nullopt if one is not known.
+// first, last and their number, of a vector subscript the least and the largest
+// instead; nullopt if one is not known.
 s::optional<Parser::DataSubscripts> Parser::data_subscripts(
     const ASTNode* index,
     const Bound& bound,
@@ -1828,6 +1871,9 @@ s::optional<Parser::DataSubscripts> Parser::data_subscripts(
 {
   auto* triplet = dynamic_cast<const Triplet*>(index);
   if (triplet == nullptr) {
+    if (not mDataVectors.empty())
+      if (auto it = mDataVectors.find(index); it != mDataVectors.end())
+        return it->second;
     s::optional<long long> n = const_int(index, at, env);
     if (not n) return s::nullopt;
     return DataSubscripts{*n, *n, 1};
@@ -1856,7 +1902,7 @@ s::optional<long long> Parser::data_count(
     const ConstEnv& env,
     const Token& at) const
 {
-  if (not is_section(&element)) return 1;
+  if (not has_triplet(element) and mDataVectors.empty()) return 1;
   auto sym = mSymbols->find(element.variable->name);
   if (not sym or not sym->get().is_array()) return s::nullopt;
   const s::vector<ASTNode*>& dims = *sym->get().dims;
@@ -1864,7 +1910,8 @@ s::optional<long long> Parser::data_count(
   if (dims.size() != indexes.size()) return s::nullopt;
   long long all = 1;
   for (s::size_t i = 0; i < dims.size(); ++i) {
-    if (dynamic_cast<const Triplet*>(indexes[i]) == nullptr) continue;
+    if (not is_triplet(indexes[i]) and not mDataVectors.contains(indexes[i]))
+      continue;
     auto n = data_subscripts(indexes[i], static_cast<const Bound&>(*dims[i]),
                              env, at);
     if (not n or __builtin_mul_overflow(all, n->count, &all))
@@ -2031,6 +2078,7 @@ void Parser::check_data_lists(
     const s::vector<s::unique_ptr<ASTNode>>& values,
     const Token& at)
 {
+  mDataVectors.clear();
   for (const s::unique_ptr<ASTNode>& v : variables)
     check_data_item(v.get(), {}, at);
   // a pass gets its own budget, capped by what the unit has left but never

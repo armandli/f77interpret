@@ -49,10 +49,11 @@ struct ASTNode {
   // Whether this is a Triplet: every subscript is asked, and a dynamic_cast
   // that fails takes much longer.
   virtual bool is_triplet() const { return false; }
-  // The same for an ArrayConstructor, and for an array element or section, or
-  // a substring of one, with such a node in its subscripts.
+  // the same for an ArrayConstructor
   virtual bool is_constructor() const { return false; }
-  virtual bool indexes_constructor() const { return false; }
+  // an array element or section, or a substring of one, whose subscripts may
+  // be arrays (Indexing::arrays)
+  virtual bool may_index_arrays() const { return false; }
   // an element or a section of a PARAMETER
   virtual bool is_param_element() const { return false; }
 
@@ -230,7 +231,7 @@ struct BinaryOp : ASTNode {
     : ASTNode(label), left(left), right(right), rtype(rtype), op(op) {
     assert(op != BOP::UNKNOWN);
   }
-  ~BinaryOp() override { delete_children(); }
+  ~BinaryOp() override;
   void take_children(s::vector<ASTNode*>& out) override {
     take(out, left);
     take(out, right);
@@ -246,7 +247,7 @@ struct UnaryOp : ASTNode {
     : ASTNode(label), expr(expr), rtype(rtype), op(op) {
     assert(op != UOP::UNKNOWN);
   }
-  ~UnaryOp() override { delete_children(); }
+  ~UnaryOp() override;
   void take_children(s::vector<ASTNode*>& out) override {
     take(out, expr);
   }
@@ -258,7 +259,7 @@ struct Var : ASTNode {
 
   Var(s::string_view name, FunType rtype, int label = kInvalidLabel)
     : ASTNode(label), name(name), rtype(rtype) {}
-  ~Var() override = default;
+  ~Var() override;
 };
 
 struct Star : ASTNode {
@@ -424,7 +425,7 @@ struct ImpliedDo : ASTNode {
       int label = kInvalidLabel)
     : ASTNode(label), items(s::move(items)), variable(variable),
       first(first), last(last), step(step) {}
-  ~ImpliedDo() override { delete_children(); }
+  ~ImpliedDo() override;
   void take_children(s::vector<ASTNode*>& out) override {
     take_all(out, items);
     take(out, variable);
@@ -729,7 +730,7 @@ struct Call : ASTNode {
   Call(s::string_view name, s::vector<ASTNode*>&& arguments, FunType rtype, int label = kInvalidLabel)
     : ASTNode(label), name(name), arguments(s::move(arguments)), known(),
       rtype(rtype) {}
-  ~Call() override { delete_children(); }
+  ~Call() override;
   void take_children(s::vector<ASTNode*>& out) override {
     take_all(out, arguments);
   }
@@ -744,7 +745,7 @@ struct Lit : ASTNode {
 
   Lit(FunType type, s::string_view value, int label = kInvalidLabel)
     : ASTNode(label), type(type), value(value) {}
-  ~Lit() override = default;
+  ~Lit() override;
 };
 
 struct IndexList : ASTNode {
@@ -771,7 +772,7 @@ struct Triplet : ASTNode {
       ASTNode* step,
       int label = kInvalidLabel)
     : ASTNode(label), first(first), last(last), step(step) {}
-  ~Triplet() override { delete_children(); }
+  ~Triplet() override;
   bool is_triplet() const override { return true; }
   void take_children(s::vector<ASTNode*>& out) override {
     take(out, first);
@@ -780,11 +781,15 @@ struct Triplet : ASTNode {
   }
 };
 
-// An array element or, with a Triplet among the indexes, an array section.
+// An array element or, with a Triplet or an array among the indexes, an array
+// section.
 struct Indexing : ASTNode {
   Var* variable;
   IndexList* indexes;
   FunType rtype;
+  // there is an array in indexes, or what may be one, so that one of them may
+  // be a vector subscript (ADR-065)
+  bool arrays = false;
   // the variable is a PARAMETER, or there is an array constructor or a
   // PARAMETER that is an array in indexes
   bool constructs = false;
@@ -792,8 +797,8 @@ struct Indexing : ASTNode {
 
   Indexing(Var* variable, IndexList* indexes, FunType rtype, int label = kInvalidLabel)
     : ASTNode(label), variable(variable), indexes(indexes), rtype(rtype) {}
-  ~Indexing() override { delete_children(); }
-  bool indexes_constructor() const override { return constructs; }
+  ~Indexing() override;
+  bool may_index_arrays() const override { return arrays; }
   bool is_param_element() const override { return constant; }
   void take_children(s::vector<ASTNode*>& out) override {
     take(out, variable);
@@ -879,9 +884,9 @@ struct Substring : ASTNode {
       FunType rtype,
       int label = kInvalidLabel)
     : ASTNode(label), target(target), first(first), last(last), rtype(rtype) {}
-  ~Substring() override { delete_children(); }
-  bool indexes_constructor() const override {
-    return target->indexes_constructor();
+  ~Substring() override;
+  bool may_index_arrays() const override {
+    return target->may_index_arrays();
   }
   void take_children(s::vector<ASTNode*>& out) override {
     take(out, target);

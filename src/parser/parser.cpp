@@ -2218,6 +2218,9 @@ Expr Parser::bare_name(const Token& name_tok) {
   NameInfo info = resolve(name);
   FunType type = info.type;
   if (info.param and info.is_array) ++mConstantArrays;
+  if (info.is_array or
+      ((not mExecStmt or not mStmtName.empty()) and not is_stmt_arg(name)))
+    ++mArrays;
   if (not direct_arg) {
     check_not_subroutine(name_tok, info);
     if (info.procedure or info.stmt_func)
@@ -2265,6 +2268,8 @@ Expr Parser::parse_function_ref(const Token& name, const NameInfo& info) {
     const IntrinsicInfo& function = *intrinsic;
     rules = ArgRules{array_dummies(name.value), boz_arguments(name.value),
                      function.bare_arg, true, function.max_args == MANY_ARGS};
+    // SPREAD and TRANSFER make arrays of scalars
+    if (not rules.dummies.empty()) ++mArrays;
   }
   return function_ref(name, info, intrinsic, parse_arg_list(name, rules));
 }
@@ -2578,6 +2583,7 @@ Expr Parser::parse_array_element(
   expect(TT::LPAREN, "'('");
   s::vector<s::unique_ptr<ASTNode>> indexes;
   int depth = 0;
+  s::size_t arrays = mArrays;
   s::size_t constants = mConstantArrays;
   do {
     Expr index = parse_subscript();
@@ -2589,8 +2595,13 @@ Expr Parser::parse_array_element(
   auto list = s::make_unique<IndexList>(release_all(s::move(indexes)));
   auto node = s::make_unique<Indexing>(var.get(), list.get(), type);
   node->constant = constant;
+  node->arrays = mArrays != arrays;
   node->constructs = constant or mConstantArrays != constants;
-  if (constant and is_section(node.get())) ++mConstantArrays;
+  // one with a vector subscript has been counted with that
+  if (has_triplet(*node)) {
+    ++mArrays;
+    if (constant) ++mConstantArrays;
+  }
   var.release();
   list.release();
   return Expr{s::move(node), type, depth};

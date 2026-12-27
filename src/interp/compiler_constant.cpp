@@ -337,7 +337,11 @@ ConstantArray Compiler::elements_of(const ASTNode* node, FunType type) {
 // The value of node, or those of its elements.
 s::vector<s::int64_t> Compiler::integers_of(const ASTNode* node) {
   if (first_array(node) == NO_ARRAY) return {value_of(node).integer};
-  ConstantArray array = elements_of(node, WIDE);
+  return integers_in(elements_of(node, WIDE));
+}
+
+// The elements of an array of INTEGER*8.
+s::vector<s::int64_t> Compiler::integers_in(const ConstantArray& array) {
   s::vector<s::int64_t> values(array.count);
   if (not values.empty())
     s::memcpy(values.data(), array.bytes.data(), array.bytes.size());

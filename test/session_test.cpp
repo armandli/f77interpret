@@ -97,6 +97,38 @@ TEST(SessionTest, ArraySections) {
             "'A' is outside its bounds 1:5\n");
 }
 
+TEST(SessionTest, VectorSubscripts) {
+  Session s = run("      INTEGER A(5), IS(2)\n      F(I) = SUM(A(IS))*I\n"
+                  "      A = [10,20,30,40,50]\n      IS = [2,3]\n\n"
+                  "      A(IS) = A(IS([2,1]))\n      PRINT *, A(IS)\n\n"
+                  "      A([9,1]) = 1\n\n"
+                  "      IS = [1,5]\n      PRINT *, F(2), A(IS-IS+1)\n\n");
+  EXPECT_EQ(s.out, "30 20 120.000000 10 10");
+  EXPECT_EQ(s.err, "runtime error: line 9: subscript 9 of dimension 1 of the "
+                   "array 'A' is outside its bounds 1:5\n");
+}
+
+// What the compiler knows of the ranks of functions is of one block: the next
+// may have other nodes at the same addresses.
+TEST(SessionTest, RanksOfOtherBlocks) {
+  std::string text = "INTEGER A(3), IS(3)\nA = [10,20,30]\nIS = [3,1,2]\n\n";
+  std::string expected;
+  std::size_t errors = 0;
+  for (int i = 0; i < 50; ++i) {
+    text += "PRINT *, A(RESHAPE(IS,[3]))\n\nPRINT *, A(RESHAPE(IS,[3,1]))\n\n"
+            "PRINT *, A(MAXLOC(RESHAPE(IS,[3]),1))\n\n";
+    expected += i == 0 ? "30 10 20 10" : " 30 10 20 10";
+  }
+  Session s = run(text);
+  EXPECT_EQ(s.out, expected);
+  const std::string error = "a subscript must be a scalar or an array with one "
+                            "dimension, not 2\n";
+  for (std::size_t at = 0; (at = s.err.find(error, at)) != std::string::npos;
+       ++at)
+    ++errors;
+  EXPECT_EQ(errors, 50);
+}
+
 // A loop over sections that failed leaves nothing for the next one.
 TEST(SessionTest, FailedLoopOverSections) {
   Session s = run("      INTEGER A(5), B(5)\n      A = 2\n      B = 1\n"

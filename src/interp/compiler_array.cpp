@@ -217,6 +217,8 @@ void Compiler::open_elements(Elements loop) {
   mElements.push_back(s::move(loop));
   const ASTNode* target = mElements.back().section;
   push_task(EK::LOOP, nullptr);
+  for (s::size_t i = shared.size(); i-- > 0;)
+    push_vector_gather(shared[i]);
   if (target != nullptr) push_section_place(target);
   if (scalar and text) {
     push_task(EK::WHEN, mask);
@@ -561,7 +563,8 @@ s::uint32_t Compiler::push_array(
         (own.type == TY::CHARACTER or own.size == type.size)) {
       need_elements(node);
       if (is_array(node)) return array_index(*node);
-      if (dense and is_section(node)) return push_gathered(node);
+      if (is_section(node) and (dense or has_vectors(node)))
+        return push_gathered(node);
       push_task(EK::PRODUCE, node);
       return array;
     }
@@ -594,6 +597,7 @@ void Compiler::assign_array(const ASTNode* variable, const ASTNode* value) {
                                : array_index(*variable);
   FunType type = mChunk.arrays[target].type;
   check_type(type);
+  if (section) check_vector_target(variable);
   const ASTNode* source = without_parens(value);
   if (s::uint32_t from = element_array(source);
       from != NO_ARRAY and same_values(type_of(source), type)) {
@@ -602,6 +606,7 @@ void Compiler::assign_array(const ASTNode* variable, const ASTNode* value) {
     conform(shapes, target);
     conform(shapes, from);
     s::size_t base = mTasks.size();
+    push_vector_gather(source);
     if (section) push_section_place(variable);
     if (is_section(source)) push_section_place(source);
     else if (not is_array(source)) push_task(EK::PRODUCE, source);

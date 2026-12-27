@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include <numeric>
+#include <type_traits>
 
 #include <arith.h>
 
@@ -62,7 +63,53 @@ void copy_row(
   }
 }
 
+// Calls copy with a value of the type whose size is the one of the elements,
+// or with a byte for the first of size bytes.
+template <typename Copy>
+void with_type(s::uint64_t size, Copy copy) {
+  switch (size) {
+  case 1: return copy(s::uint8_t{});
+  case 2: return copy(s::uint16_t{});
+  case 4: return copy(s::uint32_t{});
+  case 8: return copy(s::uint64_t{});
+  default: return copy(s::byte{});
+  }
+}
+
+template <typename T>
+void copy_element(Slot to, Slot from, s::uint64_t size) {
+  if constexpr (s::is_same_v<T, s::byte>)
+    s::memcpy(pointer(to), pointer(from), static_cast<s::size_t>(size));
+  else
+    store_as(pointer(to), load_as<T>(pointer(from)));
+}
+
 } // namespace
+
+void gather_elements(const ListedLayout& from, Slot to, s::uint64_t size) {
+  with_type(size, [&]<typename T>(T) {
+    from.each([&](Slot at) {
+      copy_element<T>(to, at, size);
+      to += size;
+      return true;
+    });
+  });
+}
+
+void scatter_elements(
+    const ListedLayout& to,
+    Slot from,
+    s::uint64_t step,
+    s::uint64_t size)
+{
+  with_type(size, [&]<typename T>(T) {
+    to.each([&](Slot at) {
+      copy_element<T>(at, from, size);
+      from += step;
+      return true;
+    });
+  });
+}
 
 void Rows::open(
     s::span<Layout> arrays,

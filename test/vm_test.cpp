@@ -84,7 +84,8 @@ INSTANTIATE_TEST_SUITE_P(
                     "statement_functions",
                     "system_files",
                     "system_texts", "table",
-                    "unformatted", "unit_characters", "word_count"),
+                    "unformatted", "unit_characters", "vector_subscripts",
+                    "vector_targets", "word_count"),
     [](const testing::TestParamInfo<const char*>& info) {
       return std::string(info.param);
     });

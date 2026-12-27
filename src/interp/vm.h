@@ -202,6 +202,9 @@ protected:
     s::uint32_t rank;
     bool text;
     bool strided;           // a section with gaps between its elements
+    // of a section with vector subscripts, until GATHER has copied it: the
+    // offset in the code of the operands of its SECTION_LIST, else 0
+    s::uint32_t list = 0;
   };
 
   // The storage of an automatic object: as large as it was at most, kept
@@ -393,8 +396,8 @@ protected:
 
   // array expressions (vm_array.cpp); ip is at the operands of FILL, COPY,
   // ELEMENTS and END_ELEMENTS
-  void fill_array(const s::uint32_t* ip) const;
-  void fill_section(const Array& array, const unsigned char* value) const;
+  void fill_array(const s::uint32_t* ip);
+  void fill_section(const s::uint32_t* ip, const unsigned char* value);
   void copy_array(const s::uint32_t* ip);
   void copy_section(const s::uint32_t* ip);
   // false if the arrays have no elements
@@ -423,7 +426,7 @@ protected:
   bool may_store(s::uint32_t to, s::uint32_t from) const;
   // the elements of an array one after the other from address on
   Layout dense_layout(const Array& array, Slot address);
-  void scatter(s::uint32_t index, Slot from);
+  void scatter(const s::uint32_t* ip, s::uint32_t index, Slot from);
 
   // whether the steps between the elements are those of a dense array
   static bool is_contiguous(const Array& array);
@@ -434,7 +437,36 @@ protected:
   void place_section(const s::uint32_t* ip, const Slot* at);
   // The section has its shape and address: sets the rest.
   void settle_section(const s::uint32_t* ip);
+  // Of each element only the characters that the SUBSTR_* bits given say; ip
+  // is just past the index of the array's name.
+  void cut_section(
+      const s::uint32_t* ip,
+      s::uint32_t index,
+      s::uint32_t parent,
+      s::uint32_t given,
+      const Slot* at);
   void gather(const s::uint32_t* ip);
+  // sections with vector subscripts; ip of the first is at the operands of
+  // SECTION_LIST, else at those of the instruction that uses the elements
+  void open_list_section(const s::uint32_t* ip, const Slot* at);
+  // Reads the vector subscripts now. The section has elements.
+  ListedLayout listed_layout(const s::uint32_t* ip, s::uint32_t index);
+  // Of a section without elements: as gfortran does, from the last dimension
+  // on to one that is empty.
+  void check_vectors(const s::uint32_t* ip);
+  // Calls work(steps) for the values of the array vector, subscripts of the
+  // dimension dim of the array from, with their distance from the lower bound,
+  // which must be less than extent.
+  template <typename Work>
+  void each_subscript(
+      const s::uint32_t* ip,
+      s::uint32_t vector,
+      s::uint32_t from,
+      s::uint32_t dim,
+      Slot extent,
+      Work work) const;
+  void gather_listed(const s::uint32_t* ip);
+  void copy_listed(const s::uint32_t* ip);
 
   // array constructors (vm_constructor.cpp); ip is at the operands of BUILD,
   // APPEND_S, APPEND_ARRAY, BUILT, MARK or FREE_TRIP

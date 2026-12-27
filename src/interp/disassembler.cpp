@@ -290,6 +290,13 @@ void Disassembler::print_operands(s::ostream& out, s::size_t offset) const {
     out << " " << args[0] << " " << args[1] << " " << args[2] << " "
         << args[3] << " ; " << mChunk.arrays[args[0]].name;
 
+  break; case Op::SECTION_LIST:
+    out << " " << args[1] << " " << args[2] << " " << args[3] << " "
+        << args[4] << " " << args[6] << " ; " << mChunk.arrays[args[1]].name
+        << " :";
+    for (s::uint32_t i = 7; i <= args[0]; ++i)
+      out << " " << mChunk.arrays[args[i]].name;
+
   break; case Op::PRODUCE:
     out << " " << args[2] << " " << args[3] << " ; "
         << function_name(static_cast<IF>(args[0]));

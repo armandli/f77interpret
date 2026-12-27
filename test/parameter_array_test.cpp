@@ -206,20 +206,18 @@ TEST(ParameterArray, Specifications) {
       {"CHARACTER*([1]) S", "CHARACTER length: an array constructor where"},
       {"K = INT(1.0, NP)", "KIND argument of INT: 'NP' is an array where"},
       {"K = INT(1.0, NP(2))", "invalid kind 5 for INTEGER in INT"},
-      // slice C
-      {"PARAMETER (N=SIZE(NP(NP-3)))",
-       "an array as a subscript is not supported yet"},
-      {"PARAMETER (N=SIZEOF(A(NP-3)))",
-       "an array as a subscript is not supported yet"},
-      {"PRINT *, SHAPE(XP(NP-3))",
-       "an array as a subscript is not supported yet"},
-      {"PRINT *, RANK(A(NP(1:2)-3))",
-       "an array as a subscript is not supported yet"},
-      {"PRINT *, SIZEOF(NP(NX))",
-       "an array as a subscript is not supported yet"},
-      {"K = SUM(NP([1,3]))", "an array as a subscript is not supported yet"},
-      {"PARAMETER (N=SUM(NP([1,3])))",
-       "an array as a subscript is not supported yet"},
+      // vector subscripts
+      {"PARAMETER (N=SUM(NP([1,4])))",
+       "subscript 4 of dimension 1 of the array 'NP' is outside its bounds"},
+      {"PARAMETER (N=SUM(NP([1,K])))", "PARAMETER 'N': 'K' is not a constant"},
+      {"PARAMETER (NX=A([1,2]))", "PARAMETER 'NX': 'A' is not a constant"},
+      {"PARAMETER (NX=NP(FP))",
+       "a subscript must be INTEGER or REAL, not CHARACTER*8"},
+      {"PARAMETER (NX=NP([1]))",
+       "PARAMETER 'NX' has the shape (2), its value (1)"},
+      {"PARAMETER (N=NP([1]))", "where a scalar constant is needed"},
+      {"NP([1,2]) = 1", "PARAMETER 'NP' cannot be assigned"},
+      {"READ (*,*) NP([1,2])", "PARAMETER 'NP' cannot be defined by READ"},
   });
   expect_errors({
       {"PRINT *, NP(4)", "subscript 4 of dimension 1 of the array 'NP' is "

@@ -104,6 +104,18 @@ The forms above match gfortran, `Fortran 90 array constructors (/ ... /) are not
 
 ## Slice C: vector subscripts
 
+**Done** (branch `f77i-interp-vector-subscripts`, ADR-065). All forms and uses below work, also with PARAMETER arrays and in constant expressions. What differs from the text below:
+
+- The order: gfortran evaluates vectors, scalar subscripts and substring bounds of a section together, in the order of its dimensions, after the triplets of all sections; not the vectors before `SECTION`. So `SECTION_LIST` takes the place of `SECTION_AT`, and `SECTION` is there only if there are triplets.
+- No snapshot of a variable: `A(IS)+F(1)` reads `IS` and `A` after F has run, `A(IS+1)` keeps the values of `IS+1`. `SECTION_LIST` therefore only sets the shape; the offsets are computed when the elements are copied or stored.
+- A REAL vector is converted to INTEGER*8, one of any INTEGER kind is read as it is.
+- READ walks the lists itself (`ListedLayout::each`). `ElementPlaces` does not know them: it is for internal files, which must not have a vector.
+- The same value twice in a constant subscript of a target, `A([1,1])=0`, `A([(1,I=1,2)])=0`, is an error, as in gfortran; from variables, and from a PARAMETER array alone, the last value stays.
+- A vector in an implied DO of DATA works if it does not depend on the loops. gfortran takes `(Q([1,3]),I=1,1)`, rejects `(Q([1,3],I),I=1,2)`, and stores values in wrong elements if the vector is a PARAMETER array.
+- `SIZE` of a section with elements does not check its subscripts; gfortran does if it computes them. The subscripts of a section without elements are checked from the last dimension on to one that is empty.
+- The same bytecode: but for array numbers, storage offsets and the size of the storage in programs with a RESHAPE in a scalar subscript whose SHAPE argument is computed by MATMUL, a reduction with DIM, TRANSFER without SIZE, or with bounds from functions (ADR-065). If a statement has two compile errors, the other one may be reported first.
+- What else differs from gfortran is listed in ADR-065.
+
 ### Behaviour
 
 - A subscript that is an INTEGER or REAL (truncated) array expression of rank 1: `A(IS)`, `A(IS+1)`, `M(IS,JS)`, `M(3:1:-1,IS)`, `A(PACK(IS,IS.GT.1))`, `A(MAXLOC(A))`, `C(IS)(2:3)`. Each gives one dimension with its number of elements. LOGICAL, or rank 2, is an error.
