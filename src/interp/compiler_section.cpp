@@ -431,50 +431,14 @@ void Compiler::check_vector_target(const ASTNode* node) {
   }
 }
 
-// Whether the implied DOs in node, with those within others, have no more than
-// a million trips.
-bool Compiler::has_few_trips(const ASTNode* node) {
-  constexpr s::uint64_t UNKNOWN_TRIPS = 1000;
-  constexpr s::uint64_t MOST = 1000000;
-  struct Part {
-    const ASTNode* node;
-    s::uint64_t trips;        // of the loops around it
-  };
-  s::uint64_t all = 0;
-  s::vector<Part> open{Part{node, 1}};
-  while (not open.empty()) {
-    auto [next, trips] = open.back();
-    open.pop_back();
-    if (auto* loop = dynamic_cast<const ImpliedDo*>(next)) {
-      s::uint64_t own = count_trips(loop->first, loop->last, loop->step)
-                            .value_or(UNKNOWN_TRIPS);
-      if (own > MOST) return false;
-      trips *= own;
-      all += trips;
-      if (all > MOST) return false;
-      for (const ASTNode* item : loop->items)
-        open.push_back(Part{item, trips});
-      continue;
-    }
-    // operands gives the items of loops as if they were none
-    if (next->is_constructor())
-      for (const ASTNode* item : constructor_of(next).items)
-        open.push_back(Part{item, trips});
-    else
-      for (const ASTNode* below : operands(next))
-        if (below != nullptr) open.push_back(Part{below, trips});
-  }
-  return true;
-}
-
 // The values of index, a vector subscript, nullopt if it is not constant or
-// takes too long to compute. What is wrong in it is an error of its code.
+// takes more trips than the statement has left. What is wrong in it is an error
+// of its code.
 s::optional<s::vector<s::int64_t>> Compiler::constant_vector(
     const ASTNode* index)
 {
-  if (not has_few_trips(index)) return s::nullopt;
   try {
-    if (auto array = constant_array(*index, data_env(), WIDE))
+    if (auto array = constant_array(*index, data_env(), WIDE, &mCheckTrips))
       return integers_in(*array);
   } catch (const compile_error&) {
   }

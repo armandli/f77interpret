@@ -1609,6 +1609,7 @@ classDiagram
         +int MAX_DEPTH$
         +const ConstantEnv& env
         +umap values
+        +uint64_t* trips
         +int depth
     }
     class RandomState {
@@ -1662,10 +1663,11 @@ classDiagram
     }
     class Compiler {
         +uint64_t MAX_STORAGE$
+        +uint64_t MAX_CHECK_TRIPS$
         +Compiler(map SourceMap*)
         +compile(file TransUnit) Chunk
         +constant_value(node ASTNode, env ConstantEnv)$ optional~ConstantValue~
-        +constant_array(node ASTNode, env ConstantEnv, type FunType)$ optional~ConstantArray~
+        +constant_array(node ASTNode, env ConstantEnv, type FunType, trips uint64_t*)$ optional~ConstantArray~
         +begin_session(storage uint64_t) void
         +chunk() const Chunk&
         +define_units(units vector~const ASTNode*~, main Prog) void
@@ -1781,7 +1783,6 @@ classDiagram
         #tree_count(node ASTNode*) optional~uint64_t~
         #count_trips(first ASTNode*, last ASTNode*, step ASTNode*) optional~uint64_t~
         #plain_integer(node ASTNode*) optional~int64_t~
-        #has_few_trips(node ASTNode*) bool
         #number_arrays(node Indexing) void
         #constant_vector(index ASTNode*) optional~vector~int64_t~~
         #integers_in(array ConstantArray)$ vector~int64_t~
@@ -1841,6 +1842,7 @@ classDiagram
         #intrinsic_call(node Call) bool
         #intrinsic_unit(name string, info IntrinsicInfo) uint32_t
         -uint64_t mDataSteps
+        -uint64_t mCheckTrips
         -uint64_t mDataBytes
         -KeyMap~uint32_t~ mIntrinsicUnits
         -umap~const ASTNode*, FunType~ mTypes
@@ -2458,12 +2460,16 @@ classDiagram
         +bool flush_records
         +bool session
         +uint64_t max_elements
+        +uint64_t* trips
     }
     class VM {
         +VM(chunk Chunk, in istream, out ostream, err ostream, map SourceMap*, options VMOptions)
         +run() int
         +evaluate() const Slot*
         #check_exact(ip uint32_t*, top Slot*) void
+        #spend(ip uint32_t*, top Slot*) void
+        #spend(ip uint32_t*, trips uint64_t) void
+        #element_work(size uint64_t)$ uint64_t
         #check_products(ip uint32_t*, a Factor, b Factor, m size_t, k size_t, n size_t, size size_t) void
         +reserve_storage() uint64_t
         +run_block(start uint32_t) optional~int~

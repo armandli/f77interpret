@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdlib>
 
+#include <algorithm>
 #include <array>
 #include <istream>
 #include <memory>
@@ -52,6 +53,9 @@ struct VMOptions {
   bool session = false;
   // most elements of a temporary array
   s::uint64_t max_elements = UINT64_MAX;
+  // the trips of loops that evaluate may still run (VM::spend); it counts them
+  // down. nullptr: any number
+  s::uint64_t* trips = nullptr;
 };
 
 // Runs a chunk (ADR-047, ADR-048): a loop over its instructions with one
@@ -100,6 +104,12 @@ struct VM : private NativeEnv {
   int input_lines() { return mFiles.input_lines(); }
 
 protected:
+  // what an instruction copies or adds up in the time of a trip
+  static constexpr s::uint64_t TRIP_BYTES = 256;
+  // an element of size bytes for this: a small one takes as long as others
+  static s::uint64_t element_work(s::uint64_t size) {
+    return s::max<s::uint64_t>(size, 8);
+  }
   // what execute() returns for a SUSPEND
   static constexpr int SUSPENDED = -1;
 
@@ -294,6 +304,17 @@ protected:
   {
     s::string fault = constant_fault(native, args);
     if (not fault.empty()) fail(ip, fault);
+  }
+  // Takes the cost of the instruction at ip from *mTripsLeft: the trip of a
+  // loop that it ends, what it reads of arrays and texts. Not inlined: other
+  // constants, which have no limit, would take 5% longer.
+  [[gnu::noinline]] void spend(const s::uint32_t* ip, const Slot* top) const;
+  void spend(const s::uint32_t* ip, s::uint64_t trips) const {
+    if (trips > *mTripsLeft) {
+      *mTripsLeft = 0;
+      fail(ip, "the constant expression takes too long");
+    }
+    *mTripsLeft -= trips;
   }
   // An INTEGER of size bytes gets the value.
   void check_stored(
@@ -632,6 +653,7 @@ private:
   const s::uint32_t* mNativeIp = nullptr;  // past the NATIVE that runs
   const s::uint32_t* mPollIp = nullptr;    // the HALT in the last POLL
   s::uint64_t mMaxElements;
+  s::uint64_t* mTripsLeft;         // nullptr: any number
   TempText mTemps;
   TempText::Mark mElementTemps;    // where those of an element begin
   // of the loop over elements that runs: its rows and, if it has sections,

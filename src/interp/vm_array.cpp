@@ -82,6 +82,8 @@ void VM::make_temporary(
   if (count > mMaxElements)
     fail(ip, "an array in a constant expression has more than " +
          s::to_string(mMaxElements) + " elements");
+  if (mTripsLeft != nullptr)
+    spend(ip, count * element_work(size) / TRIP_BYTES);
   array.size = static_cast<s::uint32_t>(size);
   array.count = count;
   s::uint64_t stride = size;

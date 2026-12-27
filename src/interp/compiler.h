@@ -45,6 +45,9 @@ namespace f77i {
 struct Compiler {
   // most bytes of static storage: offsets are one code word
   static constexpr s::uint64_t MAX_STORAGE = UINT32_MAX;
+  // most trips of loops in the constant subscripts of a statement for
+  // check_vector_target
+  static constexpr s::uint64_t MAX_CHECK_TRIPS = 65536;
 
   explicit Compiler(const SourceMap* map = nullptr) : mMap(map) {}
 
@@ -74,11 +77,12 @@ struct Compiler {
   static s::optional<ConstantValue> constant_value(
       const ASTNode& node,
       const ConstantEnv& env);
-  // f77i::constant_array
+  // f77i::constant_array; trips: VMOptions::trips
   static s::optional<ConstantArray> constant_array(
       const ASTNode& node,
       const ConstantEnv& env,
-      FunType type);
+      FunType type,
+      s::uint64_t* trips = nullptr);
 
 protected:
   // thrown where the value of a constant expression needs one that is none
@@ -96,6 +100,8 @@ protected:
     const ConstantEnv& env;
     // the INTEGER values of such nodes; nullopt for what is no constant
     umap<const ASTNode*, s::optional<s::vector<s::int64_t>>> values{};
+    // those that the code of all of them may still run (VMOptions::trips)
+    s::uint64_t* trips = nullptr;
     int depth = 0;
   };
 
@@ -1035,7 +1041,6 @@ protected:
       const ASTNode* last,
       const ASTNode* step);
   s::optional<s::int64_t> plain_integer(const ASTNode* node);
-  bool has_few_trips(const ASTNode* node);
   void number_arrays(const Indexing& node);
   s::uint32_t describe_section(const ASTNode* node);
   void check_subscript(const ASTNode* node);
@@ -1555,6 +1560,7 @@ private:
   Evaluation* mEvaluation = nullptr;        // see constant_value
   s::unique_ptr<Session> mSession;  // nullptr: a file
   s::uint64_t mStorageLimit = MAX_STORAGE;
+  s::uint64_t mCheckTrips = 0;      // left to check_vector_target
   Chunk mChunk;
   UnitState mUnit;
   s::vector<Source> mFile;          // all units of the file

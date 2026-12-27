@@ -100,7 +100,7 @@ s::optional<ConstantValue> Compiler::constant_value(
     const ASTNode& node,
     const ConstantEnv& env)
 {
-  Evaluation evaluation{env};
+  Evaluation evaluation{.env = env};
   return evaluate<ConstantValue>(
       node, env, [&]() -> s::optional<ConstantValue> {
         Compiler compiler(evaluation);
@@ -112,9 +112,10 @@ s::optional<ConstantValue> Compiler::constant_value(
 s::optional<ConstantArray> Compiler::constant_array(
     const ASTNode& node,
     const ConstantEnv& env,
-    FunType type)
+    FunType type,
+    s::uint64_t* trips)
 {
-  Evaluation evaluation{env};
+  Evaluation evaluation{.env = env, .trips = trips};
   return evaluate<ConstantArray>(node, env, [&] {
     Compiler compiler(evaluation);
     return compiler.first_array(&node) != NO_ARRAY
@@ -213,6 +214,7 @@ Constant Compiler::run_constant(FunType type) {
   s::ostringstream out;
   VMOptions options;
   options.max_elements = MAX_ELEMENTS;
+  options.trips = mEvaluation->trips;
   VM vm(mChunk, in, out, out, nullptr, s::move(options));
   return slot_constant(vm.evaluate(), type);
 }
@@ -311,6 +313,7 @@ ConstantArray Compiler::elements_of(const ASTNode* node, FunType type) {
   s::ostringstream out;
   VMOptions options;
   options.max_elements = MAX_ELEMENTS;
+  options.trips = mEvaluation->trips;
   VM vm(mChunk, in, out, out, nullptr, s::move(options));
   const Slot* slots = vm.evaluate();
   if (type.type == TY::CHARACTER) type = FunType(TY::CHARACTER, slots[2]);
