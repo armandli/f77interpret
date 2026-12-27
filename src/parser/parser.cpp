@@ -1730,7 +1730,7 @@ s::unique_ptr<ASTNode> Parser::parse_assignment() {
                  mUnit.entry_names.contains(SymbolTable::key(name))));
   if (at(TT::LPAREN)) {
     if (info.is_array) {
-      target = parse_array_element(name, info.type);
+      target = parse_array_element(name, info.type, info.param);
       if (at(TT::LPAREN)) target = parse_substring(s::move(target));
     } else if (group_has_colon(mPos)) {
       target = parse_substring(s::move(target));
@@ -2185,7 +2185,7 @@ Expr Parser::parse_name_ref() {
   if (not at(TT::LPAREN)) return bare_name(name);
   NameInfo info = check_name_ref(name);
   if (info.is_array) {
-    Expr element = parse_array_element(name.value, info.type);
+    Expr element = parse_array_element(name.value, info.type, info.param);
     if (at(TT::LPAREN) and group_has_colon(mPos))
       return parse_substring(s::move(element));
     return element;
@@ -2217,6 +2217,7 @@ Expr Parser::bare_name(const Token& name_tok) {
     check_unit_name(name_tok, "be used in an expression");
   NameInfo info = resolve(name);
   FunType type = info.type;
+  if (info.param and info.is_array) ++mConstantArrays;
   if (not direct_arg) {
     check_not_subroutine(name_tok, info);
     if (info.procedure or info.stmt_func)
@@ -2546,10 +2547,10 @@ FunType Parser::kind_result(
   if (kind.type.type != TY::INTEGER and kind.type.type != TY::UNKNOWN)
     error(name, "KIND argument of " + intrinsic + " must be INTEGER, not " +
           type_text(kind.type));
-  if (not_constant(kind.node.get(), name) != nullptr) {
-    if (s::string reason = constructor_reason(kind.node.get());
-        not reason.empty())
-      error(name, "KIND argument of " + intrinsic + ": " + reason);
+  if (const ASTNode* bad = not_constant(kind.node.get(), name)) {
+    if (uses_arrays(*kind.node))
+      error(name, "KIND argument of " + intrinsic + ": " +
+            non_constant_reason(bad));
     error(name, "KIND argument of " + intrinsic + " must be a constant");
   }
   s::optional<long long> k = const_int(kind.node.get(), name);
@@ -2569,11 +2570,15 @@ FunType Parser::kind_result(
   return *sized;
 }
 
-Expr Parser::parse_array_element(s::string_view name, FunType type) {
+Expr Parser::parse_array_element(
+    s::string_view name,
+    FunType type,
+    bool constant)
+{
   expect(TT::LPAREN, "'('");
   s::vector<s::unique_ptr<ASTNode>> indexes;
   int depth = 0;
-  s::size_t constructors = mConstructors;
+  s::size_t constants = mConstantArrays;
   do {
     Expr index = parse_subscript();
     depth = s::max(depth, index.depth + 1);
@@ -2583,7 +2588,9 @@ Expr Parser::parse_array_element(s::string_view name, FunType type) {
   auto var = s::make_unique<Var>(name, type);
   auto list = s::make_unique<IndexList>(release_all(s::move(indexes)));
   auto node = s::make_unique<Indexing>(var.get(), list.get(), type);
-  node->constructs = mConstructors != constructors;
+  node->constant = constant;
+  node->constructs = constant or mConstantArrays != constants;
+  if (constant and is_section(node.get())) ++mConstantArrays;
   var.release();
   list.release();
   return Expr{s::move(node), type, depth};

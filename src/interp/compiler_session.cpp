@@ -401,7 +401,7 @@ void Compiler::move_storage(const StorageMove& move) {
     if (names_storage(static_cast<Op>(mChunk.code[at])))
       change(mChunk.code[at + 1]);
   for (ArrayDesc& array : mChunk.arrays)
-    if (array.ref == NO_REF) change(array.base);
+    if (array.ref == NO_REF and array.constant == nullptr) change(array.base);
   for (auto& [name, cell] : mSession->main.cells)
     if (cell.ref == NO_REF) change(cell.offset);
   mChunk.moves.push_back(move);

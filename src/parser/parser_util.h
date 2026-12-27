@@ -375,6 +375,110 @@ inline s::vector<const ASTNode*> operands(const ASTNode* node) {
   return {};
 }
 
+// Whether there is an array constructor in node.
+inline bool has_constructor(const ASTNode* node) {
+  s::vector<const ASTNode*> open{node};
+  while (not open.empty()) {
+    const ASTNode* next = open.back();
+    open.pop_back();
+    if (next != nullptr and next->is_constructor()) return true;
+    s::vector<const ASTNode*> parts = operands(next);
+    open.insert(open.end(), parts.begin(), parts.end());
+  }
+  return false;
+}
+
+// The variables of the implied DOs in the array constructors in node.
+inline s::vector<s::string_view> constructor_loops(const ASTNode* node) {
+  s::vector<s::string_view> names;
+  s::vector<const ASTNode*> open{node};
+  while (not open.empty()) {
+    const ASTNode* next = open.back();
+    open.pop_back();
+    if (next == nullptr) continue;
+    if (auto* loop = dynamic_cast<const ImpliedDo*>(next)) {
+      names.push_back(static_cast<const Var*>(loop->variable)->name);
+      open.insert(open.end(), {loop->first, loop->last, loop->step});
+      open.insert(open.end(), loop->items.begin(), loop->items.end());
+    } else if (next->is_constructor()) {
+      auto& list = static_cast<const ArrayConstructor&>(*next);
+      open.push_back(list.length);
+      open.insert(open.end(), list.items.begin(), list.items.end());
+    } else {
+      s::vector<const ASTNode*> parts = operands(next);
+      open.insert(open.end(), parts.begin(), parts.end());
+    }
+  }
+  return names;
+}
+
+// The first variable in node, with subscripts or without, that test holds
+// for; nullptr if there is none. In the items of an array constructor those of
+// the implied DOs around them do not count.
+template <typename Test>
+const Var* find_variable(const ASTNode* node, Test test) {
+  struct Loop {
+    s::string_view name;
+    s::size_t outer;          // index of the one around it; that of none is 0
+  };
+  s::vector<Loop> loops{Loop{{}, 0}};
+  s::vector<s::pair<const ASTNode*, s::size_t>> open{{node, 0}};
+  while (not open.empty()) {
+    auto [next, around] = open.back();
+    open.pop_back();
+    if (next == nullptr) continue;
+    auto* var = dynamic_cast<const Var*>(next);
+    if (auto* element = dynamic_cast<const Indexing*>(next))
+      var = element->variable;
+    if (var != nullptr) {
+      s::size_t i = around;
+      while (i != 0 and not same_name(loops[i].name, var->name))
+        i = loops[i].outer;
+      if (i == 0 and test(*var)) return var;
+    }
+    s::vector<s::pair<const ASTNode*, s::size_t>> parts;
+    if (auto* loop = dynamic_cast<const ImpliedDo*>(next)) {
+      for (const ASTNode* limit : {loop->first, loop->last, loop->step})
+        parts.emplace_back(limit, around);
+      loops.push_back(
+          Loop{static_cast<const Var*>(loop->variable)->name, around});
+      for (const ASTNode* item : loop->items)
+        parts.emplace_back(item, loops.size() - 1);
+    } else if (next->is_constructor()) {
+      auto& list = static_cast<const ArrayConstructor&>(*next);
+      parts.emplace_back(list.length, around);
+      for (const ASTNode* item : list.items)
+        parts.emplace_back(item, around);
+    } else {
+      for (const ASTNode* part : operands(next))
+        parts.emplace_back(part, around);
+    }
+    open.insert(open.end(), parts.rbegin(), parts.rend());
+  }
+  return nullptr;
+}
+
+// The uses of the variables of implied DOs in array constructors in node.
+inline uset<const ASTNode*> loop_variables(const ASTNode* node) {
+  if (constructor_loops(node).empty()) return {};
+  uset<const ASTNode*> free;
+  find_variable(node, [&free](const Var& var) {
+    free.insert(&var);
+    return false;
+  });
+  uset<const ASTNode*> bound;
+  s::vector<const ASTNode*> open{node};
+  while (not open.empty()) {
+    const ASTNode* next = open.back();
+    open.pop_back();
+    if (dynamic_cast<const Var*>(next) != nullptr and not free.contains(next))
+      bound.insert(next);
+    s::vector<const ASTNode*> parts = operands(next);
+    open.insert(open.end(), parts.begin(), parts.end());
+  }
+  return bound;
+}
+
 // Subscript and substring expressions of a DATA or EQUIVALENCE item; nullptr
 // for an omitted one.
 inline s::vector<const ASTNode*> subscripts(const ASTNode* item) {

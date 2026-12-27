@@ -24,12 +24,13 @@ bool Compiler::may_be_constant(const ASTNode* node) const {
     const ASTNode* next = open.back();
     open.pop_back();
     if (auto* var = dynamic_cast<const Var*>(next)) {
+      if (is_function_dummy(var->name)) return false;
       if (mEvaluation != nullptr and mEvaluation->env.loop(var->name))
         continue;
       auto sym = mUnit.symbols->find(var->name);
-      if (not sym or not sym->get().is_param() or
-          is_function_dummy(var->name))
-        return false;
+      if (not sym or not sym->get().is_param()) return false;
+    } else if (auto* element = dynamic_cast<const Indexing*>(next)) {
+      if (not element->constant) return false;
     } else if (auto* call = dynamic_cast<const Call*>(next)) {
       if (call->known != nullptr) continue;
       auto info = intrinsic(call->name);
@@ -127,8 +128,8 @@ void Compiler::check_subscript(const ASTNode* node) {
   if (element_array(node) != NO_ARRAY) unsupported("an array as a subscript");
 }
 
-// The subscripts of an element or section, if there is an array constructor in
-// them: none may be an array, whoever asks.
+// The subscripts of an element or section, if there is an array constructor or
+// a PARAMETER array in them: none may be an array, whoever asks.
 void Compiler::check_subscripts(const Indexing& node) {
   if (not node.constructs) return;
   for (const ASTNode* index : node.indexes->indexes)

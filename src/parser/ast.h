@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <alias.h>
+#include <constant_array.h>
 #include <format.h>
 #include <fun_type.h>
 #include <symbol_table.h>
@@ -52,6 +53,8 @@ struct ASTNode {
   // a substring of one, with such a node in its subscripts.
   virtual bool is_constructor() const { return false; }
   virtual bool indexes_constructor() const { return false; }
+  // an element or a section of a PARAMETER
+  virtual bool is_param_element() const { return false; }
 
   int label;
   // 1-based physical line a statement starts at, 0 in other nodes; a
@@ -574,7 +577,8 @@ struct ConstantValue {
 // a COMPLEX one. int_value is exact: that of PARAMETER (I = 2147483647 + 1)
 // is outside INTEGER*4, as in gfortran, and wraps around at run time. With
 // any_kind it is the value for every kind that a KIND argument not folded by
-// the parser may have (Parser::kind_free_int).
+// the parser may have (Parser::kind_free_int). An array has its value in array
+// only.
 struct Param : ASTNode {
   s::string_view name;
   ASTNode* value;
@@ -583,6 +587,7 @@ struct Param : ASTNode {
   s::optional<double> imag_value;
   // its value where one of an array expression needs it (ADR-062)
   mutable s::unique_ptr<const ConstantValue> known;
+  s::shared_ptr<const ConstantArray> array;
   FunType type;
   bool any_kind;
 
@@ -592,7 +597,7 @@ struct Param : ASTNode {
       FunType type,
       int label = kInvalidLabel)
     : ASTNode(label), name(name), value(value), int_value(), real_value(),
-      imag_value(), known(), type(type), any_kind(false) {}
+      imag_value(), known(), array(), type(type), any_kind(false) {}
   ~Param() override { delete_children(); }
   void take_children(s::vector<ASTNode*>& out) override {
     take(out, value);
@@ -780,12 +785,16 @@ struct Indexing : ASTNode {
   Var* variable;
   IndexList* indexes;
   FunType rtype;
-  bool constructs = false;    // there is an array constructor in indexes
+  // the variable is a PARAMETER, or there is an array constructor or a
+  // PARAMETER that is an array in indexes
+  bool constructs = false;
+  bool constant = false;      // the variable is a PARAMETER
 
   Indexing(Var* variable, IndexList* indexes, FunType rtype, int label = kInvalidLabel)
     : ASTNode(label), variable(variable), indexes(indexes), rtype(rtype) {}
   ~Indexing() override { delete_children(); }
   bool indexes_constructor() const override { return constructs; }
+  bool is_param_element() const override { return constant; }
   void take_children(s::vector<ASTNode*>& out) override {
     take(out, variable);
     take(out, indexes);

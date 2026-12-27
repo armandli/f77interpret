@@ -189,22 +189,11 @@ TEST(ArrayConstructor, Shapes) {
   }, 70);
 }
 
-// slices B and C of the plan
+// slice C of the plan
 TEST(ArrayConstructor, NotSupportedYet) {
-  const char* const constant =
-      "an array constructor in a constant expression is not supported yet";
   const char* const subscript = "an array as a subscript is not supported yet";
   expect_errors({
-      {"PARAMETER (N = SUM([1,2]))", constant},
-      {"PARAMETER (N = SIZE([1,2]))", constant},
-      {"PARAMETER (N = SIZE(M([1,2],:)))", constant},
-      {"PARAMETER (N = [1,2])", constant},
-      {"DIMENSION X(SIZE([1,2]))", constant},
-      {"CHARACTER*(SIZE([1,2])) X", constant},
-      {"PRINT *, REAL(1, SUM([8]))", constant},
-      {"DATA B(SUM([1])) /1/", "'B' is not an array"},
-      {"DATA A(SUM([1])) /1/", constant},
-      {"EQUIVALENCE (A(SIZE([1])), B)", constant},
+      {"PARAMETER (N = SIZE(M([1,2],:)))", subscript},
       {"PRINT *, A([1,2])", subscript},
       {"A([1,2]) = 1", subscript},
       {"PRINT *, M([1,2],:)", subscript},
@@ -217,11 +206,6 @@ TEST(ArrayConstructor, NotSupportedYet) {
       {"PRINT *, SUM(A([1,2]))", subscript},
       {"READ(*,*) A([1,2])", subscript},
   }, 1);
-  EXPECT_NE(run_lines({"END", "SUBROUTINE S(N)", "DIMENSION A(SUM([N,1]))",
-                       "END"}).error.find(constant), std::string::npos);
-  EXPECT_NE(run_lines({"END", "SUBROUTINE S(N)", "CHARACTER*(SUM([N,1])) C",
-                       "END"}).error.find("is not supported yet"),
-            std::string::npos);
   // whose value is a scalar
   EXPECT_EQ(run_statements("      PRINT *, A(SUM([1,2])), "
                            "SIZEOF(A(SUM([1,2]))), KIND(A([1,2]))\n").out,

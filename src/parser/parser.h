@@ -17,6 +17,8 @@
 
 #include <alias.h>
 #include <ast.h>
+#include <constant_array.h>
+#include <constant_value.h>
 #include <exception.h>
 #include <source_map.h>
 #include <symbol_table.h>
@@ -645,6 +647,11 @@ protected:
   void declare_interface(const Interface& node, const Token& at);
   void parse_common(CmpStmt& body);
   void parse_parameter(CmpStmt& body);
+  s::shared_ptr<const ConstantArray> param_array(
+      const Token& name,
+      const s::vector<ASTNode*>& dims,
+      const ASTNode& value,
+      FunType type) const;
   void parse_equivalence(CmpStmt& body);
   void parse_data(CmpStmt& body);
   void check_storage_name(const Token& name, s::string_view stmt) const;
@@ -653,6 +660,7 @@ protected:
       const Token& start,
       int label);
   s::unique_ptr<ASTNode> parse_data_object();
+  Expr parse_data_element(const Token& name, FunType type);
   s::unique_ptr<ASTNode> parse_data_constant();
   // The variable of one in an I/O list may be REAL or DOUBLE PRECISION, and
   // only in DATA the limits must be constant.
@@ -677,7 +685,14 @@ protected:
       const ConstEnv& env = {}) const;
   bool uses_arrays(const ASTNode& expr) const;
   bool find_value(const Call& call, const ConstEnv& loops) const;
-  static s::string constructor_reason(const ASTNode* expr);
+  ConstantEnv constant_env(
+      const Token& at,
+      s::function<s::optional<long long>(s::string_view)> loop) const;
+  s::optional<ConstantValue> param_element(
+      const Indexing& element,
+      const Token& at,
+      const ConstEnv& env = {}) const;
+  const Var* find_no_param(const ASTNode* node) const;
   s::string non_constant_reason(const ASTNode* node) const;
   s::optional<long long> const_int(
       const ASTNode* node,
@@ -1017,7 +1032,10 @@ protected:
       NameInfo info,
       s::optional<s::reference_wrapper<const IntrinsicInfo>> intrinsic,
       s::vector<Expr> args);
-  Expr parse_array_element(s::string_view name, FunType type);
+  Expr parse_array_element(
+      s::string_view name,
+      FunType type,
+      bool constant);
   Expr parse_subscript();
   // unchecked: retype_equivalenced checks the bounds, when the target's
   // type is final
@@ -1153,7 +1171,8 @@ private:
   int mSlashLists = 0;    // those with (/ ... /), ended by a '/' before a ')'
   // the largest Expr::depth of the items of the array constructor so far
   int mItemDepth = 0;
-  s::size_t mConstructors = 0;      // array constructors parsed so far
+  // array constructors and uses of PARAMETER arrays or their sections so far
+  s::size_t mConstantArrays = 0;
   bool mInterface;        // parsing the bodies of an INTERFACE block
   // interactive session: mBounds is good for the next block; a failed block
   // may have freed the nodes that are its keys

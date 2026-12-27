@@ -162,7 +162,10 @@ void VM::load_arrays(s::size_t first) {
   auto storage = reinterpret_cast<s::uintptr_t>(mStorage.get());
   for (s::size_t i = first; i < mArrays.size(); ++i) {
     const ArrayDesc& desc = mChunk.arrays[i];
-    mArrays[i] = Array{storage + desc.base, desc.extent,
+    bool constant = desc.constant != nullptr and desc.extent != 0;
+    mArrays[i] = Array{constant ? reinterpret_cast<s::uintptr_t>(
+                                      desc.constant->bytes.data())
+                                : storage + desc.base, desc.extent,
                        desc.count, mDims.data() + mDims.size(),
                        static_cast<s::uint32_t>(desc.type.size),
                        static_cast<s::uint32_t>(desc.dims.size()),

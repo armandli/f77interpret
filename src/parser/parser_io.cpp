@@ -325,8 +325,9 @@ s::unique_ptr<ASTNode> Parser::parse_unit(IOK stmt) {
     const ASTNode* root = unit.node.get();
     if (auto* sub = dynamic_cast<const Substring*>(root)) root = sub->target;
     auto* v = dynamic_cast<const Var*>(root);
-    if (not (dynamic_cast<const Indexing*>(root) != nullptr or
-             (v != nullptr and not resolve(v->name).param)))
+    auto* element = dynamic_cast<const Indexing*>(root);
+    if (element != nullptr ? element->constant
+                           : v == nullptr or resolve(v->name).param)
       error(t, "an internal file must be a CHARACTER variable, array "
             "element, substring or array");
     return s::move(unit.node);
@@ -509,8 +510,14 @@ s::optional<s::string> Parser::const_chars(const ASTNode* node) const {
     }
     if (auto* v = dynamic_cast<const Var*>(n)) {
       auto sym = mSymbols->find(v->name);
-      if (not sym or not sym->get().is_param()) return s::nullopt;
+      if (not sym or not sym->get().is_param() or sym->get().is_array())
+        return s::nullopt;
       return param_chars(*sym->get().param);
+    }
+    if (auto* element = dynamic_cast<const Indexing*>(n)) {
+      if (element->rtype.type != TY::CHARACTER) return s::nullopt;
+      auto value = param_element(*element, peek());
+      return value ? s::optional(s::move(value->text)) : s::nullopt;
     }
     if (auto* sub = dynamic_cast<const Substring*>(n)) {
       s::optional<s::string> whole = self(sub->target);
@@ -667,7 +674,12 @@ void Parser::check_variable(
 {
   const ASTNode* root = node;
   if (auto* sub = dynamic_cast<const Substring*>(node)) root = sub->target;
-  if (dynamic_cast<const Indexing*>(root) != nullptr) return;
+  if (auto* element = dynamic_cast<const Indexing*>(root)) {
+    if (element->constant)
+      error(at, "PARAMETER " + quoted(element->variable->name) +
+            " cannot be defined by " + s::string(what));
+    return;
+  }
   auto* v = dynamic_cast<const Var*>(root);
   if (v == nullptr)
     error(at, scalar ? s::string(what) + " must be a variable, array "

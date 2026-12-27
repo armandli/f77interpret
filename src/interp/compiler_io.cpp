@@ -266,8 +266,11 @@ void Compiler::io_item(const IoStmt& node, const ASTNode* item) {
   }
   if (dynamic_cast<const Read*>(&node) != nullptr) return input_item(item);
   // files of others have LOGICAL values with other bits, which stay
+  auto* element = dynamic_cast<const Indexing*>(item);
+  bool constant = element != nullptr and element->constant;
   if (node.spec(IOS::FMT) == nullptr and is_variable_node(item) and
-      not names_array(item) and type_of(item).type == TY::LOGICAL) {
+      not constant and not names_array(item) and
+      type_of(item).type == TY::LOGICAL) {
     auto size = static_cast<s::uint32_t>(type_of(item).size);
     compile_ref(item);
     emit(Op::OUT_REF, {size});

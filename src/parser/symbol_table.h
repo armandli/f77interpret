@@ -21,6 +21,7 @@ struct Param;
 struct Symbol {
   bool is_array() const { return dims != nullptr; }
   bool is_param() const { return param != nullptr; }
+  bool is_constant_array() const { return is_array() and is_param(); }
   // has a value or storage, so no later statement makes it a procedure
   // (a PARAMETER is separate)
   bool is_variable() const {

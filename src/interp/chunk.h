@@ -5,11 +5,13 @@
 #include <cstdint>
 
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include <alias.h>
+#include <constant_array.h>
 #include <format_code.h>
 #include <fun_type.h>
 
@@ -509,6 +511,8 @@ struct ArrayDesc {
   // a section of another array: SECTION gives it its shape and place, which
   // the bounds here have as far as they are constant (ADR-061)
   bool section = false;
+  // a PARAMETER: its elements, which are in no storage (ADR-064), else nullptr
+  s::shared_ptr<const ConstantArray> constant{};
 };
 
 constexpr s::uint32_t NO_ARRAY = UINT32_MAX;

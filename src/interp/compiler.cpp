@@ -359,6 +359,8 @@ Compiler::Cell Compiler::new_cell(s::string_view name, FunType type) {
   if (mEvaluation != nullptr) return inquired_cell(name, type);
   auto sym = mUnit.symbols->find(name);
   bool array = sym and sym->get().is_array();
+  if (array and sym->get().is_param())
+    return constant_cell(name, *sym->get().param);
   Cell cell{type, 0, static_cast<s::uint32_t>(type.size), SCALAR, NO_REF};
   auto ref = mUnit.refs.find(name);
   bool automatic = ref == mUnit.refs.end() and
@@ -545,13 +547,15 @@ s::vector<const Var*> Compiler::arrays_in(const ASTNode* node) const {
 }
 
 // Whether the shape of node is not that of the arrays named in it: there is
-// a section or a function whose value is an array.
+// a section, a function whose value is an array or an array constructor.
 bool Compiler::makes_shape(const ASTNode* node) const {
   s::vector<const ASTNode*> nodes{node};
   while (not nodes.empty()) {
     const ASTNode* next = nodes.back();
     nodes.pop_back();
-    if (is_section(next) or array_function(next)) return true;
+    if (is_section(next) or array_function(next) or
+        (next != nullptr and next->is_constructor()))
+      return true;
     s::vector<const ASTNode*> parts = operands(next);
     nodes.insert(nodes.end(), parts.begin(), parts.end());
   }
@@ -601,7 +605,9 @@ bool Compiler::is_constant(const ASTNode* bound) const {
       auto sym = mUnit.symbols->find(v->name);
       if (not sym or not sym->get().is_param()) return false;
     }
-    if (dynamic_cast<const Indexing*>(node) != nullptr) return false;
+    if (auto* element = dynamic_cast<const Indexing*>(node);
+        element != nullptr and not element->constant)
+      return false;
     s::vector<const ASTNode*> parts = operands(node);
     nodes.insert(nodes.end(), parts.begin(), parts.end());
   }
@@ -666,7 +672,8 @@ void Compiler::run_tasks(s::size_t base) {
           mOperands[mOperands.size() - element.indexes->indexes.size()];
       s::size_t code = first.code;
       s::size_t depth = first.depth;
-      push_loaded(element_place(element), code, depth);
+      if (not element.constant or not constant_element(element))
+        push_loaded(element_place(element), code, depth);
     }
 
     break; case EK::SUBSTR:
@@ -862,7 +869,7 @@ void Compiler::visit(const ASTNode* node) {
   if (auto* n = dynamic_cast<const Lit*>(node)) return visit_literal(*n);
   if (auto* n = dynamic_cast<const Indexing*>(node)) {
     if (has_triplet(*n)) no_scalar(n);
-    need_value();
+    if (not n->constant) need_value();
     push_task(EK::ELEMENT, n);
     return push_subscripts(*n);
   }
@@ -1008,6 +1015,10 @@ double Compiler::complex_part(s::string_view text, s::size_t size) {
 }
 
 void Compiler::visit_variable(const Var& node) {
+  // also the variable of an implied DO in an array constructor
+  if (is_function_dummy(node.name))
+    return push_loaded(place(cell(node.name, node.rtype)), mChunk.code.size(),
+                       mDepth);
   if (mData.active != nullptr)
     if (auto value = loop_value(node.name))
       return push_constant(*value, node.rtype);
@@ -1015,7 +1026,7 @@ void Compiler::visit_variable(const Var& node) {
     if (auto value = mEvaluation->env.loop(node.name))
       return push_constant(Constant{.integer = *value}, node.rtype);
   auto sym = mUnit.symbols->find(node.name);
-  if (sym and sym->get().is_param() and not is_function_dummy(node.name)) {
+  if (sym and sym->get().is_param() and not sym->get().is_array()) {
     if (mEvaluation != nullptr) define_known(node.name);
     const ParamValue& param = param_value(node.name);
     return push_constant(param.value, param.type);
@@ -1360,7 +1371,7 @@ Compiler::Place Compiler::element_place(const Indexing& node) {
   s::size_t rank = desc.dims.size();
   auto first = mOperands.end() - static_cast<s::ptrdiff_t>(rank);
   s::uint64_t offset = desc.base;
-  bool constant = array.ref == NO_REF;
+  bool constant = array.ref == NO_REF and desc.constant == nullptr;
   for (s::size_t i = 0; i < rank and constant; ++i) {
     const Operand& index = first[static_cast<s::ptrdiff_t>(i)];
     const ArrayDim& dim = desc.dims[i];
@@ -1423,8 +1434,9 @@ bool Compiler::is_exact(const ASTNode* node) {
 // Folds the value of a PARAMETER when it is defined, so a chain of them
 // does not recurse. What is not supported is an error only when used: the
 // parser may have folded the value (a reference to an intrinsic). A
-// constant_error is one here.
+// constant_error is one here. The parser has found that of an array.
 void Compiler::define_param(const Param& node) {
+  if (node.array != nullptr) return;
   // 0: not the first one of its statement
   if (node.line != 0) mLine = node.line;
   s::size_t tasks = mTasks.size();

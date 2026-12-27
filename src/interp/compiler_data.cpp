@@ -621,7 +621,8 @@ void Compiler::add_index(const ASTNode* node, s::int64_t missing) {
         if (op->op == from) mData.ops.push_back(IndexOp{0, kind});
       nodes.push_back(op->left);
       nodes.push_back(op->right);
-    } else if (dynamic_cast<const Call*>(next) != nullptr and
+    } else if ((dynamic_cast<const Call*>(next) != nullptr or
+                dynamic_cast<const Indexing*>(next) != nullptr) and
                uses_loop(next)) {
       add_call(next);
     } else {
@@ -730,8 +731,9 @@ Compiler::IndexOp Compiler::index_leaf(const ASTNode* node) {
       if (same_name(mData.open[i].first, var->name))
         return IndexOp{static_cast<s::int64_t>(i), IK::LOOP};
     value = param_value(var->name).value.integer;
-  } else if (auto* call = dynamic_cast<const Call*>(node)) {
-    value = data_integer(call);
+  } else if (dynamic_cast<const Call*>(node) != nullptr or
+             dynamic_cast<const Indexing*>(node) != nullptr) {
+    value = data_integer(node);
   } else {
     unsupported("this kind of expression in a DATA list");
   }
@@ -1034,7 +1036,7 @@ void Compiler::convert_value(FunType type) {
       if (text or type.type == TY::CHARACTER or
           (type.type == TY::LOGICAL) != (operand.type.type == TY::LOGICAL))
         incompatible(type_keyword(operand.type.type));
-      value = in_range(operand, type);
+      value = in_range(operand, type, "DATA");
     }
   }
   append_value(bytes, value, type);
@@ -1042,7 +1044,11 @@ void Compiler::convert_value(FunType type) {
 
 // The numeric or LOGICAL constant converted to type. The parser reports a
 // value the type cannot hold only within its budget (ADR-023).
-Constant Compiler::in_range(const Operand& operand, FunType type) const {
+Constant Compiler::in_range(
+    const Operand& operand,
+    FunType type,
+    s::string_view what) const
+{
   const Constant& from = operand.value;
   bool fits = true;
   if (type.type == TY::INTEGER) {
@@ -1059,7 +1065,7 @@ Constant Compiler::in_range(const Operand& operand, FunType type) const {
       (s::isfinite(from.im) and not s::isfinite(to.im)))
     fits = false;
   if (not fits)
-    error("DATA value exceeds the range of " + type_text(type));
+    error(s::string(what) + " value exceeds the range of " + type_text(type));
   return to;
 }
 
