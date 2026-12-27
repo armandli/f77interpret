@@ -83,6 +83,30 @@ const std::map<std::string, Expected>& expectations() {
     {"write_1.f", {nullptr, "valid"}},
     // FORMAT labelled 20000, ERR= branch target 500, GET_RCODE typed
     {"write_2.f", {nullptr, "valid"}},
+    // complete programs, one for each part of the language; what they print
+    // is what gfortran's do. storage_1.f includes storage_1.inc
+    {"types_1.f", {nullptr, "valid"}},
+    {"operators_1.f", {nullptr, "valid"}},
+    {"control_1.f", {nullptr, "valid"}},
+    {"arrays_1.f", {nullptr, "valid"}},
+    {"character_1.f", {nullptr, "valid"}},
+    {"procedures_1.f", {nullptr, "valid"}},
+    {"storage_1.f", {nullptr, "valid"}},
+    {"format_1.f", {nullptr, "valid"}},
+    {"file_io_1.f", {nullptr, "valid"}},
+    {"intrinsics_1.f", {nullptr, "valid"}},
+    // arrays as in Fortran 90 (ADR-059 to ADR-065)
+    {"extensions_1.f", {nullptr, "valid"}},
+    // complete programs that combine them
+    {"calculator_1.f", {nullptr, "valid"}},
+    {"fft_1.f", {nullptr, "valid"}},
+    {"inventory_1.f", {nullptr, "valid"}},
+    {"list_1.f", {nullptr, "valid"}},
+    {"matrix_1.f", {nullptr, "valid"}},
+    {"ode_1.f", {nullptr, "valid"}},
+    {"queens_1.f", {nullptr, "valid"}},
+    {"sort_1.f", {nullptr, "valid"}},
+    {"vm_1.f", {nullptr, "valid"}},
   };
   return table;
 }
