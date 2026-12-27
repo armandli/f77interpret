@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <cfenv>
+#include <cmath>
 #include <cstring>
 
 #include <algorithm>
@@ -69,16 +70,39 @@ s::uint64_t product(s::uint64_t a, s::uint64_t b) {
   return __builtin_mul_overflow(a, b, &all) ? UINT64_MAX : all;
 }
 
+// The steps of fmod(a, b) and remainder(a, b), one for each bit that the
+// exponent of a is larger by; none if one of them is zero or not finite.
+s::uint64_t modulo_steps(double a, double b) {
+  if (a == 0 or b == 0 or not s::isfinite(a) or not s::isfinite(b)) return 0;
+  return static_cast<s::uint64_t>(s::max(s::ilogb(a) - s::ilogb(b), 0));
+}
+
 // The bytes that VM::spend takes a native to work on besides the elements of
 // arrays, which ARRAY_DATA or PRODUCE have paid for.
 s::uint64_t native_work(const Native& native, const Slot* args) {
+  // as many bytes as make 128 steps a trip
+  constexpr s::uint64_t MODULO_BYTES = 2;
   bool text = native.type.type == TY::CHARACTER;
+  auto real = [&](s::size_t slot) -> double {
+    return native.type.type == TY::REAL ? slot_r4(args[slot])
+                                        : slot_r8(args[slot]);
+  };
   switch (native.function) {
   // as many steps as their order, an INTEGER*4 for the C library
   case IF::BESSEL_JN: case IF::BESSEL_YN: {
     s::int64_t order = static_cast<s::int32_t>(args[0]);
     return 8 * static_cast<s::uint64_t>(order < 0 ? -order : order);
   }
+
+  case IF::MOD: case IF::MODULO:
+    if (native.type.type == TY::INTEGER) return 0;
+    return MODULO_BYTES * modulo_steps(real(0), real(1));
+
+  // the rest of a division by a whole turn comes first
+  case IF::SIND: case IF::COSD: case IF::TAND: case IF::COTAND:
+    return MODULO_BYTES * modulo_steps(real(0), 360);
+  case IF::SINPI: case IF::COSPI: case IF::TANPI:
+    return MODULO_BYTES * modulo_steps(real(0), 2);
 
   // one character of a text or none
   case IF::ICHAR: case IF::LEN: case IF::MERGE: case IF::NEW_LINE:

@@ -549,6 +549,45 @@ TEST(VectorSubscript, TargetTripsWithWorkInOneInstruction) {
     expect_checked(ones(value, "100"), true);
 }
 
+// MOD, MODULO and the functions that reduce an angle in degrees or half turns
+// first take a step for each bit that the exponents of the operands differ by.
+TEST(VectorSubscript, TargetTripsWithModulo) {
+  // the loop and its values take 60000 of the 65536 trips
+  auto checked = [](const std::string& value, bool expected) {
+    expect_checked("A([(1+0*MERGE(1,2,\n     & " + value +
+                   "\n     & .GT.0),J=1,30000)])", expected);
+  };
+  for (const char* function : {"MOD", "MODULO"}) {
+    auto with = [&](const char* arguments) {
+      return function + ("(" + (arguments + std::string(")")));
+    };
+    for (const char* arguments :
+         {"1D308,3D-308*J", "-1D308,3D-308*J", "1D308,-3D-308*J",
+          "-1D308,-3D-308*J", "1D308,1D-320*J", "1D300*J,360D0",
+          "1D0*J,1D-320", "1E38,3E-38*J", "1E38,1E-42*J"})
+      checked(with(arguments), false);
+    for (const char* arguments :
+         {"7D0*J,3D0", "-7D0*J,3D0", "7E0*J,3E0", "1D20*J,7D0", "7*J,3",
+          "2147483647+J*0,3", "3D-308*J,1D308", "1D-320*J,1D308",
+          "1D-320*J,3D-323", "1E-42*J,1E38", "0D0*J,1D-308", "-0D0*J,1D-308",
+          // infinities, NaNs and divisions by zero
+          "1D0*J,TRANSFER(9218868437227405312_8+J*0,1D0)",
+          "1D0*J,TRANSFER(-4503599627370496_8+J*0,1D0)",
+          "1D0*J,TRANSFER(-1_8+J*0,1D0)", "TRANSFER(-1_8+J*0,1D0),1D-308",
+          "TRANSFER(9218868437227405312_8+J*0,1D0),1D-308",
+          "1D300*J,0D0", "1E30*J,0E0"})
+      checked(with(arguments), true);
+  }
+  for (const char* function :
+       {"SIND", "COSD", "TAND", "COTAND", "SINPI", "COSPI", "TANPI"}) {
+    checked(function + std::string("(1D300*J)"), false);
+    checked(function + std::string("(-1D300*J)"), false);
+    for (const char* argument :
+         {"(1D0+4D0*J)", "(1E0+4E0*J)", "(1D-320*J)", "(0D0*J)"})
+      checked(function + std::string(argument), true);
+  }
+}
+
 // Constant expressions in other places have no such limit.
 TEST(VectorSubscript, TripsOfOtherConstants) {
   Result r = run_source("      INTEGER A(9), N\n      PARAMETER (N=" +

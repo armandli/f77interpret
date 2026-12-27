@@ -1,0 +1,5 @@
+C     the COMMON blocks of storage_1.f
+      INTEGER WIDTH, HEIGHT
+      CHARACTER*10 LABEL
+      COMMON /SHAPE/ WIDTH, HEIGHT
+      COMMON /NAMES/ LABEL
